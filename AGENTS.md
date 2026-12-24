@@ -53,7 +53,7 @@ The default pytest suite does not require Docker or model services.
 - Tests live in `tests/`; run with `uv run pytest`.
 - Source layout: `src/ccx/` (`cli.py`, `service.py`, `config.py`, `project.py`,
   `process.py`, `docker.py`, `semantic.py`, `graph/`, `runtime/`, `watch.py`,
-  `transfer.py`, `integrations.py`, `io.py`, `mcp_client.py`, `errors.py`,
+  `models.py`, `transfer.py`, `integrations.py`, `io.py`, `mcp_client.py`, `errors.py`,
   `agents.py`, `generated.py`, `policy.py`, `render.py`, `provision.py`,
   `plugins.py`, `inspection.py`, `dependencies.py`, `__main__.py`, and `assets/`
   with Docker/Compose, proxy, gateway, policy, and agent templates and dependency

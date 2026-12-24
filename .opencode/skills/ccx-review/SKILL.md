@@ -29,7 +29,7 @@ Guidance for reviewing changes to `ccx` (`code-context-cli`). Use this alongside
 - The agent container joins only `ccx-<slug>-int`; no `context-net`, public DNS, or `host.docker.internal`.
 - Real keys and the Milvus credential stay in the gateway config and `credentials.json` (0600). `runtime.env` holds placeholders only.
 - The agent never mounts the state root, `proxy/`, or logs. Containers keep `--read-only`, `--cap-drop=ALL`, and `no-new-privileges`.
-- The hard deny list always precedes allow rules. The baseline policy gets no team hosts.
+- The hard deny list always precedes allow rules. The baseline policy gets no team hosts; the inference host comes from `INFERENCE_API_BASE_URL`.
 - Anything new that shapes the running stack must feed `Docker.stack_hash`, or reopen will reuse stale containers.
 
 ## Version-pinning discipline

@@ -43,6 +43,7 @@ def test_baseline(settings: Settings, project: Project, runner: FakeRunner) -> N
     native = project.path / ".opencode/plugins/own.js"
     native.parent.mkdir(parents=True)
     native.write_text("mine")
+    settings.values["INFERENCE_MODEL"] = "fixture"
     for name, agent in [("pi", Pi()), ("opencode", None)]:
         state = settings.home / name
         server = {"command": ["demo"], "timeout": 1000}

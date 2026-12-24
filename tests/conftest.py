@@ -62,6 +62,15 @@ def hermetic_ccx_env(
     monkeypatch.setenv("CCX_HOME", str(tmp_path / "ccx-home"))
 
 
+@pytest.fixture(autouse=True)
+def listed_models(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    # Opening a project queries the inference endpoint. Tests must never contact it;
+    # they change this list instead. test_models.py imports the real function.
+    models = ["listed-model"]
+    monkeypatch.setattr("ccx.models.fetch_models", lambda settings: list(models))
+    return models
+
+
 class FakeRunner:
     def __init__(self) -> None:
         self.calls: list[list[str]] = []

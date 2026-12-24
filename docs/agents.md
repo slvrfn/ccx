@@ -48,6 +48,11 @@ required runtime environment for stdio children, and restrict or gate mutations
 according to the harness's permissions model. The example shows configuration
 shape only, not a permission policy.
 
+`context.models` holds the models that the inference endpoint lists. The default model is
+`context.settings.get("INFERENCE_MODEL")`. It is empty if the user set none and the
+endpoint lists several; then `CCX_INFERENCE_MODEL` is empty too. Raise `CcxError` in
+`configure` if the harness needs a default, as the Pi adapter does.
+
 `command` runs only for interactive opening. Return arguments, not shell text;
 Docker sets the working directory to `project.mount`. Point the harness at
 `/ccx-config/CONTEXT.md` and use the container's `CCX_INFERENCE_BASE_URL`,

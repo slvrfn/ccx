@@ -40,17 +40,58 @@ def user_overlay(settings: Settings, name: str, text: str) -> Path:
 
 
 def test_baseline_shipped_hosts(settings: Settings) -> None:
-    # The shipped baseline covers the package indexes plus the approved
-    # organization inference endpoint (bifrost.cluster.desedev.com).
+    # The baseline covers the package indexes only. The inference host comes from the
+    # shipped default of INFERENCE_API_BASE_URL, on the port of that URL.
     merged = policy.load(settings)
-    assert {(r.host, r.port) for r in merged.http} == {
-        ("pypi.org", 443),
-        ("files.pythonhosted.org", 443),
-        ("bifrost.cluster.desedev.com", 443),
+    assert {(r.host, r.port, r.source) for r in merged.http} == {
+        ("pypi.org", 443, "baseline"),
+        ("files.pythonhosted.org", 443, "baseline"),
+        ("bifrost.cluster.desedev.com", 80, "settings"),
     }
-    assert all(r.source == "baseline" for r in merged.http)
     assert merged.tcp == []
     assert merged.aliases() == ["inference", "embedding", "milvus"]
+
+
+def with_endpoint(settings: Settings, url: str) -> Settings:
+    return Settings(settings.home, {**settings.values, "INFERENCE_API_BASE_URL": url})
+
+
+@pytest.mark.parametrize(
+    ("url", "port"),
+    [
+        ("https://LLM.example.com/v1", 443),
+        ("http://llm.example.com/v1", 80),
+        ("https://llm.example.com:8443/v1", 8443),
+    ],
+)
+def test_inference_host_is_allowed(settings: Settings, url: str, port: int) -> None:
+    merged = policy.load(with_endpoint(settings, url))
+    rules = [(r.host, r.port, r.origin) for r in merged.http if r.source == "settings"]
+    # Exactly one rule: the shipped default host is no longer allowed.
+    assert rules == [("llm.example.com", port, "INFERENCE_API_BASE_URL")]
+
+
+@pytest.mark.parametrize(
+    "url", ["http://10.0.0.1:8000/v1", "http://[::1]:8000/v1", "http://my_host/v1", "http://*.a.b/"]
+)
+def test_inference_host_without_dns_name_gets_no_rule(settings: Settings, url: str) -> None:
+    merged = policy.load(with_endpoint(settings, url))
+    assert all(r.source == "baseline" for r in merged.http)
+    assert merged.endpoints[0].base_url == url.rstrip("/")
+
+
+def test_inference_host_keeps_existing_label(settings: Settings) -> None:
+    user_overlay(settings, "a.yaml", "version: 1\nhttp_hosts:\n  - host: llm.example.com\n")
+    merged = policy.load(with_endpoint(settings, "https://llm.example.com/v1"))
+    assert [r.source for r in merged.http if r.host == "llm.example.com"] == ["user"]
+
+
+def test_squid_defines_every_source(settings: Settings) -> None:
+    text = squid_config(policy.load(settings), logging=False)
+    assert "act_allow src_settings" in text
+    used = set(re.findall(r"\bsrc_\w+", text))
+    assert used <= set(re.findall(r"^acl (src_\w+) ", text, re.M))
+    assert {f"src_{source}" for source in policy.SOURCES} <= used
 
 
 def test_repository_has_no_other_policy_files() -> None:

@@ -75,6 +75,7 @@ def test_pi_parent_child_web_round_trip(
     overlay = settings.home / "projects" / project.slug / "policy.yaml"
     overlay.parent.mkdir(parents=True)
     overlay.write_text(f"version: 1\nhttp_hosts:\n  - host: {WEB_SEARCH_HOST}\n")
+    settings.values["INFERENCE_MODEL"] = "fixture"
     write_project_files(
         settings,
         project,

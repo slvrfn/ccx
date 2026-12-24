@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
+from ccx.agents import Pi
 from ccx.cli import cli
 from ccx.config import Settings
 from ccx.errors import CcxError
@@ -94,6 +95,51 @@ def test_invalid_overlay_stops_before_docker(settings: Settings, project: Projec
         app.open(project.path, prepare_only=True, graph=False)
     assert not any(c[:2] == ["docker", "run"] for c in runner.calls)
     assert not any(c[:3] == ["docker", "compose", "up"] for c in runner.calls)
+
+
+def test_open_offers_listed_models(
+    settings: Settings, project: Project, listed_models: list[str]
+) -> None:
+    listed_models[:] = ["a", "b"]
+    app = app_for(settings, ScriptedRunner(GOOD))
+    app.open(project.path, prepare_only=True, graph=False)
+    state = app.store.directory(project)
+    config = json.loads((state / "agent/opencode.json").read_text())
+    assert list(config["provider"]["ccx"]["models"]) == ["a", "b"]
+    assert "model" not in config
+    assert "CCX_INFERENCE_MODEL=\n" in (state / "runtime.env").read_text()
+
+
+def test_open_uses_the_only_listed_model(settings: Settings, project: Project) -> None:
+    app = app_for(settings, ScriptedRunner(GOOD))
+    app.open(project.path, prepare_only=True, graph=False, agent=Pi())
+    state = app.store.directory(project)
+    assert "CCX_INFERENCE_MODEL=listed-model\n" in (state / "runtime.env").read_text()
+    # The CLI builds the launch command from app.settings.
+    assert "ccx/listed-model" in Pi().command(app.settings, project)
+
+
+@pytest.mark.parametrize("case", ["pi", "graphify", "empty"])
+def test_missing_model_stops_before_docker(
+    settings: Settings,
+    project: Project,
+    listed_models: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    listed_models[:] = [] if case == "empty" else ["a", "b"]
+    if case == "graphify":
+        monkeypatch.setenv("GRAPHIFY_SEMANTIC_EXTRACTION", "true")
+    runner = ScriptedRunner(GOOD)
+    app = app_for(settings, runner)
+    with pytest.raises(CcxError, match="INFERENCE_MODEL"):
+        app.open(
+            project.path,
+            prepare_only=True,
+            graph=case == "graphify",
+            agent=Pi() if case == "pi" else None,
+        )
+    assert runner.calls == []
 
 
 def test_log_directory_only_when_logging(settings: Settings, project: Project) -> None:

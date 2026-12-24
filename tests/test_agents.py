@@ -19,6 +19,7 @@ from tests.conftest import FakeRunner
 
 @pytest.mark.parametrize("enabled", [False, True])
 def test_pi_config(settings: Settings, project: Project, tmp_path: Path, enabled: bool) -> None:
+    settings.values["INFERENCE_MODEL"] = "fixture"
     project = Project(project.path, project.slug, enabled)
     state = tmp_path / "state"
     semantic = ClaudeContext(settings).mcp_config(project)
@@ -38,6 +39,7 @@ def test_pi_config(settings: Settings, project: Project, tmp_path: Path, enabled
 
 
 def test_pi_web_search_needs_overlay(settings: Settings, project: Project, tmp_path: Path) -> None:
+    settings.values["INFERENCE_MODEL"] = "fixture"
     overlay = settings.home / "policy.d"
     overlay.mkdir(parents=True)
     (overlay / "web.yaml").write_text("version: 1\nhttp_hosts:\n  - host: mcp.exa.ai\n")

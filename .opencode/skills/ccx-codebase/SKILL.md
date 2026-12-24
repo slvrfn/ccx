@@ -16,7 +16,8 @@ description: Load when you need to understand the ccx codebase: its source layou
 - `docker.py` — `Docker` adapter: compose platform, image build/tag, networks, proxy/gateway/agent containers, stack reuse (`stack.json`), `remove`, `exec`, interactive launch.
 - `agents.py` — `Agent` protocol, `AgentContext`, built-in `OpenCode` and `Pi`, and the `ccx.agents` entry point group.
 - `generated.py` — generated agent files, `runtime.env`, permission policy, `GUIDANCE`, shared agent links.
-- `policy.py` — egress policy loading, validation, and merging. `render.py` — Squid and nginx configuration from the policy.
+- `policy.py` — egress policy loading, validation, and merging; adds the `INFERENCE_API_BASE_URL` host. `render.py` — Squid and nginx configuration from the policy.
+- `models.py` — loads the inference model list on the host and resolves the default model.
 - `provision.py` — per-project Milvus database, role, user, and stored credential.
 - `plugins.py` — imported OpenCode plugin snapshots, digests, and rendering.
 - `inspection.py` — `config show` report. `dependencies.py` — `deps status` report and build pin guard.

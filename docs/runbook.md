@@ -18,7 +18,8 @@ bound exclusively to host `127.0.0.1` may not be reachable on Linux.
 Inference settings only configure OpenCode and optional semantic graph extraction.
 Embedding settings only configure Claude Context. Code-only graph extraction is
 the default. The shipped `.env.example` values name the organization endpoint and
-its models, not public services. Replace them if you use other servers.
+its embedding model, not public services. `ccx open` loads the inference models from the
+endpoint; `INFERENCE_MODEL` sets the default. Replace them if you use other servers.
 
 ## Updating an installation
 
@@ -124,9 +125,8 @@ unless the project allows it.
 
 ## Writing a local overlay
 
-The baseline policy allows only `pypi.org`, `files.pythonhosted.org`, and the
-organization inference host `bifrost.cluster.desedev.com`. Put other
-hosts in an overlay outside the ccx repository:
+The baseline policy allows only `pypi.org` and `files.pythonhosted.org`. ccx adds the
+host of `INFERENCE_API_BASE_URL`, on the port of that URL. Put other hosts in an overlay outside the ccx repository:
 
 - `$CCX_HOME/policy.d/<name>.yaml` applies to every project.
 - `$CCX_HOME/projects/<slug>/policy.yaml` applies to one project.
@@ -193,8 +193,8 @@ Only the proxy mounts it. Each line has five fields:
 2026-12-12T05:13:11+0000 allow pypi.org 443 baseline
 ```
 
-The last field is `baseline`, `user`, `project`, `hard-deny`, or `default` (no
-rule matched). URL paths, queries, headers, and bodies are never logged.
+The last field is `baseline`, `user`, `project`, `settings` (the inference host),
+`hard-deny`, or `default` (no rule matched). URL paths, queries, headers, and bodies are never logged.
 Set `CCX_PROXY_LOG=off` and run `ccx open` again to stop logging; delete old
 log files yourself.
 

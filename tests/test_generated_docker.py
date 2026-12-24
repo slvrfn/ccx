@@ -144,6 +144,19 @@ def test_permissions_strict_mode_is_conservative(settings: Settings, project: Pr
     assert "bash" not in permission
 
 
+def test_model_list_and_default(settings: Settings, project: Project) -> None:
+    config = opencode_config(settings, project, {}, {}, ["a", "org/b"])
+    assert config["provider"]["ccx"]["models"] == {"a": {"name": "a"}, "org/b": {"name": "org/b"}}
+    assert "model" not in config  # OpenCode keeps its own selection.
+    settings.values["INFERENCE_MODEL"] = "org/b"
+    config = opencode_config(settings, project, {}, {}, ["a", "org/b"])
+    assert config["model"] == "ccx/org/b"
+    assert list(config["provider"]["ccx"]["models"]) == ["a", "org/b"]
+    assert list(opencode_config(settings, project, {}, {})["provider"]["ccx"]["models"]) == [
+        "org/b"
+    ]
+
+
 def test_no_graph_means_no_server(settings: Settings, project: Project) -> None:
     disabled = Project(project.path, project.slug, False)
     config = opencode_config(settings, disabled, {}, {})

@@ -18,6 +18,7 @@ from ccx.generated import link_shared_agents, unlink_shared_agents, write_projec
 from ccx.graph import Graphify
 from ccx.graph.output import require_owned
 from ccx.io import safe_child, write_json
+from ccx.models import resolve_models
 from ccx.process import Runner, SubprocessRunner
 from ccx.project import Project, ProjectStore
 from ccx.provision import Provisioner, get_provisioner, milvus_route
@@ -94,6 +95,16 @@ class Application:
             # An invalid overlay stops here, before any container changes.
             policy = policies.load(self.settings, project.slug)
             policies.print_warnings(policy)
+            self.settings, models = resolve_models(self.settings)
+            if (
+                enabled
+                and self.settings.boolean("GRAPHIFY_SEMANTIC_EXTRACTION")
+                and not self.settings.get("INFERENCE_MODEL")
+            ):
+                raise CcxError(
+                    "GRAPHIFY_SEMANTIC_EXTRACTION needs one model, and the inference endpoint "
+                    "lists several. Set INFERENCE_MODEL."
+                )
             write_project_files(
                 self.settings,
                 project,
@@ -102,6 +113,7 @@ class Application:
                 self.graph.mcp_config(project),
                 agent,
                 policy,
+                models,
             )
             if self.settings.get("SIDECAR_MODE") == "local":
                 self.docker.platform_up()

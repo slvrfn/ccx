@@ -1,6 +1,7 @@
 """Idempotent generated configuration. Secrets live in 0600 runtime.env, not JSON."""
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +42,11 @@ The container has no GPU passthrough by default. Do not rewrite PyTorch/CUDA req
 
 
 def opencode_config(
-    settings: Settings, project: Project, semantic: dict[str, Any], graph: dict[str, Any]
+    settings: Settings,
+    project: Project,
+    semantic: dict[str, Any],
+    graph: dict[str, Any],
+    models: Sequence[str] = (),
 ) -> dict[str, Any]:
     # settings.get() raises on a missing key; validation in config.py guarantees
     # CCX_AGENT_PERMISSIONS, so the fallback here is defensive only.
@@ -127,12 +132,14 @@ def opencode_config(
     if project.graph_enabled:
         mcp["graphify"] = graph
     model = settings.get("INFERENCE_MODEL")
+    available = models or ([model] if model else [])
     return {
         "$schema": "https://opencode.ai/config.json",
         "autoupdate": False,
         "disabled_providers": ["openai", "anthropic", "gemini", "opencode"],
         "share": "disabled",
-        "model": f"ccx/{model}",
+        # Without a default, OpenCode uses its own model selection.
+        **({"model": f"ccx/{model}"} if model else {}),
         "provider": {
             "ccx": {
                 "npm": "@ai-sdk/openai-compatible",
@@ -141,7 +148,7 @@ def opencode_config(
                     "baseURL": INFERENCE_URL,
                     "apiKey": "{env:CCX_INFERENCE_API_KEY}",
                 },
-                "models": {model: {"name": model}},
+                "models": {name: {"name": name} for name in available},
             }
         },
         "mcp": mcp,
@@ -158,6 +165,7 @@ def write_project_files(
     graph: dict[str, Any],
     agent: Agent | None = None,
     policy: Policy | None = None,
+    models: Sequence[str] = (),
 ) -> None:
     """Write agent files to state/agent (mounted read-only) and runtime.env to state.
 
@@ -171,7 +179,9 @@ def write_project_files(
     config.mkdir(parents=True, exist_ok=True, mode=0o700)
     for name in LEGACY_FILES:  # Older layouts kept these in the state root.
         (state / name).unlink(missing_ok=True)
-    (agent or OpenCode()).configure(AgentContext(settings, project, config, servers, policy))
+    (agent or OpenCode()).configure(
+        AgentContext(settings, project, config, servers, policy, tuple(models))
+    )
     atomic_write(config / "CONTEXT.md", GUIDANCE, 0o644)
     aliases = ["inference", "embedding", "milvus"] + [
         s.alias for s in (policy.tcp if policy else [])
@@ -245,6 +255,7 @@ def write_opencode_files(context: AgentContext) -> None:
             project,
             context.servers["claude-context"],
             context.servers.get("graphify", {}),
+            context.models,
         ),
     )
     # OPENCODE_CONFIG_DIR is read-only in the container, so OpenCode skips its

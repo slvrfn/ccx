@@ -20,6 +20,7 @@ acl act_deny annotate_transaction ccx_action=deny
 acl src_baseline annotate_transaction ccx_source=baseline
 acl src_user annotate_transaction ccx_source=user
 acl src_project annotate_transaction ccx_source=project
+acl src_settings annotate_transaction ccx_source=settings
 acl src_hard annotate_transaction ccx_source=hard-deny
 acl src_default annotate_transaction ccx_source=default
 @HOST_ACLS@

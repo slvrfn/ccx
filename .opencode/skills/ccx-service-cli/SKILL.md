@@ -40,7 +40,7 @@ Hidden: `_watch-run TARGET --interval SECONDS --token TOKEN` (internal watcher l
 
 - `initialize(force)` — reloads settings, rewrites docker/semantic settings.
 - `require_running(project)` — raises `CcxError` if container not running.
-- `open(path, graph, rebuild, prepare_only, agent)` — validates graph dir ownership, saves project, loads the policy, writes generated agent files and `runtime.env`, `platform_up` (local mode), provisions Milvus access, renders proxy/gateway configs, `ensure`, then `refresh` unless `prepare_only`.
+- `open(path, graph, rebuild, prepare_only, agent)` — validates graph dir ownership, saves project, loads the policy, resolves the inference models (`models.py`; may update `self.settings`), writes generated agent files and `runtime.env`, `platform_up` (local mode), provisions Milvus access, renders proxy/gateway configs, `ensure`, then `refresh` unless `prepare_only`.
 - `link_shared_agents` / `unlink_shared_agents` — called by the CLI around an interactive session.
 - `refresh_on_open(project, decide)` — called by `open` unless `prepare_only`: runs the embedding check, then refreshes. On a mismatch `decide(reason)` returns `rebuild`, `skip`, or `cancel`; without a callback it raises. Prompts stay in `cli.py`.
 - `end_session(project)` — called by the CLI after a normal interactive exit without `--keep-alive`: stops the watcher, then `docker.remove`; returns `False` and keeps the containers if the watcher is still indexing after 10 s.

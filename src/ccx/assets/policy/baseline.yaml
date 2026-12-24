@@ -1,10 +1,9 @@
-# Baseline egress policy. Ships generic package-index entries plus the approved
-# organization inference endpoint (bifrost.cluster.desedev.com). Any additional
-# team-specific hosts belong in a local overlay outside the repository.
+# Baseline egress policy. Ships generic package-index entries only. ccx adds the host
+# of INFERENCE_API_BASE_URL itself. Any other team-specific hosts belong in a local
+# overlay outside the repository.
 # See docs/runbook.md.
 version: 1
 http_hosts:
   - host: pypi.org
   - host: files.pythonhosted.org
-  - host: bifrost.cluster.desedev.com
 tcp_services: []

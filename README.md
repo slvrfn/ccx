@@ -124,7 +124,7 @@ servers or guarantee that those services exist.
 ```dotenv
 INFERENCE_API_BASE_URL=http://bifrost.cluster.desedev.com/openai/v1
 INFERENCE_API_KEY=
-INFERENCE_MODEL=dese/code
+INFERENCE_MODEL=
 
 EMBEDDING_API_BASE_URL=http://bifrost.cluster.desedev.com/openai/v1
 EMBEDDING_API_KEY=
@@ -133,8 +133,10 @@ EMBEDDING_MODEL=qwen-embed-4B
 
 Each `*_API_BASE_URL` is a complete base URL and is required. The shipped default
 points at the organization endpoint; point the setting at your own
-OpenAI-compatible endpoint as needed. Only the service gateway
-uses these URLs; the agent sees `http://inference:8080/v1` and
+OpenAI-compatible endpoint as needed. `ccx open` loads the model list from the
+inference endpoint, and OpenCode offers all of those models. Set `INFERENCE_MODEL` to
+preselect one; see [model selection](#model-selection). Apart from that request, only
+the service gateway uses these URLs; the agent sees `http://inference:8080/v1` and
 `http://embedding:8081/v1` and never receives the real keys.
 
 ```bash
@@ -806,7 +808,7 @@ older than 26. The cross-project check needs a second registered project.
 
 ### `ccx policy check [PATH]`, `ccx policy show TARGET`, `ccx policy denied TARGET`
 
-`check` validates the baseline plus your user overlays, and adds `PATH` (a file
+`check` validates the baseline, your user overlays, and the inference host, and adds `PATH` (a file
 or directory) if given. `show` prints the policy for one project, including its
 project overlay. Both print JSON, print warnings (for example, for wildcards) on
 standard error, and start no containers. `denied` reads the proxy log and prints
@@ -835,9 +837,11 @@ The Milvus credential is additionally stored in
 default) reuses it on later opens, and `on` issues a new password each open.
 
 The egress policy controls which HTTPS hosts the proxy allows. The baseline
-contains `pypi.org`, `files.pythonhosted.org`, and the organization inference host
-`bifrost.cluster.desedev.com`. Add other hosts in a local
-overlay; see [writing a local overlay](docs/runbook.md#writing-a-local-overlay).
+contains `pypi.org` and `files.pythonhosted.org`. ccx also allows the host of
+`INFERENCE_API_BASE_URL`, on the port of that URL only (80 for `http://` and 443 for
+`https://` unless the URL has a port). If you change the URL, the previous host is no
+longer allowed. An IP address gets no entry; the model still works, because model
+traffic uses the service gateway. Add other hosts in a local overlay; see [writing a local overlay](docs/runbook.md#writing-a-local-overlay).
 Overlays are read in this order:
 
 1. `src/ccx/assets/policy/baseline.yaml` (shipped with ccx)
@@ -874,7 +878,7 @@ environment values must not contain line breaks.
 | --- | --- | --- |
 | `INFERENCE_API_BASE_URL` | `http://bifrost.cluster.desedev.com/openai/v1` | Required complete HTTP(S) base URL for the inference API |
 | `INFERENCE_API_KEY` | Empty | Inference credential for the configured endpoint |
-| `INFERENCE_MODEL` | `dese/code` | Exact inference model identifier |
+| `INFERENCE_MODEL` | Empty | Optional default model; overrides the default, not the list loaded from the endpoint |
 | `EMBEDDING_API_BASE_URL` | `http://bifrost.cluster.desedev.com/openai/v1` | Required complete HTTP(S) base URL for the embedding API |
 | `EMBEDDING_API_KEY` | Empty | Embedding credential for the configured endpoint |
 | `EMBEDDING_MODEL` | `qwen-embed-4B` | Exact embedding model identifier |
@@ -883,6 +887,27 @@ environment values must not contain line breaks.
 Both `*_API_BASE_URL` settings are required and are used verbatim as the base URL
 with trailing slashes removed. Include the required API prefix such as `/v1`
 yourself, and do not put credentials in the URL.
+
+#### Model selection
+
+`ccx open` requests `INFERENCE_API_BASE_URL` + `/models` from the host, with
+`INFERENCE_API_KEY` if it is set, and without following redirects. For
+`host.docker.internal` it requests `127.0.0.1`. The model named by `EMBEDDING_MODEL`
+is left out of the list.
+
+| `INFERENCE_MODEL` | Model list | Result |
+| --- | --- | --- |
+| Set | Loaded | OpenCode offers all models and preselects this one, even if it is not listed |
+| Set | Not available | ccx prints a warning, and OpenCode offers only this model |
+| Empty | One model | That model is the default |
+| Empty | Several models | OpenCode offers all models and uses its own selection |
+| Empty | Not available | `ccx open` stops before it changes any container |
+
+Pi and `GRAPHIFY_SEMANTIC_EXTRACTION=true` need one model. If `INFERENCE_MODEL` is
+empty and several models are listed, `ccx open` stops and asks you to set it.
+
+An `.env` file from an earlier ccx may contain `INFERENCE_MODEL=dese/code`. That value
+stays the default model until you clear it.
 
 Model URLs are used by the service gateway container. On Linux, a model server bound only to
 host `127.0.0.1` may not be reachable through the host-gateway mapping; configure

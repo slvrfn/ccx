@@ -248,12 +248,21 @@ additionally stored in `projects/<slug>/credentials.json`. `ccx verify` reads
 Keys are written into the nginx configuration, so ccx rejects keys that contain
 whitespace, quotes, backslashes, `$`, `;`, or braces at load time.
 
+### Model discovery
+
+`src/ccx/models.py` requests `<INFERENCE_API_BASE_URL>/models` on the host, after the
+policy is loaded and before any container change. The list goes into `opencode.json`.
+Only the default model goes into `runtime.env`, so a changed list does not recreate the
+stack. `INFERENCE_MODEL` overrides the default model. ccx does not guess a default from
+several models, because a gateway can also list embedding models.
+
 ### Policy model
 
 `src/ccx/policy.py` loads the baseline, then `$CCX_HOME/policy.d/*.yaml`, then
 `$CCX_HOME/projects/<slug>/policy.yaml`, then `$CCX_POLICY_DIR/*.yaml`. The baseline
-lists `pypi.org`, `files.pythonhosted.org`, and `bifrost.cluster.desedev.com`. A missing
-file is not an error. Overlays only add entries. For an `http_hosts` entry that
+lists `pypi.org` and `files.pythonhosted.org`. Last, ccx adds the host and port of
+`INFERENCE_API_BASE_URL` with the source `settings`, unless it is an IP address or not a
+valid DNS name. A missing file is not an error. Overlays only add entries. For an `http_hosts` entry that
 occurs in more than one source, the first source keeps its label. The loader
 rejects IP hosts, a bare `*` or broad wildcard, schemes and paths, ports outside
 1 to 65535, invalid aliases, reserved aliases (`inference`, `embedding`,
@@ -261,7 +270,7 @@ rejects IP hosts, a bare `*` or broad wildcard, schemes and paths, ports outside
 and gateway port collisions. Each error names the file and line. Wildcards
 such as `*.example.com` give a warning.
 
-The inference and embedding endpoints are not policy entries. ccx derives one
+Model traffic does not depend on these entries. ccx derives one
 gateway route for each from `INFERENCE_API_BASE_URL` (and the embedding
 equivalent, `EMBEDDING_API_BASE_URL`): `inference:8080` and `embedding:8081`.
 
@@ -279,7 +288,7 @@ With `CCX_PROXY_LOG=off` the proxy has `access_log none` and no log mount.
 With `on`, only the proxy mounts the log directory (mode 0700) at
 `/var/log/ccx`. A small log daemon (`logd.sh`) writes lines with five fields
 (time, `allow` or `deny`, host, port, rule source) and rotates by size. The rule
-source is `baseline`, `user`, `project`, `hard-deny`, or `default` (no rule
+source is `baseline`, `user`, `project`, `settings`, `hard-deny`, or `default` (no rule
 matched). Paths, queries, headers, and bodies are not visible to the proxy
 because it only sees `CONNECT`, and they are not logged.
 

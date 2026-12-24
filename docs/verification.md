@@ -40,6 +40,7 @@ smoke test check a running stack.
 | The host, metadata address, and private addresses are unreachable | `test_docker_command_isolated`, `test_proxy_and_gateway_containers` | `host_docker_internal_dns`, `direct_metadata`, and `direct_private` false; `proxy_host_gateway`, `proxy_metadata`, and `proxy_private` not 200 |
 | etcd and MinIO are unreachable | `test_storage_is_separate_from_project_networks` | `etcd` and `minio` false |
 | A listed host works, on listed ports only | `test_baseline_shipped_hosts`, `test_merge_order_and_first_source_wins` | `proxy_listed` is 200, `proxy_listed_other_port` is not |
+| The host of `INFERENCE_API_BASE_URL` is allowed, on its port only | `test_inference_host_is_allowed`, `test_squid_defines_every_source` | none |
 | The hard deny list wins over an overlay | `test_hard_deny_wins_over_overlay` | `proxy_private`, `proxy_metadata` |
 | An invalid overlay stops before any container change | `test_invalid_overlay_stops_before_docker` | none |
 | A project sees only its own collections | `test_local_provisioner_rest_calls`, `test_verify_detects_cross_project_access` | `milvus.own_collections` |
@@ -59,6 +60,8 @@ smoke test check a running stack.
   the same name and dimension, export, and clear.
 - **Embedding changes:** unit tests cover the similarity threshold, renamed and swapped
   models, endpoint failures, each `ccx open` choice, and runs without a terminal.
+- **Model discovery:** unit tests use a local HTTP server and cover the default model,
+  the key, redirects, invalid responses, and failures before any container change.
 - **Import:** unit tests cover the embedding probe, promotion, path remapping, and rollback with a fake
   Milvus. The integration test attempts a real import and checks rollback if Milvus Lite
   does not implement a required call.

@@ -22,6 +22,7 @@ class AgentContext:
     state: Path  # writable host path, mounted at /ccx-config (read-only) in the container
     servers: dict[str, dict[str, Any]]  # enabled local MCP servers; command is an argv list
     policy: Policy | None = None  # merged egress policy; None means the baseline only
+    models: tuple[str, ...] = ()  # selectable inference models; empty means INFERENCE_MODEL only
 
     def allows(self, host: str, port: int = 443) -> bool:
         return self.policy is not None and self.policy.allows(host, port)
@@ -44,6 +45,10 @@ class OpenCode:
 
 class Pi:
     def configure(self, context: AgentContext) -> None:
+        if not context.settings.get("INFERENCE_MODEL"):
+            raise CcxError(
+                "Pi needs one model, and the inference endpoint lists several. Set INFERENCE_MODEL."
+            )
         servers: dict[str, Any] = {}
         for name, server in context.servers.items():
             command, *args = server["command"]
