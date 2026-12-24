@@ -1,0 +1,201 @@
+# Operations and support
+
+Start with `ccx config show .` and `ccx deps status` before init or open refreshes the runtime.
+Follow [symptom-based repairs](guides/troubleshooting.md) and the [upgrade and rollback procedure](releases/0.1.6.md).
+For plugin incidents exit OpenCode and stop the watcher first. Use [host-side removal](guides/opencode-plugins.md);
+never clear a repository's native plugin directory.
+
+## Configuration and first startup
+
+Run `ccx init`, edit `.env`, and use `ccx env check` to identify missing/stale keys.
+Environment variables override `.env`. Each `*_API_BASE_URL` is required, allows HTTPS
+and IPv6, and is used as-is. Only the service gateway
+gets Docker's `host.docker.internal:host-gateway` mapping; the agent reaches the
+endpoints as `http://inference:8080/v1` and `http://embedding:8081/v1`.
+Endpoint services must listen on an interface reachable from Docker; a service
+bound exclusively to host `127.0.0.1` may not be reachable on Linux.
+
+Inference settings only configure OpenCode and optional semantic graph extraction.
+Embedding settings only configure Claude Context. Code-only graph extraction is
+the default. The shipped `.env.example` values name placeholder models, not
+working public services. Replace them with models your servers actually serve.
+
+## Common failures
+
+- **Docker executable or daemon unavailable:** install/start Docker, run
+  `docker info`, and confirm the current user has access. Do not run ccx as root.
+- **Services unhealthy:** run `ccx platform status`, then
+  `docker compose --project-name ccx-platform -f ~/.code-context-cli/compose.yaml
+  --env-file ~/.code-context-cli/.env logs --tail 200`.
+- **Endpoint refused or timed out:** run `docker logs ccx-<slug>-gw`, check the
+  base URL, server binding, firewall, and model names. The gateway resolves and
+  connects to the endpoint, not the agent container. Never paste
+  API keys or full `docker inspect` output into public bug reports.
+- **Embedding identity changed:** restore the old endpoint/model or run
+  `ccx reindex <project> --full`. This is intentionally not an incremental update.
+- **Milvus authentication fails with a reused credential:** with the default
+  `CCX_ROTATE_ON_OPEN=off`, each open reuses the credential in
+  `projects/<slug>/credentials.json`. If that Milvus user was removed out of
+  band, gateway authentication fails until the next `ccx open` with
+  `CCX_ROTATE_ON_OPEN=on`, or until the credentials file is deleted and the
+  project is reopened.
+- **Graph extraction failed:** semantic indexing still runs independently.
+  Inspect `projects/<slug>/last-refresh.json`, fix parsing/configuration and rerun
+  `ccx build-graph`. Code-only operation needs no LLM.
+- **Watcher appears stalled:** check `watch.log`, `watch.json`, and `ccx status`.
+  A long active index operation delays graceful shutdown. File locks are released
+  automatically when processes exit; stale PID values are never used to kill.
+- **Import refuses existing data:** use a new registered target or explicitly
+  clear the old semantic index and graph after exporting a backup.
+- **Interrupted import:** log in to Attu as `root`, open the project database
+  (`ccx_<name>_<digest8>`), and compare the target collection's row count with
+  the import manifest before manually dropping it. Older releases used
+  `<collection>_import_<id>` staging collections in the default database. Never delete a
+  collection merely because its name looks old.
+- **Dependency version changed:** do not simply override package versions in
+  `.env`. Update the adapter, locks, image guards, contracts, and acceptance tests.
+
+## Writing a local overlay
+
+The baseline policy allows only `pypi.org` and `files.pythonhosted.org`. Put other
+hosts in an overlay outside the ccx repository:
+
+- `$CCX_HOME/policy.d/<name>.yaml` applies to every project.
+- `$CCX_HOME/projects/<slug>/policy.yaml` applies to one project.
+- `CCX_POLICY_DIR=/abs/path` adds a directory, for example a team checkout.
+
+Never add team-specific hosts to `src/ccx/assets/policy/baseline.yaml`.
+
+EXAMPLE ONLY. Do not copy this file into the ccx repository. Review each host
+before you use it; an allowed host can receive data from the agent.
+
+```yaml
+# EXAMPLE: $CCX_HOME/policy.d/50-example.yaml
+version: 1
+http_hosts:
+  - host: registry.npmjs.org     # npm install, and the OpenCode upgrade check
+  - host: github.com             # git clone and fetch over HTTPS
+  - host: codeload.github.com
+  - host: mcp.exa.ai             # Pi web search (registered only if allowed)
+  - host: artifacts.example.corp
+    ports: [443, 8443]
+tcp_services:
+  - alias: team-db               # agent connects to team-db:5432
+    upstream: db.example.corp:5432
+    protocol: tcp                # tcp or http
+```
+
+Rules:
+
+- `host` is a DNS name. No IP address, scheme, path, or port. Use `ports`.
+  `*.example.com` is allowed and prints a warning; it matches every subdomain.
+- The proxy allows only HTTPS `CONNECT`. Plain `http://` URLs fail.
+- A host that resolves to a private, loopback, link-local, or CGNAT address is
+  always denied. For a private service, use a `tcp_services` entry. The gateway
+  forwards it; the agent connects to `<alias>:<port>`. `port` defaults to the
+  upstream port and must not collide with 8080, 8081, 19530, or another alias.
+- An alias is lowercase letters, digits, and hyphens, and cannot be a ccx alias.
+
+Check and apply:
+
+```bash
+ccx policy check $CCX_HOME/policy.d/50-example.yaml
+ccx policy show .
+ccx open . --no-interactive
+ccx verify .
+```
+
+An error such as `Invalid policy /home/me/.code-context-cli/policy.d/50-example.yaml:6:
+host '10.1.2.3' is an IP address` names the file and line. `ccx open` stops
+before it changes any container.
+
+## Enabling proxy logging
+
+Logging is off by default. Nothing is written to disk; Squid errors go to
+`docker logs ccx-<slug>-proxy`. To turn it on, set `CCX_PROXY_LOG=on` in
+`$CCX_HOME/.env` (or in the environment for one command) and run `ccx open`
+again. Optional settings: `CCX_PROXY_LOG_DIR` (absolute log root),
+`CCX_PROXY_LOG_MAX_MB` (default 10), and `CCX_PROXY_LOG_FILES` (default 5).
+
+The log is `$CCX_HOME/projects/<slug>/logs/access.log` (directory mode 0700).
+Only the proxy mounts it. Each line has five fields:
+
+```text
+2026-12-12T05:13:10+0000 deny example.com 443 default
+2026-12-12T05:13:11+0000 allow pypi.org 443 baseline
+```
+
+The last field is `baseline`, `user`, `project`, `hard-deny`, or `default` (no
+rule matched). URL paths, queries, headers, and bodies are never logged.
+Set `CCX_PROXY_LOG=off` and run `ccx open` again to stop logging; delete old
+log files yourself.
+
+## Debugging a denied host
+
+1. Symptom: a tool reports `403 Forbidden`, `CONNECT tunnel failed`, or a
+   proxy error that says `ccx egress proxy: access to <host> is denied by policy`.
+2. Turn logging on (see above), repeat the action, then run
+   `ccx policy denied .`. It lists each denied `host:port` with its source and
+   count.
+3. Source `default`: the host is not listed. Add it to an overlay if you trust
+   it, then run `ccx open` again.
+4. Source `hard-deny`: the destination is an IP address or resolves to a private
+   range. Use a DNS name, or a `tcp_services` entry for a private service.
+5. A listed host on another port: add the port to `ports`.
+6. A plain `http://` request: use `https://`. The proxy does not forward plain HTTP.
+7. A name does not resolve at all inside the agent: that is expected for direct
+   connections. The tool must use the proxy (`HTTPS_PROXY` is set). Some tools
+   ignore proxy variables; configure their proxy setting explicitly.
+8. Run `ccx verify .` to confirm the isolation is still correct.
+
+Expected denied requests: OpenCode checks `registry.npmjs.org` once at TUI start.
+Without an npm overlay, this is one `default` deny per start and is harmless.
+
+## Lifecycle and data retention
+
+`ccx close <project>` removes the agent container, proxy, gateway, internal
+network, and rendered proxy files; it keeps volumes and the project's stored
+Milvus credential (`projects/<slug>/credentials.json`, mode 0600 inside a 0700
+directory). `ccx platform down` stops shared services but retains volumes.
+
+On reopen, `ccx open` reuses the running agent, proxy, and gateway containers
+when `projects/<slug>/stack.json` exists, its content hash still matches
+everything that affects the stack, and all three containers are running. The
+generated agent configuration is re-seeded and the context refresh still runs.
+Any stack-affecting change, a stopped container (the trigger after `ccx close`,
+which removes the containers but keeps `stack.json`), or a missing `stack.json`
+after an upgrade from an older ccx recreates the full stack, retaining the HOME
+volume. Stop watchers before reopening so they do not
+race container replacement. `--prepare-only` creates the container without
+making inference/embedding calls.
+
+`clear-index` clears only vectors and semantic snapshots. `clear-graph` deletes
+only the configured repository-local graph directory. Both require confirmation
+unless `--yes` is supplied. Repository code is never removed by a ccx command.
+Do not set `GRAPHIFY_OUT_DIR` to a directory containing hand-maintained assets.
+
+Graph output directories carry a `.ccx-generated.json` ownership marker. An
+existing nonempty directory without that marker is never adopted, rebuilt or
+deleted automatically. Move old generated artifacts aside or choose a new
+output directory; do not add markers to directories containing source files.
+
+All persisted ccx JSON writes are atomic replace operations. Graphify and
+Claude Context manage their own artifacts and recovery behavior. Export bundles
+should be backed up separately and retained according to your source-code policy.
+
+## Release procedure
+
+1. Update dependency pins in `pyproject.toml`, runtime input files and Docker stages.
+2. Run `scripts/lock.sh` and review lock diffs.
+3. Run `scripts/test.sh`, optional real Graphify tests, and upstream contracts.
+4. Build the wheel and source archive with `scripts/build.sh`.
+5. On Linux and macOS Docker hosts, run the Docker smoke test with disposable code.
+   It includes `ccx verify` for two projects and the proxy logging checks.
+6. Test the TUI manually, including tool approvals and both inference endpoints.
+7. Export/import a representative project; compare counts, search and graph results.
+8. Scan images and packages. Pin every new container image by digest.
+
+Expected telemetry is local status JSON, watcher logs and Docker logs. There is
+no ccx analytics endpoint. Dependency tools may have their own telemetry behavior;
+review their configurations independently. Do not assume a code-only invocation
+makes every third-party component network-isolated.

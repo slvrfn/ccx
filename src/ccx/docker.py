@@ -1,0 +1,539 @@
+"""Docker lifecycle adapter. Compose owns shared services; ccx owns project containers."""
+
+import hashlib
+import json
+import os
+import sys
+import time
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+
+from ccx.config import Settings, asset_root
+from ccx.errors import CcxError
+from ccx.io import read_json, write_json
+from ccx.policy import PROXY_ALIAS
+from ccx.process import Result, Runner
+from ccx.project import Project
+
+EGRESS_NETWORK = "ccx-egress"
+PLATFORM_NETWORK = "context-net"
+SQUID_TEMPLATES = "/usr/share/squid/errors/templates"
+SQUID_BIN = "/usr/sbin/squid-gnutls"
+REMOVAL_TIMEOUT_SECONDS = 30.0  # Total grace period for docker rm to take effect
+REMOVAL_POLL_SECONDS = 1.0  # Wait between rechecks that removed containers are gone
+
+
+def _error_is_tolerated(message: str, *phrases: str) -> bool:
+    """True when a docker failure only means the target is already gone or leaving."""
+    lowered = message.lower()
+    return any(phrase in lowered for phrase in phrases)
+
+
+def _file_digest(path: Path) -> str:
+    """sha256 hexdigest of a file's bytes, or empty string when it cannot be read."""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+class Docker:
+    def __init__(self, settings: Settings, runner: Runner) -> None:
+        self.settings, self.runner = settings, runner
+        self.settle = 0.5  # seconds between start checks for proxy, gateway and agent
+
+    def compose(self, *args: str, capture: bool = False) -> Result:
+        return self.runner.run(
+            [
+                "docker",
+                "compose",
+                "--project-name",
+                "ccx-platform",
+                "--env-file",
+                str(self.settings.home / ".env"),
+                "-f",
+                str(self.settings.home / "compose.yaml"),
+                *args,
+            ],
+            env=self.settings.values,
+            capture=capture,
+            timeout=600,
+        )
+
+    def platform_up(self, ui: bool = False) -> None:
+        self.compose(
+            *(["--profile", "ui"] if ui else []), "up", "-d", "--wait", "--wait-timeout", "180"
+        )
+
+    def image_tag(self) -> str:
+        material = "|".join(
+            self.settings.get(k)
+            for k in ("OPENCODE_IMAGE", "GRAPHIFY_VERSION", "CLAUDE_CONTEXT_VERSION")
+        )
+        material += f"|{os.getuid()}|{os.getgid()}"
+        for path in sorted(asset_root().parent.rglob("*")):
+            if path.is_file() and (
+                path.suffix in (".py", ".mjs", ".json", ".txt") or path.name == "Dockerfile"
+            ):
+                material += hashlib.sha256(path.read_bytes()).hexdigest()
+        return "ccx-opencode:" + hashlib.sha256(material.encode()).hexdigest()[:12]
+
+    def build(self, rebuild: bool = False) -> None:
+        if os.getuid() == 0 or os.getgid() == 0:
+            raise CcxError(
+                "Run ccx as a non-root host user so repository files retain safe ownership."
+            )
+        if not rebuild:
+            try:
+                self.runner.run(["docker", "image", "inspect", self.image_tag()])
+                return
+            except CcxError:
+                pass
+        from ccx.dependencies import check_build
+
+        check_build(self.settings)
+        args = [
+            "docker",
+            "build",
+            "-t",
+            self.image_tag(),
+            "-f",
+            str(self.settings.home / "Dockerfile"),
+        ]
+        for key in ("OPENCODE_IMAGE", "GRAPHIFY_VERSION", "CLAUDE_CONTEXT_VERSION"):
+            args += ["--build-arg", f"{key}={self.settings.get(key)}"]
+        args += [
+            "--build-arg",
+            f"CCX_UID={os.getuid()}",
+            "--build-arg",
+            f"CCX_GID={os.getgid()}",
+            str(self.settings.home),
+        ]
+        self.runner.run(args, capture=False, timeout=1800)
+
+    def _names(self, *args: str) -> list[str]:
+        return self.runner.run(["docker", *args]).stdout.splitlines()
+
+    def ensure_network(self, project: Project) -> None:
+        """Create the project's internal network (no route out) and the shared egress bridge."""
+        for name, internal in ((project.network, True), (EGRESS_NETWORK, False)):
+            if name in self._names(
+                "network", "ls", "--filter", f"name=^{name}$", "--format", "{{.Name}}"
+            ):
+                continue
+            self.runner.run(
+                [
+                    "docker",
+                    "network",
+                    "create",
+                    *(["--internal"] if internal else []),
+                    "--label",
+                    "ccx.managed=true",
+                    *(["--label", f"ccx.slug={project.slug}"] if internal else []),
+                    name,
+                ]
+            )
+
+    def _removal_targets(self, project: Project) -> set[str]:
+        """Container ids still to remove: label match plus the name fallback."""
+        ids = set(
+            self.runner.run(
+                [
+                    "docker",
+                    "ps",
+                    "-aq",
+                    "--filter",
+                    "label=ccx.managed=true",
+                    "--filter",
+                    f"label=ccx.slug={project.slug}",
+                ]
+            ).stdout.split()
+        )
+        # Containers created by ccx 0.2.0 carry no role label; match them by name,
+        # resolved to an id so the set dedups and rm targets ids only.
+        ids.update(
+            self.runner.run(
+                [
+                    "docker",
+                    "ps",
+                    "-aq",
+                    "--filter",
+                    f"name=^/{project.container}$",
+                    "--format",
+                    "{{.ID}}",
+                ]
+            ).stdout.split()
+        )
+        return ids
+
+    def remove(self, project: Project) -> None:
+        """Remove the project's agent container, proxy, gateway and internal network.
+
+        The data volume is kept: project.volume is never touched.
+        """
+        found = self._removal_targets(project)
+        # Remove one id at a time: a bulk rm fails the whole batch when the
+        # daemon is already removing one container, breaking a retried exit.
+        for container in sorted(found):
+            try:
+                self.runner.run(["docker", "rm", "-f", container])
+            except CcxError as exc:
+                if not _error_is_tolerated(str(exc), "already in progress", "no such container"):
+                    raise
+        if found:
+            # docker rm can return before ps stops listing the container; wait
+            # out the daemon instead of racing the next command against it.
+            deadline = time.monotonic() + REMOVAL_TIMEOUT_SECONDS
+            while True:
+                survivors = self._removal_targets(project)
+                if not survivors:
+                    break
+                if time.monotonic() >= deadline:
+                    raise CcxError(
+                        f"Containers still present {REMOVAL_TIMEOUT_SECONDS:.0f}s after"
+                        f" docker rm: {', '.join(sorted(survivors))}"
+                    )
+                time.sleep(REMOVAL_POLL_SECONDS)
+        if project.network in self._names(
+            "network", "ls", "--filter", f"name=^{project.network}$", "--format", "{{.Name}}"
+        ):
+            try:
+                self.runner.run(["docker", "network", "rm", project.network])
+            except CcxError as exc:
+                if not _error_is_tolerated(str(exc), "no such network", "not found"):
+                    raise
+
+    def _common(self, project: Project, name: str, role: str) -> list[str]:
+        return [
+            "--name",
+            name,
+            "--label",
+            "ccx.managed=true",
+            "--label",
+            f"ccx.slug={project.slug}",
+            "--label",
+            f"ccx.role={role}",
+            "--cap-drop=ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--read-only",
+        ]
+
+    def _sidecar(self, name: str, networks: Sequence[str]) -> None:
+        for network in networks:
+            self.runner.run(["docker", "network", "connect", network, name])
+        self.runner.run(["docker", "start", name])
+        self.wait_running(name)
+
+    def wait_running(self, name: str) -> None:
+        """A config error makes squid or nginx exit at once; report it with its log tail."""
+        for attempt in range(3):
+            if attempt:
+                time.sleep(self.settle)
+            if not self.running(name):
+                logs = ""
+                try:
+                    result = self.runner.run(["docker", "logs", "--tail", "20", name])
+                    logs = (result.stdout + result.stderr)[-2000:]
+                except CcxError:
+                    pass
+                raise CcxError(f"Container {name} is not running. Last log lines:\n{logs}")
+
+    def start_proxy(self, project: Project, squid: Path, log_dir: Path | None) -> None:
+        args = [
+            "docker",
+            "create",
+            *self._common(project, project.proxy, "proxy"),
+            "--network",
+            project.network,
+            "--network-alias",
+            PROXY_ALIAS,
+            "--user",
+            f"{os.getuid()}:{os.getgid()}",
+            "--pids-limit",
+            "256",
+            "--memory",
+            "512m",
+            "--tmpfs",
+            "/tmp:rw,nosuid,nodev,noexec",
+            "--tmpfs",
+            "/run:rw,nosuid,nodev,noexec",
+            "--tmpfs",
+            "/var/spool/squid:rw,nosuid,nodev,noexec",
+            "--tmpfs",
+            "/var/log/squid:rw,nosuid,nodev,noexec",
+            "--tmpfs",
+            "/var/cache/squid:rw,nosuid,nodev,noexec",
+            "--mount",
+            f"type=bind,src={squid},dst=/etc/ccx-proxy,readonly",
+            "--mount",
+            f"type=bind,src={squid / 'ERR_CCX_DENIED'},dst={SQUID_TEMPLATES}/ERR_CCX_DENIED,readonly",
+        ]
+        if log_dir is not None:
+            args += ["--mount", f"type=bind,src={log_dir},dst=/var/log/ccx"]
+        args += [
+            "--entrypoint",
+            SQUID_BIN,
+            self.settings.get("CCX_PROXY_IMAGE"),
+            "-N",
+            "-f",
+            "/etc/ccx-proxy/squid.conf",
+        ]
+        self.runner.run(args)
+        self._sidecar(project.proxy, [EGRESS_NETWORK])
+
+    def start_gateway(self, project: Project, gateway: Path, aliases: Sequence[str]) -> None:
+        args = [
+            "docker",
+            "create",
+            *self._common(project, project.gateway, "gateway"),
+            "--network",
+            project.network,
+        ]
+        for alias in aliases:
+            args += ["--network-alias", alias]
+        args += [
+            # Only the gateway reaches the host, for inference and embedding endpoints.
+            "--add-host",
+            "host.docker.internal:host-gateway",
+            "--user",
+            f"{os.getuid()}:{os.getgid()}",
+            "--pids-limit",
+            "256",
+            "--memory",
+            "512m",
+            "--tmpfs",
+            "/tmp:rw,nosuid,nodev,noexec",
+            "--mount",
+            f"type=bind,src={gateway},dst=/etc/ccx-gateway,readonly",
+            "--entrypoint",
+            "nginx",
+            self.settings.get("CCX_GATEWAY_IMAGE"),
+            "-e",
+            "stderr",
+            "-c",
+            "/etc/ccx-gateway/nginx.conf",
+        ]
+        self.runner.run(args)
+        networks = [EGRESS_NETWORK]
+        if self.settings.get("SIDECAR_MODE") == "local":
+            networks.append(PLATFORM_NETWORK)
+        self._sidecar(project.gateway, networks)
+
+    def git_mounts(self, project: Project) -> list[str]:
+        if not self.settings.boolean("CCX_PROTECT_GIT_HOOKS"):
+            return []
+        git = project.path / ".git"
+        if git.is_symlink() or not git.is_dir():
+            return []  # Worktrees and submodules use a .git file; nothing to protect here.
+        args: list[str] = []
+        for name in ("hooks", "config"):
+            path = git / name
+            if path.exists() and not path.is_symlink() and "," not in str(path):
+                args += [
+                    "--mount",
+                    f"type=bind,src={path},dst={project.mount}/.git/{name},readonly",
+                ]
+        return args
+
+    def stack_hash(
+        self,
+        project: Project,
+        state: Path,
+        squid: Path,
+        gateway: Path,
+        aliases: Sequence[str],
+        log_dir: Path | None,
+    ) -> str:
+        """Digest of everything that shapes the project's running stack.
+
+        Pure function of its inputs: no docker calls. The image, runtime env,
+        proxy and gateway configs, aliases, resource limits, git mounts, shared
+        agents, log directory and project identity all feed the hash, so any
+        change forces a full rebuild on the next ensure().
+        """
+        parts = [self.image_tag(), _file_digest(state / "runtime.env")]
+        if squid.is_dir():
+            for path in sorted(squid.iterdir()):
+                if path.is_file():
+                    parts += [path.name, _file_digest(path)]
+        parts.append(_file_digest(gateway / "nginx.conf"))
+        parts.extend(aliases)
+        parts.extend(
+            self.settings.get(key)
+            for key in (
+                "SIDECAR_MODE",
+                "CCX_MEMORY",
+                "CCX_CPUS",
+                "CCX_PIDS_LIMIT",
+                "CCX_PROTECT_GIT_HOOKS",
+                "CCX_PROXY_LOG",
+                "CCX_PROXY_IMAGE",
+                "CCX_GATEWAY_IMAGE",
+            )
+        )
+        parts.extend(self.git_mounts(project))
+        agents = self.settings.home / "agents"
+        if agents.is_dir():
+            for path in sorted(agents.rglob("*")):
+                if path.is_file():
+                    parts += [str(path.relative_to(agents)), _file_digest(path)]
+        parts.append("" if log_dir is None else str(log_dir))
+        parts.append(str(project.path))
+        parts.append(project.mount)
+        return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+
+    def stack_running(self, project: Project) -> bool:
+        """True only when the agent, proxy and gateway containers are all running."""
+        return (
+            self.running(project.container)
+            and self.running(project.proxy)
+            and self.running(project.gateway)
+        )
+
+    def ensure(
+        self,
+        project: Project,
+        state: Path,
+        rebuild: bool = False,
+        *,
+        squid: Path | None = None,
+        gateway: Path | None = None,
+        aliases: Sequence[str] = (),
+        log_dir: Path | None = None,
+    ) -> None:
+        self.build(rebuild)
+        proxy_dir = squid or state / "proxy" / "squid"
+        gateway_dir = gateway or state / "proxy" / "gateway"
+        gateway_aliases = aliases or ("inference", "embedding", "milvus")
+        desired = self.stack_hash(project, state, proxy_dir, gateway_dir, gateway_aliases, log_dir)
+        try:
+            stored = read_json(state / "stack.json")
+        except CcxError:
+            stored = None
+        if (
+            isinstance(stored, dict)
+            and stored.get("hash") == desired
+            and self.stack_running(project)
+        ):
+            # Nothing that shapes the stack changed and all three containers are
+            # running: reuse them and only refresh the seeded config.
+            target = "/home/ccx/.config/ccx-opencode"
+            self.exec(project, ["rm", "-rf", target])
+            self.exec(project, ["mkdir", "-p", target])
+            self.exec(project, ["cp", "-a", "/ccx-config/opencode/.", target])
+            self.exec(project, ["python", "-m", "ccx.runtime.prepare_home"])
+            return
+        # Runtime env and policy changes must not silently keep stale secrets or rules.
+        self.remove(project)
+        self.ensure_network(project)
+        self.start_proxy(project, proxy_dir, log_dir)
+        self.start_gateway(project, gateway_dir, gateway_aliases)
+        agents_dir = self.settings.home / "agents"
+
+        args = [
+            "docker",
+            "run",
+            "-d",
+            *self._common(project, project.container, "agent"),
+            # Internal network only: no default route, no host.docker.internal.
+            "--network",
+            project.network,
+            # Embedded DNS still resolves aliases; external queries go nowhere.
+            "--dns",
+            "127.0.0.1",
+            "--init",
+            "--tmpfs",
+            "/tmp:rw,exec,nosuid,nodev",
+            "--tmpfs",
+            "/run:rw,nosuid,nodev",
+            "--pids-limit",
+            self.settings.get("CCX_PIDS_LIMIT"),
+            "--memory",
+            self.settings.get("CCX_MEMORY"),
+            "--cpus",
+            self.settings.get("CCX_CPUS"),
+            "--env-file",
+            str(state / "runtime.env"),
+            "--mount",
+            f"type=bind,src={project.path},dst={project.mount}",
+            *self.git_mounts(project),
+            "--mount",
+            f"type=bind,src={state / 'agent'},dst=/ccx-config,readonly",
+            "--mount",
+            f"type=volume,src={project.volume},dst=/home/ccx",
+        ]
+        if agents_dir.is_dir():
+            args += ["--mount", f"type=bind,src={agents_dir},dst={agents_dir},readonly"]
+
+        args += [
+            "--workdir",
+            project.mount,
+            self.image_tag(),
+            "sleep",
+            "infinity",
+        ]
+        self.runner.run(args)
+        self.wait_running(project.container)
+        write_json(
+            state / "stack.json",
+            {
+                "hash": desired,
+                "image": self.image_tag(),
+                "updated": datetime.now(UTC).isoformat(),
+            },
+        )
+        # Config dir must be writable (OpenCode writes service.json there).
+        # Re-seed from the read-only mount on every start so edits to the
+        # generated plugin and skill still apply.
+        target = "/home/ccx/.config/ccx-opencode"
+        self.exec(project, ["rm", "-rf", target])
+        self.exec(project, ["mkdir", "-p", target])
+        self.exec(project, ["cp", "-a", "/ccx-config/opencode/.", target])
+        # Run prepare_home after the re-seed so the seeded node_modules and
+        # package.json survive and the SDK sits next to the built-in plugin.
+        self.exec(project, ["python", "-m", "ccx.runtime.prepare_home"])
+
+    def running(self, name: str) -> bool:
+        try:
+            value = self.runner.run(
+                ["docker", "inspect", "--format", "{{json .State.Running}}", name]
+            ).stdout
+            return bool(json.loads(value))
+        except (CcxError, ValueError):
+            return False
+
+    def exec(
+        self,
+        project: Project,
+        args: Sequence[str],
+        capture: bool = True,
+        tty: bool = False,
+        stream: bool = False,
+    ) -> Result:
+        return self.runner.run(
+            [
+                "docker",
+                "exec",
+                *(["-it"] if tty else []),
+                "--workdir",
+                project.mount,
+                project.container,
+                *args,
+            ],
+            capture=capture,
+            stream=stream,
+            timeout=None if tty else self.settings.number("COMMAND_TIMEOUT_SECONDS"),
+        )
+
+    def interactive(self, project: Project, command: Sequence[str]) -> None:
+        self.exec(project, command, capture=False, tty=sys.stdin.isatty())
+
+    def inspect_running(self, project: Project) -> bool:
+        return self.running(project.container)
+
+    def server_version(self) -> str:
+        return self.runner.run(
+            ["docker", "version", "--format", "{{.Server.Version}}"]
+        ).stdout.strip()

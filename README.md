@@ -1,0 +1,1217 @@
+# Code Context CLI
+
+`ccx` provides a local development environment combining OpenCode or Pi, Claude Context
+semantic search, and Graphify code graphs. This README is the user guide and command
+reference for version `0.1.6`; the commands and defaults below match the supplied
+implementation, not hypothetical upstream features.
+
+## What do you want to do?
+
+| Goal | Start here |
+|---|---|
+| Set up a repository | [First project](docs/guides/first-project.md) |
+| Add, upgrade and undo an OpenCode plugin | [OpenCode plugins](docs/guides/opencode-plugins.md) |
+| Share a reviewed bundle, not a home directory | [Team setup](docs/guides/team-setup.md) |
+| Resolve version drift or maintain locks | [Dependencies](docs/guides/dependencies.md) |
+| Diagnose an unexpected result | [Troubleshooting](docs/guides/troubleshooting.md) |
+| Discoverable configuration and predictable upgrades | [0.1.6 upgrade notes](docs/releases/0.1.6.md) |
+
+Use `ccx config show [TARGET] [--json]` before editing and `ccx deps status [--json] [--check]` before rebuilding.
+Neither command initializes a home or checks running versions. A completed dependency report exits 0;
+inspection errors exit 1, and --check also fails on missing inputs or proven incompatibility.
+
+## Contents
+
+- [What ccx manages](#what-ccx-manages)
+- [Requirements and installation](#requirements-and-installation)
+- [First-time setup](#first-time-setup)
+- [Command conventions and quick reference](#command-conventions-and-quick-reference)
+- [Global options](#global-options)
+- [Setup and platform commands](#setup-and-platform-commands)
+- [Opening and configuring projects](#opening-and-configuring-projects)
+- [Searching and inspecting context](#searching-and-inspecting-context)
+- [Refreshing context](#refreshing-context)
+- [Watching file changes](#watching-file-changes)
+- [Exporting, importing, and clearing data](#exporting-importing-and-clearing-data)
+- [Closing, verifying, and inspecting the policy](#closing-verifying-and-inspecting-the-policy)
+- [Network isolation and egress policy](#network-isolation-and-egress-policy)
+- [Configuration reference](#configuration-reference)
+- [Project Python environments and large dependency downloads](#project-python-environments-and-large-dependency-downloads)
+- [Common workflows](#common-workflows)
+- [State, generated files, and permissions](#state-generated-files-and-permissions)
+- [Troubleshooting](#troubleshooting)
+- [Development, testing, and release files](#development-testing-and-release-files)
+- [Limitations and further documentation](#limitations-and-further-documentation)
+
+## What ccx manages
+
+There are two independent kinds of code context. Use semantic search to locate
+implementations by meaning, and use the graph to explore structural relationships.
+
+| Component | Role | When it is used |
+| --- | --- | --- |
+| OpenCode | Default interactive coding assistant | `ccx open .` |
+| Pi | Alternative assistant with web search and research subagents | `ccx open . --agent pi` |
+| Claude Context | Code chunks, embeddings, and semantic search | Indexing and `ccx search` |
+| Graphify | Structural graph, communities, and reports | Enabled by default; optional per project |
+| Milvus | Stores semantic vectors | Shared by registered projects, with separate collections |
+| MinIO and etcd | Storage and metadata services for Milvus | Started with the shared platform |
+| Attu | Optional Milvus administration UI | `ccx platform up --ui` |
+| Combined watcher | Refreshes both enabled backends after file changes | Opt in with `--watch` or `ccx watch` |
+| Egress proxy | Allows HTTPS only to hosts in the egress policy | One per project, started by `ccx open` |
+| Service gateway | Forwards to the model endpoints, Milvus, and policy services; holds the real credentials | One per project, started by `ccx open` |
+
+Each repository has a project container and persistent HOME volume. The project
+container joins only its own internal network. It reaches the internet only
+through the egress proxy and reaches services only through gateway aliases. The shared
+platform is separate, and exiting OpenCode does not stop containers, services, or
+a detached watcher.
+
+## Requirements and installation
+
+Use a non-root Linux or macOS account with Python 3.12+, `uv`, and a running Docker
+Engine/Desktop installation with Compose v2. Native Windows is not supported by
+this implementation; use WSL2 with the repository on its Linux filesystem.
+
+- **Model endpoints:** provide an OpenAI-compatible inference endpoint for OpenCode
+  and an embedding endpoint for Claude Context. ccx does not install or serve models.
+- **Network access:** initial installation and image builds download dependencies
+  and container images. This is not an offline installation bundle.
+- **Repository trust:** the project container can write to the mounted repository.
+  Only open repositories you trust, and review where your model endpoints send code.
+- **Permissions:** do not use `sudo ccx`. The image maps the host user's non-root
+  UID/GID so generated repository files are not owned by root.
+
+From the extracted project directory, use the following installation method:
+
+```bash
+# Recommended: install the CLI as an isolated uv tool.
+./scripts/install.sh
+ccx --version
+ccx --help
+```
+
+The installation script must be run from the supplied project tree, not from the
+repository you want to analyze. After installation, `ccx` can be invoked from any
+directory; if your shell cannot find it, refresh your shell and check the executable
+directory configured by `uv`.
+
+## First-time setup
+
+Initialize the application home, then edit the active configuration. The default
+home is `~/.code-context-cli`; a target repository's own `.env` is not ccx's
+configuration file.
+
+```bash
+ccx init
+# Edit ~/.code-context-cli/.env with your editor.
+ccx env check
+docker info
+docker compose version
+```
+
+Configure these values at a minimum, using model identifiers your servers actually
+provide. The example addresses are the shipped defaults; they do not start model
+servers or guarantee that those services exist.
+
+```dotenv
+INFERENCE_API_BASE_URL=http://bifrost.cluster.desedev.com/openai/v1
+INFERENCE_API_KEY=
+INFERENCE_MODEL=dese/code
+
+EMBEDDING_API_BASE_URL=http://bifrost.cluster.desedev.com/openai/v1
+EMBEDDING_API_KEY=
+EMBEDDING_MODEL=qwen-embed-4B
+```
+
+There is no host/port URL construction anymore: each `*_API_BASE_URL` is required,
+and its shipped default points at the organization endpoint. Point the setting at
+your own OpenAI-compatible endpoint as needed. Only the service gateway
+uses these URLs; the agent sees `http://inference:8080/v1` and
+`http://embedding:8081/v1` and never receives the real keys.
+
+```bash
+# Optional explicit startup; ccx open also starts the shared platform.
+ccx platform up
+
+# Register, index, build the graph, and enter OpenCode.
+ccx open /absolute/path/to/repository
+```
+
+The first open can take longer because it builds an image and creates the initial
+indexes. To initialize context without entering OpenCode, use:
+
+```bash
+ccx open /absolute/path/to/repository --no-interactive
+ccx status /absolute/path/to/repository
+```
+
+`ccx env check` checks configuration key drift and configuration parsing. It does
+not test API keys, model availability, Docker connectivity, or endpoint health.
+
+## Command conventions and quick reference
+
+`PATH` means an existing repository directory. `TARGET` means either that registered
+repository's path or its generated slug; `ccx open` requires a path, not a slug.
+
+```bash
+ccx open "/home/me/projects/my app" --no-interactive
+ccx status "/home/me/projects/my app"
+
+# From inside the registered repository:
+ccx status .
+ccx search . "where is authentication implemented?"
+
+# You can also use the actual slug printed by ccx open:
+# ccx status my-app-<eight-character-hash>
+```
+
+The slug is derived from the resolved absolute path, not just the directory name.
+Run commands from the registered repository root when using `.`, and quote paths
+with spaces and multiword queries. Paths containing commas or newlines are rejected.
+
+Command-reference examples demonstrate individual alternatives unless described
+as a workflow. Before copying a whole block, check its comments and the lifecycle
+requirements, especially for watcher startup and destructive operations.
+
+| Command | Purpose | Important options |
+| --- | --- | --- |
+| `ccx init` | Create/update application-home files | `--force` |
+| `ccx env check` | Report missing and unknown `.env` keys | No command-specific options |
+| `ccx platform up` | Start shared services and wait for health checks | `--ui` |
+| `ccx platform status` | Show Compose service status | No command-specific options |
+| `ccx platform down` | Stop shared platform services; retain volumes | `--yes` |
+| `ccx open PATH` | Register/configure/start a project and normally refresh it | `--agent`, `--graph`, `--no-graph`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild` |
+| `ccx status TARGET` | Show project, container, watcher, and context status | No command-specific options |
+| `ccx search TARGET QUERY` | Search indexed code semantically | No command-specific options |
+| `ccx graph-status TARGET` | Read local graph status and counts | No command-specific options |
+| `ccx graph-query TARGET QUERY` | Query the existing graph through Graphify | No command-specific options |
+| `ccx reindex TARGET` | Refresh semantic context and the enabled graph | `--full`, `--yes` |
+| `ccx build-graph TARGET` | Refresh only the graph | `--full` |
+| `ccx watch TARGET` | Start or stop the combined watcher | `--interval`, `--stop` |
+| `ccx export TARGET DESTINATION` | Write a context backup ZIP | No command-specific options |
+| `ccx import TARGET SOURCE` | Restore a context backup into an empty target | `--yes` |
+| `ccx clear-index TARGET` | Delete semantic context only | `--yes` |
+| `ccx clear-graph TARGET` | Delete ccx-owned graph output only | `--yes` |
+| `ccx close TARGET` | Remove the project container, proxy, gateway, and network; keep volumes | No command-specific options |
+| `ccx verify TARGET` | Check network isolation and credential scoping of a running project | No command-specific options |
+| `ccx policy check [PATH]` | Validate and print the merged egress policy; starts no containers | Optional overlay file or directory |
+| `ccx policy show TARGET` | Print the policy that applies to one project | No command-specific options |
+| `ccx policy denied TARGET` | Print denied destinations from the proxy log, with counts | No command-specific options |
+
+Every public command and command group supports `--help`. There is no `ccx help`
+subcommand; use `ccx --help`, `ccx platform --help`, or `ccx open --help`.
+
+## Global options
+
+Global options appear before the subcommand. They are separate from the options
+accepted by `open`, `watch`, or other individual commands.
+
+| Option | Behavior | Example |
+| --- | --- | --- |
+| `--home PATH` | Override the application-home directory | `ccx --home /home/me/ccx-state status .` |
+| `--version` | Print the installed ccx version and exit | `ccx --version` |
+| `--help` | Print command-group help and exit | `ccx --help` |
+
+Application-home selection is `--home PATH`, then `CCX_HOME`, then
+`~/.code-context-cli`. Use the same home consistently for registration and later
+operations:
+
+```bash
+export CCX_HOME="$HOME/.ccx-work"
+ccx init
+ccx open /path/to/repository --no-interactive
+ccx status /path/to/repository
+```
+
+A different home is not a completely isolated Docker deployment. This version uses
+the fixed Compose project name `ccx-platform`, network `context-net`, and path-derived
+project container names, so separate homes can still affect the same Docker resources.
+
+## Setup and platform commands
+
+### `ccx init [--force]`
+
+Creates the application home, templates, image-build inputs, and a private `.env`
+if none exists. A fresh `.env` receives a generated MinIO password; initialization
+does not start Docker services or contact your model endpoints.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--force` | Off | After backup and review only: replace `compose.yaml`, `Dockerfile`, `milvus-user.yaml` and `.dockerignore`. Normal init also refreshes runtime files and build manifests. |
+
+```bash
+ccx init
+# Only after comparing and backing up all four templates: ccx init --force
+```
+
+Existing `.env` values and project state are preserved, including when `--force`
+is used. The example environment file and packaged build inputs are refreshed on
+initialization, but new keys are not automatically merged into an existing `.env`;
+compare it with `.env.example` after upgrading.
+
+### `ccx env check`
+
+Reports key differences between the active home `.env` and the shipped template.
+Configuration values are validated for normal operations, but this command
+does not print secrets or perform connection tests.
+
+```bash
+ccx env check
+```
+
+An aligned file produces:
+
+```json
+{
+  "missing": [],
+  "unknown_or_stale": []
+}
+```
+
+Missing keys can still receive shipped defaults, and environment variables can
+override file values. The report compares file keys, not just effective settings;
+nonempty lists do not themselves cause a nonzero exit status.
+
+### `ccx platform up [--ui]`
+
+Starts Milvus, MinIO, and etcd in the background and waits for service health checks.
+This command also initializes any missing application-home files.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--ui` | Off | Include the optional Attu Compose profile |
+
+```bash
+ccx platform up
+ccx platform up --ui
+ccx platform status
+```
+
+Default host bindings are loopback-only: Milvus uses port `19530`, the MinIO console
+uses `9001`, and Attu uses `8000` when enabled. Browse Attu at `http://127.0.0.1:8000`
+or the MinIO console at `http://127.0.0.1:9001`; use your configured ports if changed.
+The console login uses `MINIO_ROOT_USER` and `MINIO_ROOT_PASSWORD` from the active
+configuration.
+
+### `ccx platform status`
+
+Displays Docker Compose's service-status output. This is a shared-platform view,
+not a list of all per-repository OpenCode containers.
+
+```bash
+ccx platform status
+docker ps --filter label=ccx.managed=true
+```
+
+The second command is ordinary Docker, not a ccx subcommand. Use it when you need
+to see project containers across repositories.
+
+### `ccx platform down [--yes]`
+
+Requests confirmation before stopping shared services and retains their named
+volumes. It affects the common platform, so other projects can lose access to
+semantic search while it is down.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--yes` | Off | Skip the confirmation prompt |
+
+```bash
+# Stop each active watcher before shutting down its backing services.
+ccx watch /path/to/repository --stop
+ccx platform down
+
+# Noninteractive equivalent, after deliberately choosing to stop shared services:
+ccx platform down --yes
+```
+
+This does not stop detached watchers or replace the separate project-container
+lifecycle. The ccx command does not explicitly enable the `ui` profile during
+shutdown; if you need a profile-inclusive Compose shutdown, run:
+
+```bash
+docker compose --project-name ccx-platform \
+  --env-file "${CCX_HOME:-$HOME/.code-context-cli}/.env" \
+  -f "${CCX_HOME:-$HOME/.code-context-cli}/compose.yaml" \
+  --profile ui down
+```
+
+That Docker command retains volumes because it omits `--volumes`. Do not add
+volume-deletion options unless you intend to delete persistent platform data.
+
+## Opening and configuring projects
+
+Choose `ccx open . --agent pi` for Pi or leave off `--agent` for OpenCode.
+Both use the same project container, configured inference endpoint, and indexes.
+Switching agents does not require a full reindex. Stop any running ccx watcher
+before reopening the project. When upgrading an existing installation, review
+the [upgrade procedure](docs/releases/0.1.6.md), reconcile custom templates,
+then use `ccx open . --agent pi --rebuild` if a new image is required.
+
+The image includes [Pi 1.7.0](https://www.npmjs.com/package/@earendil-works/pi-coding-agent/v/1.7.0).
+Its ccx tools expose semantic search and indexing status plus read-only graph
+tools when Graphify is enabled. Ask Pi to search the web or delegate a review;
+no extension installation is required. Web search sends the query to
+[Exa's hosted MCP service](https://docs.exa.ai/reference/exa-mcp). Since 0.3.0 it
+is registered only when your egress policy allows `mcp.exa.ai` (add it in a local
+overlay), and it is subject to the public service's rate limits.
+Keep secrets and private code out of search queries. The `subagent` tool runs
+a fresh, non-persistent Pi session using the same inference endpoint and working
+directory, with research tools but no shell, edits, or further delegation.
+Use ccx commands for index mutations. Pi's main session is a coding harness
+with shell and write access, not an OpenCode-style approval sandbox.
+
+To support another harness, implement the [Agent adapter interface](docs/agents.md).
+
+### `ccx open PATH [OPTIONS]`
+
+Registers the path, writes the selected agent's configuration, starts the shared
+platform, builds or reuses the image, and starts the project container. Normally
+it then refreshes semantic context and the enabled graph before launching the agent.
+
+| Option | Default | Behavior |
+| --- | --- | --- |
+| `--agent NAME` | `opencode` | Select a built-in or installed adapter; see `ccx open --help` |
+| `--graph` | Use `GRAPHIFY_ENABLED` if neither graph flag is supplied | Enable Graphify for this opening |
+| `--no-graph` | Not selected | Disable Graphify registration and refresh for this project |
+| `--watch` | Off | Start the detached combined watcher after setup |
+| `--interval SECONDS` | `WATCH_DEBOUNCE_SECONDS`, initially `5` | Set watcher quiet-period debounce; CLI minimum is `0.1` seconds |
+| `--no-interactive` | Off | Prepare the chosen agent but do not launch its interface |
+| `--prepare-only` | Off | Skip initial semantic/graph refresh after configuring and starting the container |
+| `--rebuild` | Off | Invoke the Docker image build even if the expected image already exists |
+
+```bash
+ccx open .                              # Refresh and enter OpenCode
+ccx open . --no-interactive             # Refresh and return to the shell
+ccx open . --no-graph                   # Semantic context without graph integration
+ccx open . --graph --watch --interval 2 # Both contexts, interactive, with watching
+ccx open . --watch --no-interactive     # Headless setup with a detached watcher
+ccx open . --prepare-only --no-interactive
+ccx open . --rebuild --no-interactive
+```
+
+- **Container reuse:** reopening reuses the running agent, proxy, and gateway
+  containers when nothing stack-affecting has changed, the recorded `stack.json`
+  hash still matches, and all three are still running. The generated agent
+  configuration is still re-seeded and the context refresh still runs. Any
+  stack-affecting change, a stopped container, or a missing `stack.json` removes
+  and recreates the full stack. Exit active OpenCode sessions and stop its
+  watcher first. The repository bind mount and persistent HOME volume survive;
+  arbitrary container-layer changes do not.
+- **Graph setting lifetime:** the selected graph setting is stored for later
+  commands, but a subsequent `open` without either graph flag recomputes it from
+  `GRAPHIFY_ENABLED`. To keep graph integration off, set the environment default
+  to `false` or pass `--no-graph` on each reopen.
+- **Preparation versus interaction:** `--prepare-only` does not imply
+  `--no-interactive`. Pair them to prepare an import target without launching
+  OpenCode, and do not add `--watch` if you want it to remain unindexed.
+- **Image versus index rebuild:** `--rebuild` is not `reindex --full` and does not
+  disable Docker layer caching. It is an image-build operation, not a forced
+  semantic or graph rebuild.
+- **Interval without watching:** `--interval` alone does not start a watcher.
+  With `open`, it only matters when `--watch` is also supplied.
+- **Generated configuration:** reopening rewrites ccx-owned configuration,
+  instructions, skill, and plugin files. Do not expect hand edits to those
+  generated files to survive another `open`.
+
+### Working inside OpenCode
+
+After `ccx open` enters the terminal UI, ask the assistant to use semantic search
+for implementation discovery or Graphify for relationships and impact analysis.
+For example, ask “Use semantic search to find token validation” or “Use the graph
+to identify callers of the authentication function.”
+
+The generated permission policy is permissive by default because ccx agents run
+in a contained environment: semantic search, status, and indexing, the read-only
+Graphify tools, and most bash commands are auto-approved. Git commands that
+change repository state (`git commit`, `git push`, `git reset`, and similar)
+require approval, as do `clear_index` and the Graphify mutation tools. Set
+`CCX_AGENT_PERMISSIONS=strict` for the earlier conservative policy, where every
+tool except read, glob, grep, the read-only MCP tools, and semantic indexing
+(`claude-context_index_codebase`, auto-approved in both modes) asks before
+running.
+
+## Searching and inspecting context
+
+### `ccx search TARGET QUERY`
+
+Searches the existing semantic index using the configured embedding endpoint.
+It requires a running project container and does not implicitly refresh stale code.
+
+```bash
+ccx search . "where are API requests authenticated?"
+ccx search /path/to/repository "retry logic after a network timeout"
+```
+
+This CLI requests up to 20 results from its semantic adapter. There is no public
+`--limit` option in this version, and results are printed as returned text rather
+than a promised stable JSON schema.
+
+### `ccx graph-query TARGET QUERY`
+
+Passes the query to Graphify using the configured graph file. The project must
+have Graphify enabled, a running container, and an existing graph.
+
+```bash
+ccx graph-query . "authentication"
+ccx graph-query . "payment"
+```
+
+The query is one positional argument, so quote multiword text. This is Graphify's
+query/traversal interface, not a guarantee of an LLM-written answer; ccx does not
+forward arbitrary Graphify CLI flags.
+
+### `ccx status TARGET`
+
+Prints JSON with the project slug/path, container-running state, collection name,
+watcher-running state, graph-enabled setting, and graph information. If the project
+container is running, it also attempts to retrieve semantic indexing status.
+
+```bash
+ccx status .
+ccx status /path/to/repository > project-status.json
+```
+
+Semantic failures can appear as an `error` field inside otherwise successful
+status output. Inspect the content rather than treating exit status zero as proof
+that every backend is healthy or up to date.
+
+### `ccx graph-status TARGET`
+
+Reads graph metadata directly from the registered repository's output directory.
+It reports whether Graphify is enabled and whether the graph exists, plus node
+count, edge count, and the graph file's last-modified time when available.
+
+```bash
+ccx graph-status .
+```
+
+Unlike `graph-query`, this command does not need a running project container or
+an inference endpoint. The timestamp is file metadata, not proof that every
+current source edit has been indexed.
+
+## Refreshing context
+
+Semantic indexing ignores `.dockerignore` starting in 0.1.3: Docker build allowlists
+are not semantic source exclusions. Use `.gitignore` or `.contextignore` for
+indexing-specific exclusions, and review files previously protected only by
+`.dockerignore` before sending source to an embedding endpoint.
+
+If an earlier version stopped at “Indexed 0 files, 0 chunks” without launching
+OpenCode, follow the [0.1.3 recovery guide](docs/releases/0.1.3.md). Empty results
+now fail explicitly, and the client waits for actual task completion rather than
+a potentially stuck `indexing` snapshot.
+
+### `ccx reindex TARGET [--full] [--yes]`
+
+Refreshes semantic context and, if enabled, the graph. It requires a running
+project container; there is no public `--semantic-only` option.
+
+| Option | Default | Behavior |
+| --- | --- | --- |
+| `--full` | Off | Rebuild semantic context and force graph extraction instead of normal incremental behavior |
+| `--yes` | Off | Skip the confirmation required by `--full`; has no additional effect on an ordinary refresh |
+
+```bash
+ccx reindex .                 # Normal refresh
+ccx reindex . --full          # Ask before a full rebuild
+ccx reindex . --full --yes    # Deliberately confirmed, noninteractive rebuild
+```
+
+An existing semantic index normally uses file-change-based indexing. A first
+index is built from scratch, and an imported index deliberately performs a full
+semantic rebuild on its first refresh even without `--full`.
+
+If one backend fails, ccx still attempts the other and records the results in
+`projects/<slug>/last-refresh.json` under the application home. A failed semantic
+index or changed embedding identity requires an explicit full rebuild; see the
+recovery workflow below.
+
+### `ccx build-graph TARGET [--full]`
+
+Refreshes only the graph and leaves the semantic index untouched. Graphify must
+be enabled and the project container must be running.
+
+| Option | Default | Behavior |
+| --- | --- | --- |
+| `--full` | Off | Force graph extraction rather than normal cached/update behavior |
+
+```bash
+ccx build-graph .
+ccx build-graph . --full
+```
+
+In code-only mode, an existing graph uses `graphify update`. With semantic graph
+extraction enabled, refresh uses cache-aware extraction against the inference
+endpoint. Unlike `reindex --full`, `build-graph --full` does not prompt for
+confirmation and has no `--yes` option.
+
+## Watching file changes
+
+### `ccx watch TARGET [--interval SECONDS] [--stop]`
+
+Starts a detached host process that watches repository changes and refreshes both
+enabled context backends. There is no watcher or periodic semantic sync timer by
+default; start one explicitly when you want automatic refreshes.
+
+| Option | Default | Behavior |
+| --- | --- | --- |
+| `--interval SECONDS` | `WATCH_DEBOUNCE_SECONDS`, initially `5` | Quiet time after the latest event before refreshing; CLI minimum `0.1` |
+| `--stop` | Off | Request graceful shutdown instead of starting a watcher |
+
+```bash
+ccx watch .
+ccx status .
+ccx watch . --stop
+
+# Start again with a different quiet period:
+ccx watch . --interval 2
+```
+
+Only one watcher may run per project. To change its interval, stop it and start
+it again; a second start reports “Watcher is already running” rather than updating
+the existing process.
+
+```bash
+ccx watch . --stop
+ccx watch . --interval 10
+```
+
+- **Debounce:** an interval of five means “wait for five quiet seconds,” not
+  “reindex every five seconds.” Watching itself does not perform an immediate
+  initial refresh; use `open` or `reindex` first when needed.
+- **Events during work:** changes arriving while a refresh runs remain queued.
+  One observer feeds one refresh loop, rather than running a separate graph watcher.
+- **Ignored paths:** the configured graph output, `.git`, `.opencode`, virtual
+  environments, `node_modules`, common caches, `dist`, and `build` are excluded.
+  Names beginning with `.env` and suffixes `.pem`, `.key`, `.swp`, `.tmp`, and
+  `.pyc` are also excluded by the watcher.
+- **Failure handling:** failed refreshes are logged and retried after another
+  quiet interval. Stop a repeatedly failing watcher while fixing the underlying
+  problem; watching does not automatically override a required full rebuild.
+- **Graceful stop:** active indexing finishes before shutdown. The stop command
+  can report that a stop was requested while the operation is still finishing;
+  check `ccx status` before reopening or clearing anything.
+- **Persistence:** the watcher survives exiting OpenCode but does not automatically
+  restart after a host reboot. Stop it explicitly when you are done.
+
+The exclusions above describe watcher triggers, not a comprehensive secret scanner
+or a replacement for each backend's indexing rules. Inspect the repository and
+endpoint policy before allowing code to leave your machine.
+
+## Exporting, importing, and clearing data
+
+### `ccx export TARGET DESTINATION`
+
+Writes a versioned ZIP with collection schema, vector rows, graph artifacts when
+present, metadata, checksums, and an informational semantic snapshot. It requires
+a running project container and an existing semantic collection; graph-only export
+is not exposed.
+
+```bash
+ccx export . "$HOME/backups/my-project-context.zip"
+```
+
+The destination must not already exist, and parent directories are created as
+needed. There is no overwrite flag. For a quieter backup window, stop the watcher
+and avoid source edits or direct Graphify mutations while exporting.
+
+The archive excludes the active `.env`, API keys, and the repository as a complete
+source tree, but its vector rows contain code chunks and its graph can contain
+source-derived text. Treat exports as confidential code data; checksums detect
+corruption but are not signatures or proof of authenticity.
+
+### `ccx import TARGET SOURCE [--yes]`
+
+Restores a bundle into an already registered, running project container. The
+target semantic collection and configured graph output directory must not exist,
+and its watcher must be stopped.
+
+| Option | Default | Behavior |
+| --- | --- | --- |
+| `--yes` | Off | Skip the import confirmation; does not authorize overwriting existing data |
+
+```bash
+# Prepare a new target without creating indexes or opening the assistant.
+ccx open /path/to/target-repository --prepare-only --no-interactive
+ccx import /path/to/target-repository "$HOME/backups/my-project-context.zip"
+ccx search /path/to/target-repository "authentication"
+```
+
+Import validates the archive, Claude Context version, embedding model name, and
+live embedding dimension before promotion. Use the same embedding model weights
+and compatible source checkout; equal model names and vector dimensions alone do
+not prove that two embedding services are equivalent.
+
+The imported index is intended to be searchable before a refresh. Its first
+subsequent semantic refresh is a full rebuild because path-dependent Merkle
+snapshots are not restored blindly; ordinary `ccx open` also refreshes, so use
+`--prepare-only` if you need to reopen before that rebuild.
+
+### `ccx clear-index TARGET [--yes]`
+
+Deletes only the project's semantic index and associated semantic state, leaving
+graph artifacts and source files intact. The project container must be running
+and the watcher must be stopped.
+
+```bash
+ccx watch . --stop
+ccx clear-index .             # Confirmation prompt
+ccx clear-index . --yes       # Skip that prompt
+```
+
+After clearing, semantic search has no usable index until you rebuild or import
+one. An ordinary `ccx reindex .` also refreshes the graph if it is enabled.
+
+### `ccx clear-graph TARGET [--yes]`
+
+Deletes the configured graph output directory while leaving semantic vectors and
+source files outside that directory intact. The project container must be running,
+the watcher must be stopped, and the directory must carry ccx's ownership marker.
+
+```bash
+ccx watch . --stop
+ccx clear-graph .             # Confirmation prompt
+ccx clear-graph . --yes       # Skip that prompt
+ccx build-graph .             # Rebuild, if Graphify is enabled
+```
+
+Do not put hand-maintained files in a ccx-owned graph directory: clearing it removes
+the whole directory. ccx refuses unmanaged directories and symlink output paths;
+never bypass the protection by manually adding a marker to a source directory.
+
+## Closing, verifying, and inspecting the policy
+
+### `ccx close TARGET`
+
+Removes the project's agent container, egress proxy, service gateway, internal
+network, and rendered proxy files. It keeps the HOME volume, indexes, graph,
+and the stored Milvus credential (`credentials.json`). Stop the watcher first.
+`ccx open` creates everything again; with `CCX_ROTATE_ON_OPEN=off` (the
+default) it reuses the stored credential instead of issuing a new password.
+
+### `ccx verify TARGET`
+
+Runs the network checks from [verification](docs/verification.md) inside the
+running agent container and prints JSON. It fails if a public host, a bare IP
+address, public DNS, `host.docker.internal`, the metadata address, a private
+address, `etcd`, or `minio` is reachable; if `pypi.org:443` is blocked; if the
+project can list or query another registered project's collection; or if a real
+key appears in any agent process environment. It also reports a Docker Engine
+older than 26.
+
+### `ccx policy check [PATH]`, `ccx policy show TARGET`, `ccx policy denied TARGET`
+
+`check` validates the baseline plus your user overlays, and adds `PATH` (a file
+or directory) if given. `show` prints the policy for one project, including its
+project overlay. Both print JSON, print warnings (for example, for wildcards) on
+standard error, and start no containers. `denied` reads the proxy log and prints
+each denied `host:port` with its rule source and count. If logging is off, it
+tells you how to turn it on.
+
+## Network isolation and egress policy
+
+`ccx open` creates these items for each project:
+
+1. An internal Docker network `ccx-<slug>-int`. It has no default route.
+2. An egress proxy `ccx-<slug>-proxy` (Squid). It joins the internal network and
+   the normal network `ccx-egress`. The agent reaches it as `egress-proxy:3128`.
+3. A service gateway `ccx-<slug>-gw` (nginx). It joins the internal network and
+   the networks that reach its upstreams. The agent reaches it through the aliases
+   `inference`, `embedding`, `milvus`, and each `tcp_services` alias.
+4. The agent container. It joins the internal network only. It does not join
+   `context-net` and does not get `host.docker.internal`. Public DNS names do not
+   resolve inside it.
+
+The agent container holds no real credential. The inference key, embedding key,
+and the project's Milvus password are only in the gateway configuration under
+`$CCX_HOME/projects/<slug>/proxy/` (mode 0600), which the agent never mounts.
+The Milvus credential is additionally stored in
+`$CCX_HOME/projects/<slug>/credentials.json`; `CCX_ROTATE_ON_OPEN=off` (the
+default) reuses it on later opens, and `on` issues a new password each open.
+
+The egress policy controls which HTTPS hosts the proxy allows. The baseline
+contains only `pypi.org` and `files.pythonhosted.org`. Add other hosts in a local
+overlay; see [writing a local overlay](docs/runbook.md#writing-a-local-overlay).
+Overlays are read in this order:
+
+1. `src/ccx/assets/policy/baseline.yaml` (shipped with ccx)
+2. `$CCX_HOME/policy.d/*.yaml`, sorted by file name
+3. `$CCX_HOME/projects/<slug>/policy.yaml`
+4. `$CCX_POLICY_DIR/*.yaml`, if set
+
+Overlays can add entries but cannot remove baseline entries. The proxy always
+denies private, loopback, link-local, carrier-grade NAT, and IPv6 local ranges,
+even if an overlay lists a host that resolves to them. Use a `tcp_services` entry
+for a private destination. An invalid overlay stops `ccx open` and names the file
+and line. Policy changes take effect on the next `ccx open`.
+
+```bash
+ccx policy check ~/my-overlay.yaml   # validate before use
+ccx open . --no-interactive          # apply
+ccx verify .                         # confirm isolation
+```
+
+## Configuration reference
+
+Settings come from the active application home's `.env`, not from the shell's
+current repository. For recognized keys, process environment variables override
+the file, and file values override shipped defaults.
+
+Boolean values must be `true` or `false` (case-insensitive); timeouts/debounce
+must be positive finite numbers, and ports must be integers in `1..65535`.
+The `.env` parser does not expand `${OTHER_VARIABLE}` references, and runtime
+environment values must not contain line breaks.
+
+### Inference and embedding endpoints
+
+| Variable | Shipped default | Purpose |
+| --- | --- | --- |
+| `INFERENCE_API_BASE_URL` | `http://bifrost.cluster.desedev.com/openai/v1` | Required complete HTTP(S) base URL for the inference API |
+| `INFERENCE_API_KEY` | Empty | Inference credential for the configured endpoint |
+| `INFERENCE_MODEL` | `dese/code` | Exact inference model identifier |
+| `EMBEDDING_API_BASE_URL` | `http://bifrost.cluster.desedev.com/openai/v1` | Required complete HTTP(S) base URL for the embedding API |
+| `EMBEDDING_API_KEY` | Empty | Embedding credential for the configured endpoint |
+| `EMBEDDING_MODEL` | `qwen-embed-4B` | Exact embedding model identifier |
+
+Both `*_API_BASE_URL` settings are required and are used verbatim as the base URL
+with trailing slashes removed. Include the required API prefix such as `/v1`
+yourself, and do not put credentials in the URL.
+
+Model URLs are consumed inside containers. On Linux, a model server bound only to
+host `127.0.0.1` may not be reachable through the host-gateway mapping; configure
+an appropriate reachable interface and firewall rather than assuming container
+`localhost` refers to your host.
+
+### Graph and timing behavior
+
+| Variable | Shipped default | Purpose |
+| --- | --- | --- |
+| `GRAPHIFY_ENABLED` | `true` | Graph default for `open` when neither graph flag is supplied |
+| `GRAPHIFY_OUT_DIR` | `graphify-out` | Repository-relative generated output directory |
+| `GRAPHIFY_SEMANTIC_EXTRACTION` | `false` | Enable inference-backed graph extraction instead of code-only extraction |
+| `GRAPHIFY_COMMIT_OUTPUT` | `false` | Control whether ccx adds ignore entries for generated graph/skill/plugin files |
+| `WATCH_DEBOUNCE_SECONDS` | `5` | Default watcher quiet period |
+| `INDEX_TIMEOUT_SECONDS` | `3600` | Semantic MCP/indexing and in-container graph-operation time budget |
+| `COMMAND_TIMEOUT_SECONDS` | `3600` | Host-side noninteractive Docker-exec time budget |
+
+`GRAPHIFY_OUT_DIR` must stay inside the repository and cannot be the repository
+root, a traversal path, `.git`, `.opencode`, or a symlink path. Existing nonempty
+unmanaged directories are refused; use a fresh dedicated directory.
+
+`GRAPHIFY_COMMIT_OUTPUT=true` does not run Git or commit files. It skips adding
+the three ignore patterns; it does not remove ignore entries from an earlier
+opening, so review `.gitignore` yourself if you change the setting.
+
+The timeout variables do not override every operation. Image builds have a
+30-minute host timeout, Compose calls a 10-minute host timeout with a 180-second
+health wait, and interactive OpenCode sessions do not use the noninteractive
+Docker-exec timeout.
+
+### Shared services
+
+| Variable | Shipped default | Purpose |
+| --- | --- | --- |
+| `MILVUS_PORT` | `19530` | Loopback host port for Milvus; project containers still use `milvus:19530` internally |
+| `MINIO_CONSOLE_PORT` | `9001` | Loopback host port for the MinIO console |
+| `ATTU_PORT` | `8000` | Loopback host port for Attu when enabled |
+| `MINIO_ROOT_USER` | `ccx` | MinIO administrator user |
+| `MINIO_ROOT_PASSWORD` | Generated by `ccx init` | MinIO administrator password and platform storage credential |
+
+Milvus authentication is on (`milvus-user.yaml`). Attu needs the user `root`
+and `MILVUS_ROOT_PASSWORD`. Each project uses its own database, role, and user.
+By default the project password is created on the first `ccx open` and reused
+on later opens, including across `ccx close`; `CCX_ROTATE_ON_OPEN=on` instead
+issues a new password on every open and the previous one stops working. The
+stored credential lives in `projects/<slug>/credentials.json` (mode 0600).
+
+The example template contains password placeholders, which `ccx init` replaces.
+Avoid changing storage credentials casually after data exists; treat
+credential rotation and service-image upgrades as coordinated platform changes.
+
+### Network isolation, proxy, and gateway
+
+| Variable | Shipped default | Purpose |
+| --- | --- | --- |
+| `MILVUS_ROOT_PASSWORD` | Generated by `ccx init` | Milvus root password. ccx sets it on first use and creates one database, role, and user per project |
+| `SIDECAR_MODE` | `local` | `local` uses the shared platform. `remote` uses `MILVUS_REMOTE_ADDRESS` and a remote provisioner |
+| `MILVUS_REMOTE_ADDRESS` | Empty | Remote Milvus `host:port` (TLS) for `SIDECAR_MODE=remote` |
+| `CCX_PROXY_IMAGE` | `ubuntu/squid:7.2-26.04@sha256:27ff...faa1ab` | Egress proxy image, pinned by digest |
+| `CCX_GATEWAY_IMAGE` | `nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f511...cdf03` | Service gateway image, pinned by digest |
+| `CCX_POLICY_DIR` | Empty | Extra absolute directory of policy overlays, read last |
+| `CCX_PROXY_LOG` | `off` | `on` writes a proxy access log for the project |
+| `CCX_PROXY_LOG_DIR` | Empty | Absolute log root. Default is `$CCX_HOME/projects/<slug>/logs` |
+| `CCX_PROXY_LOG_MAX_MB` | `10` | Rotate the access log at this size |
+| `CCX_PROXY_LOG_FILES` | `5` | Number of log files to keep, including the current file |
+| `CCX_PIDS_LIMIT` | `1024` | Process limit of the agent container |
+| `CCX_MEMORY` | `8g` | Memory limit of the agent container |
+| `CCX_CPUS` | `4` | CPU limit of the agent container |
+| `CCX_PROTECT_GIT_HOOKS` | `true` | Mount `.git/hooks` and `.git/config` read-only in the agent container |
+| `CCX_ROTATE_ON_OPEN` | `off` | `on` issues a new project Milvus password at every `ccx open`; `off` creates it once and reuses it |
+| `CCX_AGENT_PERMISSIONS` | `permissive` | Tool permission policy for the generated OpenCode config; `strict` restores the earlier ask-by-default policy |
+
+Image settings must include an `@sha256:` digest. API keys may contain only
+letters, digits, and `-._~+/=:`, because the gateway writes them into its
+configuration. Log lines contain only time, action, host, port, and rule source;
+URL paths, queries, headers, and bodies are never logged.
+
+### Project Python environments and large dependency downloads
+
+Version 0.1.2 forwards the settings below to the project container. The dedicated
+environment and cache persist in its HOME volume rather than using the host
+repository's `.venv` or ccx's own `/opt/venv`; see the
+[uv environment and timeout guide](docs/releases/0.1.2.md) for setup and recovery.
+
+| Variable | Shipped default | Purpose |
+| --- | --- | --- |
+| `UV_CACHE_DIR` | `/home/ccx/.cache/uv` | Persistent uv package cache |
+| `UV_PROJECT_ENVIRONMENT` | `/home/ccx/.venvs/project` | Container-side Python environment |
+| `UV_HTTP_TIMEOUT` | `300` | HTTP-read timeout in seconds |
+| `UV_CONCURRENT_DOWNLOADS` | `2` | Limit competing downloads |
+| `UV_LINK_MODE` | `copy` | Cross-filesystem-compatible package installation |
+| `OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS` | `1800000` | Default 30-minute OpenCode shell-tool deadline |
+
+`COMMAND_TIMEOUT_SECONDS` does not change OpenCode's shell-tool deadline. An
+explicit timeout supplied by the assistant can override the default; inspect
+the tool call if setup is still interrupted around two minutes.
+
+After a successful explicit `uv sync`, ask the assistant to use `uv run --no-sync`
+for repeated runs while dependencies remain unchanged. Never use that flag as
+a substitute for finishing an incomplete install, and do not routinely clean
+the cache or replace CUDA requirements merely to make a failing install shorter.
+
+### Pinned package and image versions
+
+| Variable | Shipped default |
+| --- | --- |
+| `OPENCODE_IMAGE` | `ghcr.io/anomalyco/opencode:1.2.27` |
+| `CLAUDE_CONTEXT_VERSION` | `0.1.15` |
+| `GRAPHIFY_VERSION` | `0.9.83` |
+| `MILVUS_IMAGE` | `milvusdb/milvus:v2.5.6` |
+| `ETCD_IMAGE` | `quay.io/coreos/etcd:v3.5.18` |
+| `MINIO_IMAGE` | `minio/minio:RELEASE.2024-12-18T13-15-44Z` |
+| `ATTU_IMAGE` | `zilliz/attu:v2.5.0` |
+
+These are maintenance controls, not a promise that arbitrary versions work.
+The Dockerfile explicitly requires the pinned Claude Context and Graphify
+versions; changing those values alone fails the build. Update the adapter,
+dependency locks, image guards, and tests together.
+
+### When changes take effect
+
+New CLI processes load current host configuration, but an existing container keeps
+the environment from its creation and a watcher keeps its startup settings.
+Changing `.env` alone does not update either running process.
+
+| Changed setting | Recommended action |
+| --- | --- |
+| Inference endpoint, API key, or model | Stop watcher, exit OpenCode, reopen project |
+| Embedding endpoint or model identity | Stop watcher, prepare/reopen container, explicitly full-reindex |
+| Graph enablement, output directory, or extraction mode | Stop watcher and reopen; pass the intended graph flag |
+| Watcher interval | Stop/start watcher, or pass `--interval` at startup |
+| uv directories/download limits or OpenCode shell deadline | Exit OpenCode, stop watcher and reopen the container; finish initial project sync if using a new environment |
+| Packaged image/runtime contents | Refresh templates as appropriate and use `open --rebuild` |
+| Shared service ports/images/credentials | Plan a shared-platform restart and check every affected project |
+| Egress policy overlays, logging, or resource limits | Exit the assistant and run `ccx open` again |
+
+If you need a one-command environment override to reach the container, apply it
+to `open`, which regenerates the runtime configuration. Applying a new model
+variable only to `search` or `reindex` does not replace the existing container
+environment.
+
+## Common workflows
+
+### Normal development with automatic refresh
+
+Open the repository with watching enabled, then use either OpenCode or separate
+terminal commands against the same registered project. Stop the watcher when the
+session ends if you no longer want background updates.
+
+```bash
+ccx open /path/to/repository --watch --interval 3
+
+# In another terminal:
+ccx status /path/to/repository
+ccx search /path/to/repository "request validation"
+ccx watch /path/to/repository --stop
+```
+
+### Headless indexing and queries
+
+Use `--no-interactive` for shell-driven workflows that do not need the OpenCode
+terminal UI. This still starts the project container and performs the normal
+context refresh.
+
+```bash
+ccx open /path/to/repository --no-interactive
+ccx search /path/to/repository "error handling"
+ccx graph-query /path/to/repository "errors"
+ccx reindex /path/to/repository
+```
+
+### Change embedding service or recover a failed semantic index
+
+Stop the watcher and edit the active `.env` before recreating the container.
+Preparation-only reopening avoids attempting an incremental refresh with the new
+embedding identity before you can request the required full rebuild.
+
+```bash
+ccx watch /path/to/repository --stop
+# Exit any active OpenCode session and edit the active home .env.
+ccx open /path/to/repository --prepare-only --no-interactive
+ccx reindex /path/to/repository --full
+ccx status /path/to/repository
+ccx watch /path/to/repository
+```
+
+If you want Graphify disabled, include `--no-graph` on the reopen command rather
+than relying on an earlier opening's setting. Changing embedding model identity
+is not an incremental migration of existing vectors.
+
+### Restore over a previously indexed project
+
+There is intentionally no overwrite-import option. Back up first, explicitly
+clear both targets, then import into the now-empty project.
+
+```bash
+ccx watch /path/to/repository --stop
+ccx export /path/to/repository /safe/location/before-restore.zip
+ccx clear-index /path/to/repository
+ccx clear-graph /path/to/repository
+ccx import /path/to/repository /safe/location/desired-context.zip
+ccx search /path/to/repository "authentication"
+```
+
+The export filename must be new. Keep the project container running throughout
+this sequence, and remember that a subsequent refresh rebuilds imported semantic
+snapshots.
+
+### Stop work and resume later
+
+Exit OpenCode and stop the watcher first. You can leave the project container
+running, close the project with `ccx close /path/to/repository`, or deliberately
+stop it with Docker.
+
+```bash
+ccx watch /path/to/repository --stop
+ccx platform down
+
+# Optional: use the actual slug from ccx status.
+# docker stop ccx-<slug>
+
+# Later, recreate/reopen the project and start shared services:
+ccx open /path/to/repository
+```
+
+Named volumes persist across these operations. Stopping the shared platform does
+not erase indexes, but it interrupts semantic operations for other projects.
+
+## State, generated files, and permissions
+
+The following layout shows the default application home and the files you will
+most often inspect. Replace the home path if using `CCX_HOME` or `--home`.
+
+```text
+~/.code-context-cli/
+  .env                         Active configuration and secrets
+  .env.example                 Reference template
+  compose.yaml                 Shared platform definition
+  Dockerfile                   Project image definition
+  src/ccx/                     Installed runtime copied into the build context
+  policy.d/*.yaml              Optional user egress overlays (you create them)
+  milvus-user.yaml             Milvus settings; enables authentication
+  projects/<slug>/
+    project.json               Registered source path and graph preferences
+    credentials.json           Project Milvus user and password; mode 0600
+    stack.json                 Content hash for container stack reuse
+    policy.yaml                Optional project egress overlay (you create it)
+    agent/                     Mounted read-only at /ccx-config in the agent
+      opencode.json            Generated provider, MCP, and permission configuration
+      opencode/                OpenCode skill and plugin (OPENCODE_CONFIG_DIR)
+    runtime.env                Generated agent environment; no real credentials
+    proxy/                     Mode 0700; never mounted in the agent
+      squid/squid.conf         Egress proxy rules
+      gateway/nginx.conf       Gateway routes; contains the real credentials
+    logs/access.log            Only when CCX_PROXY_LOG=on
+    CONTEXT.md                 Generated assistant guidance
+    last-refresh.json          Latest refresh results/errors, not an event history
+    watch.log                  Appended watcher errors/output
+    watch.json                 Watcher metadata while active
+    operation.lock             Host-operation lock file
+    watch.lock                 Watcher exclusivity lock file
+```
+
+Inside the repository, ccx manages the files below and, by default, adds relevant
+patterns to `.gitignore`. Review those changes just as you would any generated
+project files. Since 0.3.0 the OpenCode skill and plugin are in the state
+directory; `ccx open` removes the old ccx-owned `.opencode` copies.
+
+```text
+<repository>/
+  graphify-out/                Or your GRAPHIFY_OUT_DIR
+    .ccx-generated.json        Ownership guard; do not forge it
+    graph.json                Queryable graph
+    GRAPH_REPORT.md            Generated graph report
+    ...                       Other Graphify output/cache/visualization files
+```
+
+The repository is mounted at `/workspace/<slug>` in container `ccx-<slug>`, and the
+named volume `ccx-<slug>-home` persists `/home/ccx`. It holds semantic snapshots and
+runtime state such as `.context` and `.ccx`; platform volumes separately persist
+Milvus, MinIO, and etcd data.
+
+Do not share `.env`, the `proxy/` directory, `credentials.json`, full container
+inspection output, or unreviewed logs publicly. The local shared platform is not
+a hardened multi-tenant service, and anyone with Docker access can inspect
+container environments, the gateway configuration, and volumes.
+
+## Troubleshooting
+
+Start with the relevant status commands, then inspect the most specific log.
+The table distinguishes configuration, lifecycle, and data problems so you do not
+reach for a destructive rebuild unnecessarily.
+
+| Symptom | What to check or do |
+| --- | --- |
+| `ccx` not found | Check your `uv` executable installation path and refresh your shell |
+| Project not registered | Run `ccx open PATH`; use the same application home and repository root |
+| Project container is not running | Reopen with `--no-interactive`, or add `--prepare-only` when preserving an import target |
+| Docker executable/daemon unavailable | Run `docker info` and `docker compose version`; start Docker and check user access |
+| Platform services unhealthy | Run `ccx platform status` and inspect Compose logs |
+| Endpoint refused/timed out | Check container-reachable URL, listening interface, port, firewall, API key, and model identifier |
+| Embedding configuration changed / previous index failed | Stop watcher, recreate configuration if needed, then `ccx reindex TARGET --full` |
+| Watcher is already running | `ccx watch TARGET --stop`, wait for shutdown, then restart with the desired interval |
+| Stop requested but watcher still running | Let the active indexing call finish; inspect status and watcher logs before reopening |
+| Graphify disabled | Reopen with `--graph`, unless you intentionally want semantic-only context |
+| Unmanaged graph directory refused | Choose a new dedicated output directory or move old generated artifacts aside; do not forge a marker |
+| Graph missing or stale | Run `ccx build-graph TARGET`; use `--full` when deliberately forcing extraction |
+| Import target already exists | Export a backup, stop watcher, then explicitly clear the index and graph |
+| Import model/dimension/version mismatch | Use a compatible environment or rebuild locally instead of forcing import |
+| Missing/unknown environment keys | Compare the active `.env` with `.env.example`; `ccx init` appends newly added generated secrets; `init --force` does not merge other values |
+| Settings seem unchanged after editing `.env` | Reopen the project and restart the watcher; container environments are not hot-reloaded |
+| Image rebuild did not rebuild indexes | Use `ccx reindex TARGET --full`; `open --rebuild` is a different operation |
+
+To inspect logs, substitute the real slug printed by `ccx open` or `ccx status`.
+If you selected the home only through `--home`, set the shell variable below to
+that same path before using these ordinary shell commands.
+
+```bash
+CCX_STATE="${CCX_HOME:-$HOME/.code-context-cli}"
+SLUG="replace-with-your-actual-project-slug"
+
+tail -n 100 "$CCX_STATE/projects/$SLUG/watch.log"
+cat "$CCX_STATE/projects/$SLUG/last-refresh.json"
+
+docker compose --project-name ccx-platform \
+  --env-file "$CCX_STATE/.env" \
+  -f "$CCX_STATE/compose.yaml" \
+  logs --tail 100 milvus minio etcd
+```
+
+Most modifying commands require a running project container and a healthy shared
+platform. Graph status is local-only, and stopping an existing watcher does not
+require the container to be running.
+
+For scripting, inspect JSON content as well as the process exit status.
+`status` can embed a semantic error, `env check` can report drift without failing,
+and declining some confirmation prompts returns without making changes; `--yes`
+only suppresses the prompt on commands that explicitly provide it.
+
+## Development, testing, and release files
+
+The host application and orchestration are Python, with a small pinned JavaScript
+adapter for Claude Context internals. Keep integration-specific code at those
+boundaries so upstream upgrades do not spread changes across the CLI.
+
+```text
+src/ccx/
+  cli.py                    Command parsing and presentation
+  service.py                Project and multi-backend workflows
+  config.py, project.py     Configuration and project identity
+  process.py, docker.py     Process and Docker adapters
+  semantic.py               Claude Context host adapter
+  graph/                    Graphify adapter and output ownership
+  runtime/                  Container MCP, indexing, graph, and transfer entry points
+  watch.py                  Native observer, queue, debounce, graceful stop
+  transfer.py               Archive creation and safe validation/extraction
+  assets/                   Docker/Compose templates and runtime dependency locks
+tests/                      Unit, contract, native watcher, and optional integration tests
+scripts/                    Installation, maintenance, and validation commands
+docs/                       Architecture, operations, requirements, and verification
+```
+
+| Script | Purpose |
+| --- | --- |
+| `scripts/install.sh` | Install the current project as a Python 3.12 `uv` tool |
+| `scripts/test.sh` | Sync dev dependencies; run lint, formatting, mypy, tests, coverage, and Bash syntax checks |
+| `scripts/test-integrations.sh` | Test real Graphify and Node/Milvus Lite using a local embedding stub |
+| `scripts/build.sh` | Build the wheel and source distribution in `dist/` |
+| `scripts/lock.sh` | Regenerate host/runtime/npm dependency locks |
+| `scripts/smoke.sh PATH` | Docker/model-endpoint workflow against disposable copies of a repository; requires explicit opt-in |
+| `scripts/check-upstream.mjs` | Verify expected exports against the installed pinned npm adapter dependencies |
+
+```bash
+uv sync --locked --group dev
+uv run ccx --help
+./scripts/test.sh
+./scripts/test-integrations.sh
+./scripts/build.sh
+
+# Requires Docker and reviewed model-endpoint configuration:
+CCX_RUN_DOCKER_TESTS=1 ./scripts/smoke.sh /path/to/disposable/repository
+```
+
+The normal test suite does not require Docker or paid model services. The optional
+integration script needs Node/npm and a compatible Milvus Lite binary; its live
+import test verifies rollback because Lite lacks collection rename, while successful
+promotion is covered by a fake and still needs standalone-Milvus acceptance testing.
+
+To build the container image directly from the source tree, use the command below.
+For normal operation, prefer `ccx open`, which supplies the environment, network,
+bind mounts, persistent HOME, and generated configuration.
+
+```bash
+docker build \
+  --build-arg CCX_UID="$(id -u)" \
+  --build-arg CCX_GID="$(id -g)" \
+  -t ccx-opencode:local .
+```
+
+The hidden command `_watch-run TARGET --interval SECONDS --token TOKEN` is an
+internal launcher used by `ccx watch`, not a supported manual workflow. It also
+accepts `--help`, but users should let ccx generate its token and manage its lock.
+
+## Limitations and further documentation
+
+This version does not provide `list`, `doctor`, `logs`, overwrite-import,
+query-limit, or semantic-only-refresh subcommands/options. Use the documented
+status commands and explicit Docker/shell inspection where needed instead of
+assuming those features exist.
+
+- **Docker runtime:** the official OpenCode image supplies the release version;
+  the final runtime uses Debian and the matching official npm release for Python
+  binary-dependency compatibility.
+- **Vector format:** the implementation uses dense embeddings with hybrid/BM25
+  disabled. Export/import is designed around that schema.
+- **Backup consistency:** export is not a distributed transaction spanning every
+  possible semantic and graph writer. Quiesce activity for important backups.
+- **Deployment validation:** passing local tests is not evidence that your Docker
+  deployment, real endpoints, credentials, or interactive tool approvals have
+  passed acceptance testing.
+- **Licensing:** no license was inferred for the new project. Select one before
+  public redistribution; third-party packages retain their own licenses.
+
+Continue with the documents below for implementation details and recorded
+verification boundaries. They complement this command reference rather than
+changing the CLI behavior.
+
+- [Architecture and integration contracts](docs/architecture.md)
+- [Operations and release runbook](docs/runbook.md)
+- [Transfer-document requirements mapping](docs/requirements.md)
+- [Verification results and remaining acceptance checks](docs/verification.md)
+- [0.1.1 MCP runtime fix and upgrade steps](docs/releases/0.1.1.md)
+- [0.1.2 persistent Python environments and download troubleshooting](docs/releases/0.1.2.md)
+- [0.1.3 empty-index hang, ignore rules and embedding schema recovery](docs/releases/0.1.3.md)
+- [0.3.0 network isolation and upgrade steps](docs/releases/0.3.0.md)
+- [Original technology transfer document](docs/technology-transfer.md)

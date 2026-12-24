@@ -1,0 +1,498 @@
+"""Click presentation layer. All operations delegate to independently testable services."""
+
+import json
+from collections.abc import Callable
+from functools import wraps
+from pathlib import Path
+from typing import Any
+
+import click
+
+from ccx import __version__, dependencies, plugins, watch
+from ccx import policy as policies
+from ccx.agents import agent_names, get_agent
+from ccx.config import Settings, resolve_home
+from ccx.errors import CcxError
+from ccx.generated import PLUGIN
+from ccx.inspection import describe, inspect_config
+from ccx.service import Application
+
+
+def emit(value: Any) -> None:
+    click.echo(json.dumps(value, indent=2))
+
+
+class Commands(click.Group):
+    def invoke(self, ctx: click.Context) -> Any:
+        try:
+            return super().invoke(ctx)
+        except CcxError as exc:
+            if ctx.invoked_subcommand not in {"config", "deps", "plugin"}:
+                raise
+            raise click.ClickException(str(exc)) from None
+        except OSError:
+            raise click.ClickException(
+                "File operation failed; check paths and permissions."
+            ) from None
+
+
+@click.group(cls=Commands)
+@click.option("--home", type=click.Path(path_type=Path), help="Override CCX_HOME.")
+@click.version_option(__version__)
+@click.pass_context
+def cli(ctx: click.Context, home: Path | None) -> None:
+    """Local coding agents, semantic search, and knowledge graph environments.
+
+    \b
+    Start: ccx init; ccx open .
+    Configure: ccx config show .; ccx env check
+    Extend: ccx plugin add ./review.js
+    Troubleshoot: ccx deps status; ccx verify .
+    Maintain: ccx watch . --stop; ccx close .
+    """
+    ctx.obj = resolve_home(home)
+
+
+def pass_app(fn: Callable[..., None]) -> Callable[..., None]:
+    @wraps(fn)
+    def invoke(**kwargs: Any) -> None:
+        try:
+            settings = Settings.load(click.get_current_context().obj)
+        except CcxError as exc:
+            raise click.ClickException(str(exc)) from None
+        fn(Application(settings), **kwargs)
+
+    return invoke
+
+
+@cli.group()
+def config() -> None:
+    """Locate effective settings and project files."""
+
+
+@config.command("show")
+@click.argument("target", default=".")
+@click.option("--json", "machine", is_flag=True)
+@click.pass_obj
+def config_show(home: Path, target: str, machine: bool) -> None:
+    """Show next-open configuration without initializing or contacting services."""
+    report = inspect_config(home, target)
+    if machine:
+        emit(report)
+    else:
+        click.echo(describe(report))
+    if report["error"]:
+        click.echo(report["error"], err=True)
+        raise click.exceptions.Exit(1)
+
+
+@cli.command()
+@click.option("--force", is_flag=True, help="Refresh shipped templates, preserving .env and state.")
+@pass_app
+def init(app: Application, force: bool) -> None:
+    """Install local templates and create a private .env file. Does not contact endpoints."""
+    app.initialize(force)
+    click.echo(
+        f"Initialized {app.settings.home}. Edit {app.settings.home / '.env'}, then run ccx config show . and ccx env check. Check builds with ccx deps status."
+    )
+
+
+@cli.group()
+def plugin() -> None:
+    """Manage CCX OpenCode plugins only. Defaults to the current directory."""
+
+
+project_option = click.option(
+    "--project",
+    type=click.Path(path_type=Path, file_okay=False, exists=True),
+    default=".",
+    show_default=True,
+)
+
+
+@plugin.command("list")
+@project_option
+@click.option("--json", "machine", is_flag=True)
+@click.pass_obj
+def plugin_list(home: Path, project: Path, machine: bool) -> None:
+    """List CCX-managed OpenCode files, not live plugin loads."""
+    data = plugins.listing(home, project, PLUGIN)
+    if machine:
+        emit(data)
+        return
+    click.echo(f"{data['project']}  {data['scope']}; running: not checked")
+    for row in data["plugins"]:
+        click.echo("{kind}  {name}  {digest}  {state}".format(**row))
+    click.echo(data["next"])
+
+
+@plugin.command("add")
+@click.argument("file", type=click.Path(path_type=Path))
+@project_option
+@click.option("--replace", is_flag=True)
+@click.pass_obj
+def plugin_add(home: Path, file: Path, project: Path, replace: bool) -> None:
+    """Snapshot reviewed standalone OpenCode .js for the next open."""
+    click.echo(plugins.modify(home, project, file, replace=replace))
+
+
+@plugin.command("remove")
+@click.argument("name")
+@project_option
+@click.pass_obj
+def plugin_remove(home: Path, name: str, project: Path) -> None:
+    """Remove an imported OpenCode plugin by name, without launching it."""
+    click.echo(plugins.modify(home, project, name=name))
+
+
+@cli.group()
+def deps() -> None:
+    """Inspect the installed release and home build context offline."""
+
+
+@deps.command("status")
+@click.option("--json", "machine", is_flag=True)
+@click.option("--check", is_flag=True, help="Fail for missing or incompatible inputs.")
+@click.pass_obj
+def deps_status(home: Path, machine: bool, check: bool) -> None:
+    """Compare local files, not registry or running service versions."""
+    report = dependencies.status(home)
+    if machine:
+        emit(report)
+    else:
+        click.echo(dependencies.describe(report))
+    if report["error"]:
+        click.echo(report["error"], err=True)
+        raise click.exceptions.Exit(1)
+    if check and any(
+        row["home_state"] in ("missing", "incompatible") for row in report["components"]
+    ):
+        raise click.exceptions.Exit(1)
+
+
+@cli.group()
+def env() -> None:
+    """Inspect configuration without revealing credentials."""
+
+
+@env.command("check")
+@pass_app
+def env_check(app: Application) -> None:
+    emit(app.settings.check())
+
+
+@cli.group()
+def platform() -> None:
+    """Manage shared Milvus, MinIO, etcd and optional Attu."""
+
+
+@platform.command("up")
+@click.option("--ui", is_flag=True, help="Also start Attu on loopback.")
+@pass_app
+def platform_up(app: Application, ui: bool) -> None:
+    app.initialize()
+    app.docker.platform_up(ui)
+
+
+@platform.command("down")
+@click.option("--yes", is_flag=True)
+@pass_app
+def platform_down(app: Application, yes: bool) -> None:
+    if yes or click.confirm("Stop shared services for ALL ccx projects? Volumes will be retained"):
+        app.docker.compose("down")
+
+
+@platform.command("status")
+@pass_app
+def platform_status(app: Application) -> None:
+    app.docker.compose("ps")
+
+
+@cli.command("open")
+@click.argument("path", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--agent", type=click.Choice(agent_names()), default="opencode", show_default=True)
+@click.option("--graph/--no-graph", default=None)
+@click.option("--watch", "enable_watch", is_flag=True)
+@click.option(
+    "--interval",
+    type=click.FloatRange(min=0.1),
+    default=None,
+    help="Watcher quiet-period debounce in seconds (default from .env).",
+)
+@click.option("--no-interactive", is_flag=True)
+@click.option("--prepare-only", is_flag=True, help="Configure/start container, but do not index.")
+@click.option("--rebuild", is_flag=True, help="Rebuild the project image.")
+@click.option(
+    "--keep-alive",
+    is_flag=True,
+    help="Leave the managed project container running after /exit (default: stop it on /exit).",
+)
+@pass_app
+def open_project(
+    app: Application,
+    path: Path,
+    agent: str,
+    graph: bool | None,
+    enable_watch: bool,
+    interval: float | None,
+    no_interactive: bool,
+    prepare_only: bool,
+    rebuild: bool,
+    keep_alive: bool,
+) -> None:
+    if not prepare_only:
+        click.echo("Setting up project and indexing (semantic search + knowledge graph)...")
+        if app.settings.boolean("GRAPHIFY_ENABLED") and app.settings.boolean(
+            "GRAPHIFY_SEMANTIC_EXTRACTION"
+        ):
+            click.echo(
+                "  Graph semantic extraction is enabled: this runs LLM calls and can take a "
+                "while; live progress is shown below."
+            )
+    harness = get_agent(agent)
+    project = app.open(path, graph=graph, rebuild=rebuild, prepare_only=prepare_only, agent=harness)
+    click.echo(f"Project: {project.slug}")
+    if enable_watch:
+        watch.start(
+            app.settings.home,
+            app.store.directory(project),
+            project,
+            interval or app.settings.number("WATCH_DEBOUNCE_SECONDS"),
+        )
+    if not no_interactive:
+        app.link_shared_agents(project)
+    if no_interactive:
+        return
+    app.docker.interactive(project, harness.command(app.settings, project))
+    # OpenCode exited (/exit or session end): remove the shared agent symlinks,
+    # then stop the managed project container unless --keep-alive was requested.
+    app.unlink_shared_agents(project)
+    if not keep_alive:
+        app.docker.remove(project)
+
+
+@cli.command()
+@click.argument("target")
+@click.option("--full", is_flag=True, help="Drop/rebuild vectors and force graph extraction.")
+@click.option("--yes", is_flag=True)
+@pass_app
+def reindex(app: Application, target: str, full: bool, yes: bool) -> None:
+    if full and not yes:
+        click.confirm("Rebuild this project's semantic index and graph?", abort=True)
+    emit(app.refresh(app.store.resolve(target), full=full))
+
+
+@cli.command("build-graph")
+@click.argument("target")
+@click.option("--full", is_flag=True)
+@pass_app
+def build_graph(app: Application, target: str, full: bool) -> None:
+    emit(app.refresh(app.store.resolve(target), full=full, graph_only=True))
+
+
+@cli.command()
+@click.argument("target")
+@pass_app
+def status(app: Application, target: str) -> None:
+    emit(app.status(app.store.resolve(target)))
+
+
+@cli.command("graph-status")
+@click.argument("target")
+@pass_app
+def graph_status(app: Application, target: str) -> None:
+    project = app.store.resolve(target)
+    emit({"enabled": project.graph_enabled, **app.graph.status(project)})
+
+
+@cli.command("graph-query")
+@click.argument("target")
+@click.argument("query")
+@pass_app
+def graph_query(app: Application, target: str, query: str) -> None:
+    project = app.store.resolve(target)
+    app.require_running(project)
+    if not project.graph_enabled:
+        raise CcxError("Graphify is disabled for this project.")
+    click.echo(app.graph.query(project, query))
+
+
+@cli.command("search")
+@click.argument("target")
+@click.argument("query")
+@pass_app
+def search(app: Application, target: str, query: str) -> None:
+    project = app.store.resolve(target)
+    app.require_running(project)
+    click.echo(app.semantic.search(project, query))
+
+
+@cli.command("clear-index")
+@click.argument("target")
+@click.option("--yes", is_flag=True)
+@pass_app
+def clear_index(app: Application, target: str, yes: bool) -> None:
+    project = app.store.resolve(target)
+    app.require_running(project)
+    if watch.is_running(app.store.directory(project)):
+        raise CcxError("Stop the watcher before clearing an index.")
+    if yes or click.confirm(f"Delete semantic collection {project.collection}?"):
+        click.echo(app.semantic.clear(project))
+
+
+@cli.command("clear-graph")
+@click.argument("target")
+@click.option("--yes", is_flag=True)
+@pass_app
+def clear_graph(app: Application, target: str, yes: bool) -> None:
+    project = app.store.resolve(target)
+    if watch.is_running(app.store.directory(project)):
+        raise CcxError("Stop the watcher before clearing a graph.")
+    if yes or click.confirm(f"Delete all generated files in {project.path / project.graph_out}?"):
+        # Container lock protects against concurrent OpenCode MCP writers.
+        app.require_running(project)
+        app.docker.exec(project, ["python", "-m", "ccx.runtime.clear_graph"])
+        click.echo("Graph output deleted; semantic index retained.")
+
+
+@cli.command("watch")
+@click.argument("target")
+@click.option("--interval", type=click.FloatRange(min=0.1), default=None)
+@click.option("--stop", is_flag=True)
+@pass_app
+def watch_project(app: Application, target: str, interval: float | None, stop: bool) -> None:
+    project = app.store.resolve(target)
+    state = app.store.directory(project)
+    if stop:
+        watch.stop(state)
+        click.echo("Watcher stopped.")
+    else:
+        app.require_running(project)
+        watch.start(
+            app.settings.home,
+            state,
+            project,
+            interval or app.settings.number("WATCH_DEBOUNCE_SECONDS"),
+        )
+        click.echo(f"Watcher started. Logs: {state / 'watch.log'}")
+
+
+@cli.command("_watch-run", hidden=True)
+@click.argument("target")
+@click.option("--interval", type=float, required=True)
+@click.option("--token", required=True)
+@pass_app
+def watch_run(app: Application, target: str, interval: float, token: str) -> None:
+    project = app.store.resolve(target)
+    watch.run_loop(
+        project, app.store.directory(project), interval, token, lambda: app.refresh(project)
+    )
+
+
+@cli.command("export")
+@click.argument("target")
+@click.argument("destination", type=click.Path(path_type=Path))
+@pass_app
+def export(app: Application, target: str, destination: Path) -> None:
+    project = app.store.resolve(target)
+    app.require_running(project)
+    app.transfers.export(project, destination.resolve())
+    click.echo(f"Exported {destination}")
+
+
+@cli.command("import")
+@click.argument("target")
+@click.argument("source", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--yes", is_flag=True)
+@pass_app
+def import_bundle(app: Application, target: str, source: Path, yes: bool) -> None:
+    project = app.store.resolve(target)
+    app.require_running(project)
+    if watch.is_running(app.store.directory(project)):
+        raise CcxError("Stop the watcher before importing.")
+    if yes or click.confirm(
+        f"Import {source} into {project.slug}? Existing indexes are never replaced"
+    ):
+        app.transfers.restore(project, source.resolve())
+        click.echo("Imported. First refresh will rebuild path-dependent indexing snapshots.")
+
+
+@cli.group()
+def policy() -> None:
+    """Inspect the egress policy. These commands never start containers."""
+
+
+@policy.command("check")
+@click.argument("path", required=False, type=click.Path(exists=True, path_type=Path))
+@pass_app
+def policy_check(app: Application, path: Path | None) -> None:
+    """Validate and print the merged policy. PATH adds one overlay file or directory."""
+    files = policies.sources(app.settings, None)
+    if path is not None:
+        extra = sorted(path.glob("*.yaml")) if path.is_dir() else [path]
+        files += [(item, "user") for item in extra]
+    merged = policies.merge(files, app.settings)
+    policies.print_warnings(merged)
+    emit(merged.as_dict())
+
+
+@policy.command("show")
+@click.argument("target")
+@pass_app
+def policy_show(app: Application, target: str) -> None:
+    """Print the policy that applies to one project."""
+    merged = policies.load(app.settings, app.store.resolve(target).slug)
+    policies.print_warnings(merged)
+    emit(merged.as_dict())
+
+
+@policy.command("denied")
+@click.argument("target")
+@pass_app
+def policy_denied(app: Application, target: str) -> None:
+    """Print unique denied destinations from the proxy log, with counts."""
+    counts = app.denied(app.store.resolve(target))
+    if counts is None:
+        click.echo(
+            "Proxy logging is off. Set CCX_PROXY_LOG=on in the ccx .env file, "
+            "then run ccx open again."
+        )
+        return
+    if not counts:
+        click.echo("No denied requests in the proxy log.")
+    for destination, count in counts.items():
+        click.echo(f"{count:6d}  {destination}")
+
+
+@cli.command("close")
+@click.argument("target")
+@pass_app
+def close(app: Application, target: str) -> None:
+    """Remove the project's agent container, proxy, gateway and network. Keeps volumes."""
+    app.close(app.store.resolve(target))
+    click.echo("Project containers and network removed. Volumes and indexes are kept.")
+
+
+@cli.command("verify")
+@click.argument("target")
+@pass_app
+def verify(app: Application, target: str) -> None:
+    """Check network isolation and credential scoping for a running project."""
+    result = app.verify(app.store.resolve(target))
+    emit(result)
+    if not result["ok"]:
+        raise CcxError("Verification failed: " + "; ".join(result["failures"]))
+
+
+def main() -> None:
+    try:
+        cli()
+    except CcxError as exc:
+        click.ClickException(str(exc)).show()
+        raise SystemExit(1) from None
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
+
+
+if __name__ == "__main__":
+    main()

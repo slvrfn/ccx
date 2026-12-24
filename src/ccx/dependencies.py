@@ -1,0 +1,141 @@
+"""Local comparisons only. Do not instantiate Docker or initialize the home."""
+
+import re
+from pathlib import Path
+from typing import Any
+
+from dotenv import dotenv_values
+
+from ccx import __version__
+from ccx.config import Settings, asset_root, inputs
+from ccx.errors import CcxError
+from ccx.inspection import display, issue
+
+PINS = ("GRAPHIFY_VERSION", "CLAUDE_CONTEXT_VERSION", "OPENCODE_IMAGE")
+REVIEW = "different/review"
+
+
+def guards(path: Path) -> dict[str, str]:
+    if not path.is_file() or path.read_bytes() != (asset_root() / "Dockerfile").read_bytes():
+        return {}
+    return dict(re.findall(r'^RUN test "\$(\w+)" = "([\d.]+)"', path.read_text(), re.M))
+
+
+def check_build(settings: Settings) -> None:
+    _, sources, _ = inputs(settings.home)
+    for key, pin in guards(settings.home / "Dockerfile").items():
+        if settings.get(key) != pin:
+            raise CcxError(
+                f"{key}: Dockerfile requires {pin}; correct {sources[key]} or remove the override, then run ccx deps status --check."
+            )
+
+
+def status(home: Path) -> dict[str, Any]:
+    assets = asset_root()
+    defaults = dotenv_values(assets / ".env.example", interpolate=False)
+    values, sources, _ = inputs(home)
+    locks = guards(home / "Dockerfile")
+    rows = []
+
+    def add(
+        component: str,
+        expected: str,
+        configured: str,
+        state: str,
+        action: str,
+        source: str = "home",
+    ) -> None:
+        rows.append(
+            dict(
+                component=component,
+                expected=expected,
+                configured=configured,
+                home_state=state,
+                action=action,
+                source=source,
+            )
+        )
+
+    for key in PINS:
+        expected = defaults[key] or ""
+        state = "compatible" if values[key] == expected else REVIEW
+        if key in locks and values[key] != locks[key]:
+            state = "incompatible"
+        add(
+            key,
+            expected,
+            display(key, values[key]),
+            state,
+            "remove override; rerun ccx deps status --check"
+            if state == "incompatible"
+            else "review before rebuilding"
+            if state == REVIEW
+            else "none",
+            sources[key],
+        )
+    for name in (
+        ".env",
+        "Dockerfile",
+        "compose.yaml",
+        ".dockerignore",
+        "milvus-user.yaml",
+        "package.json",
+        "package-lock.json",
+        "requirements-container.txt",
+        ".env.example",
+    ):
+        path = home / name
+        state = (
+            "missing"
+            if not path.is_file()
+            else "compatible"
+            if name == ".env" or path.read_bytes() == (assets / name).read_bytes()
+            else REVIEW
+        )
+        add(
+            name,
+            "private" if name == ".env" else "shipped copy",
+            "local" if path.is_file() else "absent",
+            state,
+            "ccx init"
+            if state == "missing"
+            else "back up and compare before refresh"
+            if state == REVIEW
+            else "none",
+        )
+    root = assets.parent
+    runtime = "compatible"
+    for file in root.rglob("*"):
+        if "__pycache__" in file.parts or not file.is_file() or file.suffix == ".pyc":
+            continue
+        copy = home / "src/ccx" / file.relative_to(root)
+        if not copy.is_file():
+            runtime = "missing"
+            break
+        if copy.read_bytes() != file.read_bytes():
+            runtime = REVIEW
+    add(
+        "CCX runtime",
+        __version__,
+        "src/ccx",
+        runtime,
+        "none" if runtime == "compatible" else "review, ccx init, rebuild affected projects",
+    )
+    return dict(
+        installed=__version__,
+        home=str(home),
+        running="not checked",
+        components=rows,
+        error=issue(home),
+    )
+
+
+def describe(data: dict[str, Any]) -> str:
+    lines = [f"CCX {data['installed']}  {data['home']}  running: not checked"]
+    for row in data["components"]:
+        lines.append(
+            "{component}: {home_state}; expected {expected}, configured {configured} ({source}); {action}".format(
+                **row
+            )
+        )
+    return "\n".join(lines)

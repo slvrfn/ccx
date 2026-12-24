@@ -1,0 +1,305 @@
+"""Configuration with explicit precedence: environment > .env > shipped defaults."""
+
+import math
+import os
+import re
+import secrets
+import shutil
+from dataclasses import dataclass
+from importlib.resources import files
+from pathlib import Path
+
+from dotenv import dotenv_values
+from dotenv.parser import parse_stream
+
+from ccx.errors import CcxError
+from ccx.io import atomic_write, safe_child
+
+HEADER_SAFE = re.compile(r'[^\s"\\$;{}]*')
+GENERATED = "CHANGE_ME_GENERATED_ON_INIT"
+
+
+def asset_root() -> Path:
+    return Path(str(files("ccx").joinpath("assets")))
+
+
+def safe_home_root() -> Path:
+    """Anchor under which cache/project paths must live.
+
+    Defaults to the ccx container image's home (the user is literally ``ccx``),
+    but can be overridden via ``CCX_SAFE_HOME`` for environments where the home
+    is a different user (e.g. a CI runner), keeping the guard strict while the
+    path is writable.
+    """
+    return Path(os.environ.get("CCX_SAFE_HOME", "/home/ccx")).expanduser().absolute()
+
+
+def default_home() -> Path:
+    return Path(os.environ.get("CCX_HOME", "~/.code-context-cli")).expanduser().resolve()
+
+
+def resolve_home(home: Path | None) -> Path:
+    return home.expanduser().resolve() if home else default_home()
+
+
+def inputs(home: Path) -> tuple[dict[str, str], dict[str, str], str]:
+    values = {
+        k: v or ""
+        for k, v in dotenv_values(asset_root() / ".env.example", interpolate=False).items()
+    }
+    sources = dict.fromkeys(values, "default")
+    path = home / ".env"
+    error = ""
+    if path.exists():
+        try:
+            with path.open() as stream:
+                for item in parse_stream(stream):
+                    if item.error:
+                        error = f"Invalid syntax at line {item.original.line} in {path}; repair and run ccx env check."
+                    elif item.key:
+                        values[item.key] = item.value or ""
+                        sources[item.key] = str(path)
+        except (UnicodeError, OSError):
+            error = f"Cannot read {path}; restore a readable UTF-8 file and run ccx env check."
+    for key in values:
+        if key in os.environ:
+            values[key] = os.environ[key]
+            sources[key] = "environment"
+    return values, sources, error
+
+
+def generate_secret() -> str:
+    # Milvus requires three character classes; the suffix guarantees them.
+    return secrets.token_urlsafe(32) + "aA1_"
+
+
+@dataclass(frozen=True)
+class Settings:
+    home: Path
+    values: dict[str, str]
+
+    @classmethod
+    def load(cls, home: Path | None = None) -> "Settings":
+        home = resolve_home(home)
+        values, sources, error = inputs(home)
+        if error:
+            raise CcxError(error)
+        result = cls(home, values)
+        try:
+            result.validate()
+        except CcxError as exc:
+            key = next((k for k in sources if k in str(exc) and k.isupper() and "_" in k), "")
+            origin = "environment; " if sources.get(key) == "environment" else ""
+            raise CcxError(
+                f"{exc} Check {origin}{home / '.env'}; repair and run ccx env check."
+            ) from None
+        return result
+
+    def validate(result: "Settings") -> None:
+        for key in ("GRAPHIFY_ENABLED", "GRAPHIFY_SEMANTIC_EXTRACTION", "GRAPHIFY_COMMIT_OUTPUT"):
+            result.boolean(key)
+        for key in ("WATCH_DEBOUNCE_SECONDS", "INDEX_TIMEOUT_SECONDS", "COMMAND_TIMEOUT_SECONDS"):
+            if result.number(key) <= 0:
+                raise CcxError(f"{key} must be positive.")
+        for key in ("MILVUS_PORT", "MINIO_CONSOLE_PORT", "ATTU_PORT"):
+            if not valid_integer(result.get(key), 65535):
+                raise CcxError(f"{key} must be a port in 1..65535.")
+        for key in (
+            "UV_HTTP_TIMEOUT",
+            "UV_CONCURRENT_DOWNLOADS",
+            "OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS",
+        ):
+            if not valid_integer(result.get(key)):
+                raise CcxError(f"{key} must be a positive integer.")
+        if result.get("UV_LINK_MODE") not in ("copy", "hardlink", "clone"):
+            raise CcxError(
+                "UV_LINK_MODE must be copy, hardlink or clone (symlinks are not supported)."
+            )
+        if result.get("CCX_AGENT_PERMISSIONS") not in ("permissive", "strict"):
+            raise CcxError("CCX_AGENT_PERMISSIONS must be permissive or strict.")
+        root = safe_home_root()
+        for key in ("UV_CACHE_DIR", "UV_PROJECT_ENVIRONMENT"):
+            path = Path(result.get(key))
+            if (
+                not path.is_absolute()
+                or ".." in path.parts
+                or not path.is_relative_to(root)
+                or path == root
+            ):
+                raise CcxError(
+                    f"{key}={path} must be an absolute child path of /home/ccx "
+                    "so it persists and cannot overwrite the ccx runtime."
+                )
+        cache = Path(result.get("UV_CACHE_DIR"))
+        environment = Path(result.get("UV_PROJECT_ENVIRONMENT"))
+        if cache.is_relative_to(environment) or environment.is_relative_to(cache):
+            raise CcxError("UV_CACHE_DIR and UV_PROJECT_ENVIRONMENT must not overlap.")
+        try:
+            safe_child(Path("/workspace/repository"), result.get("GRAPHIFY_OUT_DIR"))
+        except (CcxError, ValueError, OSError):
+            raise CcxError("GRAPHIFY_OUT_DIR must be a safe relative directory.") from None
+        for key in ("GRAPHIFY_VERSION", "CLAUDE_CONTEXT_VERSION"):
+            if not re.fullmatch(r"\d+\.\d+\.\d+(?:[a-zA-Z0-9.+-]*)?", result.get(key)):
+                raise CcxError(f"{key} must be an exact package version.")
+        for prefix in ("INFERENCE", "EMBEDDING"):
+            result.url(prefix)
+            # The gateway writes the key into an nginx header directive.
+            if not HEADER_SAFE.fullmatch(result.get(f"{prefix}_API_KEY")):
+                raise CcxError(
+                    f"{prefix}_API_KEY must not contain quotes, backslashes, $, ;, braces "
+                    "or whitespace."
+                )
+        result.validate_isolation()
+
+    def validate_isolation(self) -> None:
+        if self.get("SIDECAR_MODE") not in ("local", "remote"):
+            raise CcxError("SIDECAR_MODE must be local or remote.")
+        remote = self.get("MILVUS_REMOTE_ADDRESS")
+        if remote and not re.fullmatch(r"[a-zA-Z0-9.-]+:\d{1,5}", remote):
+            raise CcxError("MILVUS_REMOTE_ADDRESS must be host:port, without a scheme.")
+        if remote and not 1 <= int(remote.rsplit(":", 1)[1]) <= 65535:
+            raise CcxError("MILVUS_REMOTE_ADDRESS port must be in 1..65535.")
+        if self.get("SIDECAR_MODE") == "remote" and not remote:
+            raise CcxError("SIDECAR_MODE=remote requires MILVUS_REMOTE_ADDRESS.")
+        if self.get("CCX_PROXY_LOG") not in ("off", "on"):
+            raise CcxError("CCX_PROXY_LOG must be off or on.")
+        if self.get("CCX_ROTATE_ON_OPEN") not in ("on", "off"):
+            raise CcxError("CCX_ROTATE_ON_OPEN must be on or off.")
+        for key in ("CCX_PROXY_LOG_DIR", "CCX_POLICY_DIR"):
+            value = self.get(key)
+            if value and (not valid_directory(value)):
+                raise CcxError(f"{key} must be an absolute path without commas.")
+        for key in ("CCX_PROXY_LOG_MAX_MB", "CCX_PROXY_LOG_FILES", "CCX_PIDS_LIMIT"):
+            if not valid_integer(self.get(key)):
+                raise CcxError(f"{key} must be a positive integer.")
+        if not re.fullmatch(r"[1-9]\d*[bkmg]?", self.get("CCX_MEMORY").lower()):
+            raise CcxError("CCX_MEMORY must be a Docker memory size, for example 8g.")
+        if not re.fullmatch(r"\d+(\.\d+)?", self.get("CCX_CPUS")) or self.number("CCX_CPUS") <= 0:
+            raise CcxError("CCX_CPUS must be a positive number.")
+        self.boolean("CCX_PROTECT_GIT_HOOKS")
+        for key in ("CCX_PROXY_IMAGE", "CCX_GATEWAY_IMAGE"):
+            if not re.fullmatch(r"[a-z0-9./_:-]+@sha256:[0-9a-f]{64}", self.get(key)):
+                raise CcxError(f"{key} must be pinned by digest (name@sha256:...).")
+
+    def log_directory(self, slug: str) -> Path:
+        configured = self.get("CCX_PROXY_LOG_DIR")
+        if configured:
+            return Path(configured).expanduser() / slug
+        return self.home / "projects" / slug / "logs"
+
+    def get(self, key: str) -> str:
+        return self.values[key]
+
+    def boolean(self, key: str) -> bool:
+        value = self.get(key).lower()
+        if value not in ("true", "false"):
+            raise CcxError(f"{key} must be true or false.")
+        return value == "true"
+
+    def number(self, key: str) -> float:
+        try:
+            value = float(self.get(key))
+            if not math.isfinite(value):
+                raise ValueError("not finite")
+            return value
+        except ValueError as exc:
+            raise CcxError(f"{key} must be numeric.") from exc
+
+    def url(self, prefix: str) -> str:
+        from urllib.parse import urlsplit
+
+        override = self.get(f"{prefix}_API_BASE_URL")
+        if not override:
+            raise CcxError(f"{prefix}_API_BASE_URL is required; set an HTTP(S) base URL.")
+        try:
+            parsed = urlsplit(override)
+        except ValueError:
+            raise CcxError(f"Invalid {prefix}_API_BASE_URL; use HTTP(S).") from None
+        if (
+            parsed.scheme not in ("http", "https")
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+        ):
+            raise CcxError(f"Invalid {prefix}_API_BASE_URL (HTTP(S), no embedded credentials).")
+        try:
+            port = parsed.port
+        except ValueError:
+            raise CcxError(f"Invalid {prefix}_API_BASE_URL; port must be in 1..65535.") from None
+        if port is not None and not 1 <= port <= 65535:
+            raise CcxError(f"Invalid {prefix}_API_BASE_URL; port must be in 1..65535.")
+        return override.rstrip("/")
+
+    def initialize(self, force: bool = False) -> None:
+        self.home.mkdir(parents=True, exist_ok=True, mode=0o700)
+        for name in ("compose.yaml", "Dockerfile", ".dockerignore", "milvus-user.yaml"):
+            dest = self.home / name
+            if force or not dest.exists():
+                file_src = asset_root() / name
+                shutil.copyfile(file_src, dest)
+                print(f"Copied {file_src} -> {dest}")
+        asset_agents_dir = asset_root() / "agents"
+        home_agents_dir = self.home / "agents"
+
+        if not home_agents_dir.exists():
+            home_agents_dir.mkdir(parents=True, exist_ok=True)
+            print(f"Created {home_agents_dir}")
+
+        for agent_file in asset_agents_dir.glob("*.md"):
+            dest = home_agents_dir / agent_file.name
+            if force or not dest.exists():
+                shutil.copyfile(agent_file, dest)
+                print(f"Copied {agent_file} -> {dest}")
+
+        shutil.copyfile(asset_root() / ".env.example", self.home / ".env.example")
+        template = (asset_root() / ".env.example").read_text()
+        if not (self.home / ".env").exists():
+            # One independent secret per generated key.
+            text = re.sub(GENERATED, lambda _: generate_secret(), template)
+            atomic_write(self.home / ".env", text)
+        else:
+            # Upgrades: add newly introduced generated secrets; never rewrite existing ones.
+            active = dotenv_values(self.home / ".env", interpolate=False)
+            missing = [
+                line.split("=", 1)[0]
+                for line in template.splitlines()
+                if line.endswith("=" + GENERATED) and line.split("=", 1)[0] not in active
+            ]
+            if missing:
+                text = (self.home / ".env").read_text().rstrip("\n") + "\n"
+                text += "".join(f"{key}={generate_secret()}\n" for key in missing)
+                atomic_write(self.home / ".env", text)
+        # Build context contains only the installed distribution, never target repositories.
+        package = Path(__file__).parent
+        shutil.copytree(
+            package,
+            self.home / "src" / "ccx",
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+        print(f"Copied {package} -> {self.home / 'src' / 'ccx'}")
+
+        for name in ("package.json", "package-lock.json", "requirements-container.txt"):
+            file_src = asset_root() / name
+            dest = self.home / name
+            shutil.copyfile(file_src, self.home / name)
+            print(f"Copied {file_src} -> {dest}")
+
+    def check(self) -> dict[str, list[str]]:
+        defaults = set(dotenv_values(asset_root() / ".env.example"))
+        active = set(dotenv_values(self.home / ".env"))
+        return {"missing": sorted(defaults - active), "unknown_or_stale": sorted(active - defaults)}
+
+
+def valid_integer(value: str, maximum: int | None = None) -> bool:
+    try:
+        return value.isdecimal() and int(value) > 0 and (maximum is None or int(value) <= maximum)
+    except ValueError:
+        return False
+
+
+def valid_directory(value: str) -> bool:
+    try:
+        return Path(value).expanduser().is_absolute() and not any(c in value for c in ",\n\r\x00")
+    except RuntimeError:
+        return False

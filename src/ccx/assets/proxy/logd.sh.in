@@ -1,0 +1,31 @@
+#!/bin/sh
+# Squid logfile daemon for ccx. Appends log lines and rotates the file by size.
+# Squid sends one command per line: L<text> logs, R rotates, other commands are ignored.
+set -u
+file="$1"
+max=@MAX_BYTES@
+keep=@KEEP@
+umask 077
+size=0
+[ -f "$file" ] && size=$(wc -c < "$file")
+rotate() {
+  i=$((keep - 1))
+  while [ "$i" -gt 1 ]; do
+    [ -f "$file.$((i - 1))" ] && mv -f "$file.$((i - 1))" "$file.$i"
+    i=$((i - 1))
+  done
+  [ "$keep" -gt 1 ] && [ -f "$file" ] && mv -f "$file" "$file.1"
+  : > "$file"
+  size=0
+}
+while IFS= read -r line; do
+  case "$line" in
+    L*)
+      text="${line#L}"
+      printf '%s\n' "$text" >> "$file"
+      size=$((size + ${#text} + 1))
+      [ "$size" -ge "$max" ] && rotate
+      ;;
+    R*) rotate ;;
+  esac
+done

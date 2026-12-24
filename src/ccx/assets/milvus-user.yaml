@@ -1,0 +1,5 @@
+# Mounted by compose at /milvus/configs/user.yaml. It enables Milvus authentication
+# and RBAC, so each ccx project sees only its own database.
+common:
+  security:
+    authorizationEnabled: true
