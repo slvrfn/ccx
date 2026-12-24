@@ -10,9 +10,10 @@ depends on the other.
 
 Host state is in `CCX_HOME`, defaulting to `~/.code-context-cli`. Each project
 gets a path-derived slug, a Docker container, a named HOME volume, and a state
-directory. Repository source is the only writable host bind mount. Generated
-agent configuration (`projects/<slug>/agent/`) is mounted read-only at
-`/ccx-config`. The Docker socket is never mounted in any container.
+directory. Repository source is the only writable host bind mount in the agent
+container. Generated agent configuration (`projects/<slug>/agent/`) is mounted
+read-only at `/ccx-config`, and the shared agent definitions (`$CCX_HOME/agents/`)
+are mounted read-only at their host path so that links to them resolve. The Docker socket is never mounted in any container.
 
 The source path is resolved before slug generation. Symlink aliases therefore
 refer to one project. Relocating a repository changes its identity. The container
@@ -71,8 +72,10 @@ possibly advanced Merkle snapshot cannot silently hide lost changes.
 OpenAI-compatible embedding endpoints use `OPENAI_BASE_URL`; the embedding class
 detects dimensions for custom models rather than assuming a standard OpenAI
 dimension ([embedding implementation](https://raw.githubusercontent.com/zilliztech/claude-context/master/packages/core/src/embedding/openai-embedding.ts)).
-The runtime records the embedding endpoint/model identity and refuses incremental
-refresh or search when that identity changes until a full rebuild. Export/import
+The runtime records the embedding provider, model name, and base URL, and refuses
+incremental refresh or search when they change until a full rebuild. The base URL
+inside the container is always the gateway alias, so a change to
+`EMBEDDING_API_BASE_URL` alone is not detected; run `ccx reindex --full` yourself. Export/import
 also validates model name and probes vector dimension; matching names and
 dimensions do not prove equivalent model weights. Operators must ensure that.
 
@@ -94,22 +97,20 @@ and does not require an inference call.
 
 The read allowlist is explicit: query, nodes, neighbors, communities, hub nodes,
 statistics, and shortest path. `CCX_AGENT_PERMISSIONS=permissive` (the default)
-allows all other tools and bash commands, asking only for state-changing git
-commands, `claude-context_clear_index`, and Graphify mutation tools. `strict`
-restores the earlier policy, where all unknown tools require approval and
-permissions use fully qualified OpenCode MCP names, not a blanket allow.
+allows other tools and bash commands by default. It asks for state-changing git
+commands, `rm`, `find -delete`, `dd`, `eval`, `claude-context_clear_index`, Graphify
+mutation tools, and subagents that are not listed; it denies `rm -rf`, `rm -fr`,
+piping `curl` or `wget`, `webfetch`, and `websearch`. With `strict`, every tool that
+is not listed requires approval, and permissions use fully qualified OpenCode MCP
+names, not a blanket allow.
 Configuration and plugin files use the documented OpenCode formats
 ([MCP configuration](https://opencode.ai/docs/mcp-servers/),
 [plugin API](https://opencode.ai/docs/plugins/)).
-`index_codebase` is auto-approved as requested in the transfer document, including
-its `force` parameter. For stricter protection, set `CCX_AGENT_PERMISSIONS=strict`
-instead of hand-editing the generated file.
+`index_codebase` is auto-approved in both modes, including its `force` parameter.
 
 ## Docker runtime decision
 
-The pinned official Dockerfile uses Alpine and musl
-([official Dockerfile](https://raw.githubusercontent.com/anomalyco/opencode/v1.2.27/packages/opencode/Dockerfile)).
-Graphify and PyMilvus pull scientific/native Python dependencies. To avoid fragile
+The official OpenCode image uses Alpine and musl. Graphify and PyMilvus pull scientific/native Python dependencies. To avoid fragile
 Alpine source builds, the Dockerfile uses the official image as a version stage,
 then installs that exact official OpenCode npm release in Debian with Python 3.12
 and Node 22. It asserts the executable's version after installation. This is not
@@ -132,12 +133,13 @@ Checksums detect corruption; they are not signatures and do not establish trust.
 Extraction rejects duplicate members, symlinks, traversal, excess size and
 unlisted data. Import checks the embedding model and dimension before creating
 the target collection, inserts rows in batches, builds the index, and checks the
-row count. Since 0.3.0 it does not use a staging collection, because
+row count. It does not use a staging collection, because
 `RenameCollection` needs a cluster-level privilege that project users do not have.
 
 Import refuses any existing target collection or graph. It drops the target
 collection and graph on exceptions. A process kill, disk failure, or rollback
-API failure can leave a partial target collection; the runbook covers inspection. There is no transaction spanning Milvus and the
+API failure can leave a partial target collection; the runbook covers inspection.
+There is no transaction spanning Milvus and the
 filesystem and no distributed snapshot transaction across separate backends.
 
 Raw chunk content is never path-rewritten. Stored metadata and graph references
@@ -145,13 +147,14 @@ are remapped. Snapshot information is retained for diagnostics, but path-depende
 Merkle state is not blindly restored. The first semantic refresh after import
 is a full rebuild; existing search remains available until that refresh.
 
-## Network design (0.3.0)
+## Network design
 
 ### Topology
 
 `ccx open` creates these items for each project. All carry the labels
-`ccx.managed=true`, `ccx.slug=<slug>`, and `ccx.role=<role>`; `ccx close` removes
-them by label.
+`ccx.managed=true` and `ccx.slug=<slug>`, and the containers also carry
+`ccx.role=<role>`. `ccx close` removes them, and so does the end of an interactive
+session unless `--keep-alive` is given.
 
 | Item | Networks | Purpose |
 | --- | --- | --- |
@@ -166,7 +169,7 @@ no `host.docker.internal` entry and does not join `context-net`. The gateway
 gets `host.docker.internal:host-gateway`, because the default model endpoints are
 on the host. The proxy does not get it.
 
-`etcd` and `minio` moved to the `ccx-storage` network. Only Milvus joins both
+`etcd` and `minio` are on the `ccx-storage` network. Only Milvus joins both
 `ccx-storage` and `context-net` (alias `milvus-upstream`). A gateway on
 `context-net` therefore cannot reach etcd or MinIO.
 
@@ -197,9 +200,10 @@ On a later open of the same project, a matching hash and all three containers
 network recreation, and no container re-creation. The generated agent
 configuration is still re-seeded into the container, and the semantic and graph
 refresh still runs. The full stack is recreated as before when any hashed input
-changes, when any of the three containers is not running (the trigger after
-`ccx close`, which removes the containers but keeps `stack.json`), or when
-`stack.json` is missing, which happens after an upgrade from an older ccx.
+changes, when any of the three containers is not running, or when `stack.json` is
+missing. Both `ccx close` and the end of an interactive session remove the
+containers but keep `stack.json`, so reuse applies after `--keep-alive` or
+`--no-interactive`.
 With `CCX_ROTATE_ON_OPEN=on` the password changes on every open, the rendered
 gateway configuration changes with it, and the stack is recreated each time.
 
@@ -215,13 +219,14 @@ directory), which only the gateway mounts. The project Milvus credential is
 additionally stored in `projects/<slug>/credentials.json`. `ccx verify` reads
 `/proc/*/environ` of every agent process and fails if a real key is present.
 
-Keys are written into the nginx configuration, so ccx accepts only the
-characters `A-Za-z0-9-._~+/=:` in keys and rejects others at load time.
+Keys are written into the nginx configuration, so ccx rejects keys that contain
+whitespace, quotes, backslashes, `$`, `;`, or braces at load time.
 
 ### Policy model
 
 `src/ccx/policy.py` loads the baseline, then `$CCX_HOME/policy.d/*.yaml`, then
-`$CCX_HOME/projects/<slug>/policy.yaml`, then `$CCX_POLICY_DIR/*.yaml`. A missing
+`$CCX_HOME/projects/<slug>/policy.yaml`, then `$CCX_POLICY_DIR/*.yaml`. The baseline
+lists `pypi.org`, `files.pythonhosted.org`, and `bifrost.cluster.desedev.com`. A missing
 file is not an error. Overlays only add entries. For an `http_hosts` entry that
 occurs in more than one source, the first source keeps its label. The loader
 rejects IP hosts, a bare `*` or broad wildcard, schemes and paths, ports outside
@@ -252,16 +257,16 @@ source is `baseline`, `user`, `project`, `hard-deny`, or `default` (no rule
 matched). Paths, queries, headers, and bodies are not visible to the proxy
 because it only sees `CONNECT`, and they are not logged.
 
-### Sidecar scoping: tasks A to C
+### Sidecar scoping
 
-**Task A: database selection.** Claude Context 0.1.15 `MilvusConfig` has only
+**Database selection.** Claude Context 0.1.15 `MilvusConfig` has only
 `address`, `username`, `password`, `token`, and `ssl`; it has no database
 option. Milvus 2.5.6 `database_interceptor.go` fills an empty `DbName` in a
 request from the `dbname` gRPC metadata. Decision: the gateway sets `dbname` to
 the project's database `ccx_<name>_<digest8>` on every call. Each project has
 its own database, and the agent configuration does not change.
 
-**Task B: RBAC.** In Milvus 2.5.6 (`constant.go`), `CreateCollection`,
+**RBAC.** In Milvus 2.5.6 (`constant.go`), `CreateCollection`,
 `DropCollection`, and `ShowCollections` are database-level privileges;
 `RenameCollection` is cluster-level. Collection-level grants would break
 indexing, because `index_codebase` (`checkCollectionLimit`) creates and drops a
@@ -281,7 +286,7 @@ created on the first `ccx open` and reused on later opens; the credential is
 stored in `projects/<slug>/credentials.json`, mode 0600 inside a 0700
 directory, and `ccx close` keeps it, so close/open cycles reuse it too. With
 `on`, every `ccx open` issues a new password, the previous password stops
-working, and the stored copy is overwritten; this was the historical behavior.
+working, and the stored copy is overwritten.
 Any other value fails configuration validation with a clear error. The
 tradeoff: `off` keeps the gateway configuration stable across opens, so
 reopens are fast and the container stack can be reused, but the Milvus
@@ -289,11 +294,11 @@ credential lives on disk and persists across opens. Set `on` when you want
 fresh credentials per open at the cost of recreating the container stack on
 every open.
 
-**Task C: gRPC filtering.** Not needed. Database-level RBAC already rejects a
+**gRPC filtering.** Not needed. Database-level RBAC already rejects a
 request that names another project's database in its body, so the gateway does
 not parse gRPC messages. `ccx verify` checks this with raw gRPC requests.
 
-Import cannot use `RenameCollection` (cluster-level), so it now writes rows
+Import cannot use `RenameCollection` (cluster-level), so it writes rows
 directly into the target collection and drops it on failure.
 
 ### Local and remote mode
@@ -308,13 +313,16 @@ stops with a clear error.
 
 ### OpenCode and Pi outbound calls
 
-For OpenCode 1.2.27, ccx sets `autoupdate: false` and `share: "disabled"` in
+For OpenCode, ccx sets `autoupdate: false` and `share: "disabled"` in
 `opencode.json`, and `OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_SHARE`,
 `OPENCODE_DISABLE_MODELS_FETCH`, `OPENCODE_DISABLE_LSP_DOWNLOAD`, and
 `OPENCODE_DISABLE_DEFAULT_PLUGINS` in `runtime.env`. OpenCode runs `bun install`
-in writable config directories. ccx avoids this: `OPENCODE_CONFIG_DIR` is the
-read-only `/ccx-config/opencode`, and the global config directory is seeded at
-startup with `@opencode/plugin` from the image.
+in writable config directories. `OPENCODE_CONFIG_DIR` is
+`/home/ccx/.config/ccx-opencode`, which must be writable because OpenCode stores its
+own state there. Each open replaces it with a copy of the read-only
+`/ccx-config/opencode`, then `ccx.runtime.prepare_home` adds a `package.json` that
+pins `@opencode/plugin` to the image's OpenCode version and an empty `node_modules`,
+so that OpenCode skips the install.
 
 For Pi 1.7.0, `PI_OFFLINE=1` stops version checks and model catalog refreshes,
 and `PI_SKIP_VERSION_CHECK=1` is also set. Pi honors `HTTP_PROXY`. The Exa web
@@ -342,15 +350,17 @@ Known limits:
 - There is no internal package mirror. `uv sync` needs `pypi.org` and
   `files.pythonhosted.org`. A project that uses npm needs `registry.npmjs.org`
   in a local overlay.
-- OpenCode 1.2.27 checks `registry.npmjs.org/opencode-ai/latest` once at TUI
-  start, before it reads `autoupdate`. Without an npm overlay, expect one denied
-  request per start. It has no effect on the session.
+- OpenCode may check `registry.npmjs.org` for updates at TUI start, before it reads
+  `autoupdate`. Without an npm overlay the proxy denies the request, which has no
+  effect on the session.
 - A `.opencode` directory that the user owns in the repository is writable, so
   OpenCode can run `bun install` there. Without npm in the policy this fails
   and OpenCode continues.
 - The remote provisioner and remote Graphify interfaces are stubs.
-- Docker Engine 26 or later is recommended. `ccx verify` reports older versions. Do not expose ports to the
-internet or mount untrusted repositories with privileged host credentials.
+- `ccx verify` requires Docker Engine 26 or later and fails on older versions.
+
+Do not expose ports to the internet or mount untrusted repositories with privileged
+host credentials.
 
 Not included: distributed queues, HTTP control plane, GPU provisioning, endpoint
 model serving, guaranteed offline installation, unattended destructive cleanup,

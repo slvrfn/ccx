@@ -9,4 +9,4 @@ cp src/ccx/assets/package{,-lock}.json "$NODE_PROJECT/"
 export CCX_TEST_GRAPHIFY=1 CCX_TEST_SEMANTIC=1
 export CCX_UPSTREAM_NODE_MODULES="$NODE_PROJECT/node_modules"
 uv run --no-sync pytest tests/test_graphify_integration.py tests/test_semantic_integration.py -v
-echo 'Milvus Lite lacks RenameCollection: import rollback is tested, full import requires Docker smoke.'
+echo 'Import into standalone Milvus through the project gateway still requires the Docker smoke test.'

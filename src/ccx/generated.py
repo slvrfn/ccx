@@ -19,7 +19,7 @@ EMBEDDING_URL = f"http://embedding:{GATEWAY_PORTS['embedding']}/v1"
 MILVUS_ADDRESS = f"milvus:{GATEWAY_PORTS['milvus']}"
 PROXY_URL = f"http://{PROXY_ALIAS}:{PROXY_PORT}"
 OPENCODE_CONFIG_DIR = "/home/ccx/.config/ccx-opencode"
-# Outbound calls that ccx does not need. See docs/architecture.md (WP8).
+# Outbound calls that ccx does not need. See docs/architecture.md.
 OPENCODE_FLAGS = {
     "OPENCODE_DISABLE_AUTOUPDATE": "true",
     "OPENCODE_DISABLE_SHARE": "true",
@@ -33,7 +33,6 @@ LEGACY_FILES = ("opencode.json", "CONTEXT.md", "pi-servers.json")
 GUIDANCE = """THIS CODEBASE HAS TWO PRE-BUILT MCP TOOLS THAT ARE ALREADY CONNECTED AND COST NO EXTRA MODEL COMPUTE: USE THEM BEFORE GREPPING OR READING MANY FILES TO UNDERSTAND THE CODEBASE. The claude-context MCP server exposes a pre-built semantic index (tools search_code, get_indexing_status, index_codebase). The graphify MCP server exposes a pre-built code graph (tools query_graph, get_node, get_neighbors, get_community, god_nodes, graph_stats, shortest_path). Consult them first.
 Use graphify for dependencies, call/relationship structure, module or community layout, impact analysis (what calls or depends on a symbol), and locating where a symbol lives. Use claude-context for natural-language "where/how is X implemented" discovery.
 Cross-check tool results against the actual source files, because either index may be stale.
-Load deeper guidance with the opencode skill tool by name before acting: ccx-codebase (codebase structure and module responsibilities), ccx-semantic (semantic index and search), ccx-graph (code graph), ccx-runtime (container MCP runtime), ccx-testing (test commands), ccx-service-cli (CLI, locks, and destructive-op approvals), ccx-review (review conventions).
 Graph mutation and semantic clear_index require explicit human approval.
 Do not launch graphify watch: ccx owns the one combined file watcher.
 Container project Python dependencies belong to UV_PROJECT_ENVIRONMENT, not /opt/venv or the host repository's .venv. Do not use uv pip --system or install into /opt/venv. For a large, missing, or incomplete dependency set, ask the user to finish one explicit uv sync before running tests, then use uv run --no-sync while dependencies are unchanged; never clean the uv cache in response to an interrupted sync.
@@ -170,7 +169,7 @@ def write_project_files(
         servers["graphify"] = graph
     config = state / "agent"
     config.mkdir(parents=True, exist_ok=True, mode=0o700)
-    for name in LEGACY_FILES:  # ccx 0.2.0 wrote these to the state root.
+    for name in LEGACY_FILES:  # Older layouts kept these in the state root.
         (state / name).unlink(missing_ok=True)
     (agent or OpenCode()).configure(AgentContext(settings, project, config, servers, policy))
     atomic_write(config / "CONTEXT.md", GUIDANCE, 0o644)

@@ -150,7 +150,7 @@ class Docker:
                 ]
             ).stdout.split()
         )
-        # Containers created by ccx 0.2.0 carry no role label; match them by name,
+        # Containers from older builds may carry no role label; match them by name,
         # resolved to an id so the set dedups and rm targets ids only.
         ids.update(
             self.runner.run(

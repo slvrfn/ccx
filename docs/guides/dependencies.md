@@ -5,7 +5,7 @@ Developers need the approved wheel and access to their own home. Maintainers als
 | Intent | Owner and inputs | Action |
 |---|---|---|
 | Application packages | Repository team, its own manifest and lock | Follow that app's package manager instructions. Never run CCX lock.sh there. |
-| CCX release | Developer, approved wheel and matching assets | [Inspect, preserve edits and rebuild](../releases/0.1.6.md). |
+| CCX release | Developer, approved wheel or source tree and matching assets | Follow "Updating an installation" in the [runbook](../runbook.md). |
 | Host Python | Maintainer, pyproject.toml and uv.lock | Review constraints, use `uv lock --upgrade-package NAME` and test. |
 | Graphify/container Python | Maintainer, assets/requirements-container.in, hashed .txt, integration pins, Dockerfile and .env.example | Align pins, regenerate locks, test adapter and rebuild. |
 | Claude Context MCP | Maintainer, assets/package.json, package-lock.json, overrides, guard and .env.example | Align, lock and integration-test. This is not a plugin catalog. |

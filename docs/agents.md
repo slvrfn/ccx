@@ -31,16 +31,18 @@ Register the class (or another zero-argument factory) in your package:
 my-harness = "my_package.adapter:MyHarness"
 ```
 
-Install the package in ccx's host Python environment (for example with
-`uv tool inject code-context-cli my-package`). Install its executable in the
-project image, for example by customizing the initialized Dockerfile. Run
+Install the package in ccx's host Python environment, for example with
+`uv tool install --force --python 3.12 --with my-package /path/to/ccx`. Install its
+executable in the project image, for example by customizing the initialized Dockerfile. Run
 `ccx open . --agent my-harness --rebuild`. A third-party entry point executes
 trusted code on the host; only install adapters you trust. Built-in names are reserved.
 
 `configure` runs under the project lock before Docker startup, including for
-`--no-interactive`. It must be idempotent. The host state directory is mounted
-read-only at `/ccx-config`; write namespaced config there, not into user-owned
-harness files. Only enabled servers are supplied. Their command arrays use
+`--no-interactive`. It must be idempotent. `context.state`
+(`projects/<slug>/agent/` on the host) is mounted read-only at `/ccx-config`; write namespaced config there, not into user-owned
+harness files. `context.allows(host, port)` reports whether the project's egress
+policy permits a host; use it before registering a remote server, as the Pi
+adapter does for web search. Only enabled servers are supplied. Their command arrays use
 container paths and timeouts are milliseconds. Translate units, forward the
 required runtime environment for stdio children, and restrict or gate mutations
 according to the harness's permissions model. The example shows configuration
@@ -49,5 +51,6 @@ shape only, not a permission policy.
 `command` runs only for interactive opening. Return arguments, not shell text;
 Docker sets the working directory to `project.mount`. Point the harness at
 `/ccx-config/CONTEXT.md` and use the container's `CCX_INFERENCE_BASE_URL`,
-`CCX_INFERENCE_MODEL`, and `CCX_INFERENCE_API_KEY` rather than embedding secrets.
-Embedding credentials are separate. See `src/ccx/agents.py` for both built-ins.
+`CCX_INFERENCE_MODEL`, and `CCX_INFERENCE_API_KEY`. The key is a placeholder: the
+service gateway adds the real credential, which never enters the container. When the
+command returns, ccx removes the project containers unless `--keep-alive` was given. See `src/ccx/agents.py` for both built-ins.

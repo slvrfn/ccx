@@ -418,7 +418,7 @@ wheels = [
 
 [[package]]
 name = "code-context-cli"
-version = "0.1.6"
+version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "anyio" },

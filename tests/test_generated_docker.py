@@ -34,8 +34,8 @@ def test_guidance_promotes_mcp_tools_and_keeps_safety_rules() -> None:
     # Tells the model to consult them before grepping/reading many files.
     assert "consult them first" in guidance
     assert "grep" in guidance or "reading" in guidance
-    # References the opencode skill tool by name.
-    assert "skill" in guidance
+    # Generated for every project, so it must not name skills that exist only in this repository.
+    assert "ccx-codebase" not in guidance
     # Names at least one real semantic search tool.
     assert "search_code" in guidance
     # Preserves the key safety rules.

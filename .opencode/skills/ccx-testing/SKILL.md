@@ -8,10 +8,11 @@ Guidance for testing `ccx` (`code-context-cli`).
 
 ## Verification commands
 
-- Full check (lint + format + mypy strict + pytest + coverage + bash syntax): `./scripts/test.sh`
+- Full check (lint + format + mypy strict + ty + pytest + coverage + bash syntax): `./scripts/test.sh`
 - Build wheel + sdist: `./scripts/build.sh`
+- Version pin consistency: `uv run --no-sync python scripts/check-pins.py` (also run by the default suite)
 - Upstream npm adapter contract check: `scripts/check-upstream.mjs`
-- Integration tests (Graphify + Node + Milvus Lite, local embedding stub): `./scripts/test-integrations.sh` (requires `uv sync --locked --group integration`)
+- Integration tests (Graphify + Node + Milvus Lite, local embedding stub): `./scripts/test-integrations.sh` (syncs the `integration` group and runs `npm ci` in a temporary directory)
 - Docker/model-endpoint smoke test (disposable repo, opt-in): `CCX_RUN_DOCKER_TESTS=1 ./scripts/smoke.sh /path/to/disposable/repository`
 
 ## Python environment
@@ -29,19 +30,26 @@ Guidance for testing `ccx` (`code-context-cli`).
 - Unit tests mock `Application` adapters (`semantic.build`, `graph.build`, `docker.inspect_running`) to avoid Docker/endpoints.
 - `test_service_cli.py` — CLI command registration/help, refresh orchestration, failure isolation (semantic failure doesn't skip graph), full-reindex approval.
 - `test_graphify_integration.py` — real Graphify extract/update/query (`CCX_TEST_GRAPHIFY=1`).
-- `test_semantic_integration.py`, `test_mcp_dispatch.py`, `test_transfer_runtime.py`, `test_runtime.py`, `test_watch_transfer.py`, `test_config_project.py`, `test_generated_docker.py`, `test_uv_environment.py` — various unit/integration coverage.
-- Integration marker: `pytest.mark.integration` (requires Graphify or Docker, explicit opt-in).
+- `test_semantic_integration.py` — real Claude Context adapter on Milvus Lite (`CCX_TEST_SEMANTIC=1`).
+- `test_pi_smoke.py` — real Pi round trip; skips without `pi` on `PATH`.
+- `test_generated_docker.py` — generated config, Docker argv, stack reuse, shared agents.
+- `test_policy.py`, `test_service_network.py` — egress policy, rendering, provisioning, `verify`, `close`. Squid/nginx parse tests skip without the binaries.
+- `test_agents.py`, `test_plugins.py`, `test_dependencies.py`, `test_check_pins.py`, `test_config_project.py` — adapters, plugins, reports, pins, settings.
+- `test_guides.py` — commands and links in `docs/guides/`; update it when guides change.
+- `test_runtime.py`, `test_mcp_dispatch.py`, `test_transfer_runtime.py`, `test_watch_transfer.py`, `test_uv_environment.py` — container runtime, MCP threading, transfer, watcher, uv environment.
+- `test_gitlab_ci.py` — checks asset paths in `.gitlab-ci.yml`; skips when that file is absent.
+- Integration marker: `pytest.mark.integration` (explicit opt-in through the environment variables above).
 - Run default suite (no Docker/model services): `uv run pytest`.
 
 ## Lint / type / format
 
 - Ruff: `line-length = 100`, `target-version = "py312"`, select `["E", "F", "I", "UP", "B", "ANN"]`, ignore `["ANN401", "E501"]`.
-- MyPy: `strict = true`, `python_version = "3.12"`, excludes `tests`; `pymilvus.*` and `graphify.*` ignore missing imports.
+- MyPy: `strict = true`, `python_version = "3.12"`, excludes `tests`; `pymilvus.*`, `graphify.*`, and `grpc.*` ignore missing imports.
 - Coverage: default pytest suite reports statement coverage (integration coverage not combined).
 
 ## Bash syntax
 
-- `scripts/*.sh` and `scripts/check-upstream.mjs` are syntax-checked as part of `./scripts/test.sh`.
+- `./scripts/test.sh` syntax-checks `scripts/*.sh` with `bash -n`. It does not check `scripts/check-upstream.mjs`.
 
 ## Integration test requirements
 

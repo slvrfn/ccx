@@ -1,6 +1,6 @@
 """Run once after the agent container starts. Prevents start-up package downloads.
 
-OpenCode 1.2.27 runs ``bun install @opencode/plugin`` in each writable config
+OpenCode runs ``bun install @opencode/plugin`` in each writable config
 directory unless node_modules exists and package.json pins the running version.
 OpenCode discovers the built-in plugin under OPENCODE_CONFIG_DIR, so ccx seeds
 that config directory here.

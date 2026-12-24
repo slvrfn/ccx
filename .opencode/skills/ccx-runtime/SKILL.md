@@ -1,10 +1,10 @@
 ---
 name: ccx-runtime
-description: Load when working with ccx's container-side runtime in src/ccx/runtime/: the FastMCP server, graph build, Milvus export/import, or project state and locks.
+description: Load when working with ccx's container-side runtime in src/ccx/runtime/: the FastMCP server, graph build, Milvus export/import, network checks, Pi extensions, or project state and locks.
 ---
 # ccx-runtime skill
 
-Guidance for working with ccx's container-side runtime in `src/ccx/runtime/`. These modules run *inside* the OpenCode project container, not on the host.
+Guidance for working with ccx's container-side runtime in `src/ccx/runtime/`. These modules run *inside* the project's agent container, not on the host.
 
 ## Modules
 
@@ -16,23 +16,27 @@ Guidance for working with ccx's container-side runtime in `src/ccx/runtime/`. Th
   - All tools async but delegate sync work to AnyIO worker thread; never `asyncio.run()` inside the event loop.
   - `UPSTREAM = upstream.mjs`, `INCREMENTAL = incremental.mjs` — pinned JS seam.
 - `src/ccx/runtime/graph_build.py` — `build(full=False)`:
-  - `graphify extract` (full/semantic/no-cache) with `--out`, `--force`, `--backend openai` or `--code-only`.
+  - `graphify extract` (when full, semantic, or no graph exists) with `--out`, `--force`, `--backend openai` or `--code-only`.
   - `graphify update` (incremental, code-only, uses `GRAPHIFY_OUT` env).
   - Then `graphify cluster-only` for report + HTML when extract ran.
   - Claims output via `claim_output` (ownership marker).
 - `src/ccx/runtime/transfer.py` — Milvus logical snapshots:
   - `export(destination)` — schema + rows (JSONL) + graph artifacts (`.json/.md/.html`, no symlinks) + snapshot + manifest → ZIP bundle via `create_bundle`.
-  - `restore(source)` — validates manifest, embedding model, vector dimension (`probe_dimension` via HTTP), creates staging collection, inserts in batches, builds index, renames to target, copies graph, writes snapshot + `embedding.json` + `imported.json`.
-  - Refuses existing target collection/graph; cleans up staging on failure.
+  - `restore(source)` — validates manifest, embedding model, vector dimension (`probe_dimension` via HTTP), creates the target collection, inserts in batches, checks the row count, builds the index, copies the graph, writes snapshot + `embedding.json` + `imported.json`.
+  - Refuses existing target collection/graph; drops the target collection and copied graph on failure. No staging collection: `RenameCollection` needs a cluster-level privilege that project users lack.
 - `src/ccx/runtime/state.py` — `root()` (`CCX_PROJECT_PATH`), `state_dir()` (`~/.ccx`), `lock()` (`context.lock`), `validate_path()`, `embedding_identity()`, `validate_embedding()`, `snapshot_status()`.
+- `src/ccx/runtime/clear_graph.py` — deletes the owned graph directory under the lock.
+- `src/ccx/runtime/prepare_home.py` — run after each open; pins `@opencode/plugin` in `OPENCODE_CONFIG_DIR` so OpenCode skips its start-up install.
+- `src/ccx/runtime/netcheck.py` — isolation checks for `ccx verify`; prints one JSON object, never a credential.
+- `src/ccx/runtime/pi-context.mjs` / `pi-subagent.mjs` — Pi provider and MCP registration, and the read-only research `subagent` tool.
 - `src/ccx/mcp_client.py` — stdio MCP session with `result_text`, `session()`, `call()`; timeout and `ExceptionGroup`/timeout wrapping.
 
 ## Key behaviors
 
-- All container operations hold the per-project HOME lock (`context.lock`) to serialize with host CLI.
+- All semantic, graph, and transfer operations hold the per-project HOME lock (`context.lock`) to serialize with host CLI.
 - `validate_path` restricts MCP access to the registered project mount.
 - Embedding identity change blocks incremental/search until `reindex --full`.
-- Import is not a distributed transaction; process kill can leave `_import_<id>` collection (runbook covers inspection).
+- Import is not a distributed transaction; a process kill can leave a partial target collection (runbook covers inspection).
 - Export/import validates Claude Context version, embedding model name, and live vector dimension before promotion.
 - Import does not restore path-dependent Merkle snapshots; first refresh after import is a full rebuild.
 - Graph export copies only `.json/.md/.html`; symlinks refused; graph files remapped for `source_mount`.
@@ -42,6 +46,6 @@ Guidance for working with ccx's container-side runtime in `src/ccx/runtime/`. Th
 - [ ] FastMCP tools delegate to `to_thread.run_sync(..., abandon_on_cancel=False)`.
 - [ ] No `asyncio.run()` inside the MCP event-loop thread.
 - [ ] Dimension probe (`probe_dimension`) used before collection creation in restore.
-- [ ] Staging collection + graph cleaned up on `BaseException` in restore.
+- [ ] Target collection + graph cleaned up on `BaseException` in restore.
 - [ ] `validate_path` enforced before any operation.
 - [ ] `create_bundle`/`extract_bundle` reject symlinks, traversal, duplicates, oversized archives.

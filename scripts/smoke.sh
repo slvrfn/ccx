@@ -28,7 +28,7 @@ sleep 5
 ccx watch "$WORK/source" --stop
 ccx status "$WORK/source"
 
-# Network hardening (docs/verification.md section 7). Two projects are open now,
+# Network hardening (docs/verification.md). Two projects are open now,
 # so verify also checks that each project cannot reach the other's database.
 CCX_HOME_DIR="${CCX_HOME:-$HOME/.code-context-cli}"
 slug_of() { ccx status "$1" | python3 -c 'import json,sys; print(json.load(sys.stdin)["project"])'; }

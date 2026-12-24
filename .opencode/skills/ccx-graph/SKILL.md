@@ -9,7 +9,7 @@ Guidance for working with ccx's Graphify integration. Graphify lives entirely in
 ## Modules
 
 - `src/ccx/graph/backend.py` — `Graphify` class:
-  - `build(project, full=False)` — runs `python -m ccx.runtime.graph_build` inside the container (`graphify extract` or `graphify update`), returns parsed `graph.json`.
+  - `build(project, full=False)` — runs `python -m ccx.runtime.graph_build` inside the container (`graphify extract` or `graphify update`), streams its output, and returns `graph_status` (counts, not the graph).
   - `status(project)` — reads `graph.json` metadata without launching Graphify (`graph_status`).
   - `query(project, question)` — runs `graphify query` against the graph file.
   - `clear(project)` — deletes the owned graph directory (`require_owned` guard).
@@ -22,7 +22,7 @@ Guidance for working with ccx's Graphify integration. Graphify lives entirely in
   - `query_graph`, `get_node`, `get_neighbors`, `get_community`, `god_nodes`, `graph_stats`, `shortest_path`.
   - All unknown Graphify tools require approval (`graphify_*` defaults to `"ask"` in generated config; read tools are `"allow"`).
 - `src/ccx/graph/status.py` — `graph_status(directory)`: node/edge counts, last-built timestamp.
-- `src/ccx/runtime/graph_build.py` — container entry: `graphify extract` (full/semantic/no-cache) or `graphify update` (incremental, code-only), then `graphify cluster-only` for report/HTML.
+- `src/ccx/runtime/graph_build.py` — container entry: `graphify extract` (when full, semantic, or no graph exists) or `graphify update` (incremental, code-only), then `graphify cluster-only` for report/HTML.
 
 ## Key behaviors
 
@@ -38,8 +38,7 @@ Guidance for working with ccx's Graphify integration. Graphify lives entirely in
 - [ ] No `claude_context`/`semantic` import in `src/ccx/graph/`.
 - [ ] Output path validated with `safe_child` / `require_owned`.
 - [ ] Read-only tools use `READ_TOOLS`; mutation tools (`extract`, `update`, `clear`) require approval.
-- [ ] `--full` forces `graphify extract --force`; otherwise `graphify update`.
-- [ ] Existing graph uses incremental update unless missing or forced.
+- [ ] `extract --force` runs for `--full`, semantic mode, or a missing graph; otherwise `graphify update`.
 
 ## Query examples
 

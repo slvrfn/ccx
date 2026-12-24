@@ -1,10 +1,14 @@
-# Transfer document traceability
+# Requirements traceability
 
-| Document requirement | Implementation | Verification |
+What ccx must do, where it is implemented, and how it is checked. See
+[verification](verification.md) for how to run the checks.
+
+| Requirement | Implementation | Verification |
 | --- | --- | --- |
-| Shared Milvus, MinIO, etcd; optional Attu | `assets/compose.yaml`, `Docker.platform_up` | Compose shape tests; live smoke required |
+| Shared Milvus, MinIO, etcd; optional Attu | `src/ccx/assets/compose.yaml`, `Docker.platform_up` | Compose shape tests; live smoke required |
 | Stable per-project isolation | `Project`, `ProjectStore`, Docker binds/volumes | Identity and command-contract tests |
-| Official OpenCode integration | Official version stage + matching npm release | Image version assertion; Docker build required |
+| OpenCode as the default agent | Official version stage + matching npm release | Image version assertion; Docker build required |
+| Other agents | `agents.py` adapter protocol; built-in Pi; `ccx.agents` entry points | Adapter tests; Pi round trip when `pi` is installed |
 | Separate inference and embedding services | `Settings`, `generated.py` | Config tests |
 | Required CLI commands | `cli.py` | CLI registration/help tests |
 | First semantic index and incremental refresh | Python MCP facade and pinned JS seam | Facade tests; live Milvus smoke required |
@@ -12,15 +16,22 @@
 | Graph extraction and configurable output | `graph/`, `runtime/graph_build.py` | Command tests and optional real extraction |
 | Graphify default-on / per-project off | Persisted project flag | Config and orchestration tests |
 | Read-only Graphify tools auto-approved | Explicit permission allowlist | Permission tests |
+| Agent has no direct network route | Internal network, egress proxy, service gateway | Command and config tests; `ccx verify` |
+| Egress limited to an allowlist | `policy.py`, `render.py`, baseline plus overlays | Policy tests; optional Squid/nginx parsing; `ccx verify` |
+| Agent holds no real credentials | Gateway injection; placeholder keys in `runtime.env` | Config tests; `ccx verify` |
+| Per-project Milvus access | `provision.py`: one database, role, and user each | Provisioner tests; `ccx verify` with two projects |
 | Destructive operations approval | Click confirmations and OpenCode permissions | CLI/config tests |
 | No periodic reindex by default | Upstream timer deliberately omitted | JS source contract; watcher opt-in tests |
 | One debounced watcher for both backends | `watch.py`, `Application.refresh` | Debouncer/filter/lock tests |
 | Persistent snapshots/state | Named HOME volume, project state | Docker command contract |
+| Reviewed OpenCode plugins | `plugins.py`: snapshots, digests, journaled rendering | Plugin and guide tests |
+| Shared OpenCode agents | `assets/agents/`, links created and removed around a session | Link/unlink tests |
+| Offline configuration and dependency reports | `inspection.py`, `dependencies.py` | Inspection and dependency tests |
 | Export/import | Versioned ZIP, schema/rows, graph, metadata | Archive validation tests; live round-trip smoke |
 | Corruption/path protections | Atomic writes, traversal checks, checksums | Negative security tests |
-| Modularity and future maintenance | Protocols, adapters, locks, docs, CI | Lint/type/unit checks |
+| Modularity and future maintenance | Protocols, adapters, locks, docs | Lint/type/unit checks; `scripts/check-pins.py` |
 
-## Explicit deviations and limitations
+## Design decisions and limitations
 
 The final container is Debian rather than the upstream Alpine runtime, with the
 official release version checked at build time. This avoids incompatible binary

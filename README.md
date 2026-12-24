@@ -2,7 +2,7 @@
 
 `ccx` provides a local development environment combining OpenCode or Pi, Claude Context
 semantic search, and Graphify code graphs. This README is the user guide and command
-reference for version `0.1.6`; the commands and defaults below match the supplied
+reference for version `0.1.0`; the commands and defaults below match the supplied
 implementation, not hypothetical upstream features.
 
 ## What do you want to do?
@@ -14,7 +14,8 @@ implementation, not hypothetical upstream features.
 | Share a reviewed bundle, not a home directory | [Team setup](docs/guides/team-setup.md) |
 | Resolve version drift or maintain locks | [Dependencies](docs/guides/dependencies.md) |
 | Diagnose an unexpected result | [Troubleshooting](docs/guides/troubleshooting.md) |
-| Discoverable configuration and predictable upgrades | [0.1.6 upgrade notes](docs/releases/0.1.6.md) |
+| Update an installation or roll it back | [Updating an installation](docs/runbook.md#updating-an-installation) |
+| Add another coding agent | [Agent adapters](docs/agents.md) |
 
 Use `ccx config show [TARGET] [--json]` before editing and `ccx deps status [--json] [--check]` before rebuilding.
 Neither command initializes a home or checks running versions. A completed dependency report exits 0;
@@ -28,7 +29,10 @@ inspection errors exit 1, and --check also fails on missing inputs or proven inc
 - [Command conventions and quick reference](#command-conventions-and-quick-reference)
 - [Global options](#global-options)
 - [Setup and platform commands](#setup-and-platform-commands)
+- [Inspecting configuration and dependencies](#inspecting-configuration-and-dependencies)
 - [Opening and configuring projects](#opening-and-configuring-projects)
+- [Managing OpenCode plugins](#managing-opencode-plugins)
+- [Shared OpenCode agents](#shared-opencode-agents)
 - [Searching and inspecting context](#searching-and-inspecting-context)
 - [Refreshing context](#refreshing-context)
 - [Watching file changes](#watching-file-changes)
@@ -40,7 +44,7 @@ inspection errors exit 1, and --check also fails on missing inputs or proven inc
 - [Common workflows](#common-workflows)
 - [State, generated files, and permissions](#state-generated-files-and-permissions)
 - [Troubleshooting](#troubleshooting)
-- [Development, testing, and release files](#development-testing-and-release-files)
+- [Development and testing](#development-and-testing)
 - [Limitations and further documentation](#limitations-and-further-documentation)
 
 ## What ccx manages
@@ -63,9 +67,12 @@ implementations by meaning, and use the graph to explore structural relationship
 
 Each repository has a project container and persistent HOME volume. The project
 container joins only its own internal network. It reaches the internet only
-through the egress proxy and reaches services only through gateway aliases. The shared
-platform is separate, and exiting OpenCode does not stop containers, services, or
-a detached watcher.
+through the egress proxy and reaches services only through gateway aliases.
+
+When you exit an interactive session, ccx removes the project's agent container,
+proxy, gateway, and internal network, and keeps the HOME volume and indexes. Pass
+`--keep-alive` to leave them running. The shared platform is separate and keeps
+running, and so does a detached watcher.
 
 ## Requirements and installation
 
@@ -124,9 +131,9 @@ EMBEDDING_API_KEY=
 EMBEDDING_MODEL=qwen-embed-4B
 ```
 
-There is no host/port URL construction anymore: each `*_API_BASE_URL` is required,
-and its shipped default points at the organization endpoint. Point the setting at
-your own OpenAI-compatible endpoint as needed. Only the service gateway
+Each `*_API_BASE_URL` is a complete base URL and is required. The shipped default
+points at the organization endpoint; point the setting at your own
+OpenAI-compatible endpoint as needed. Only the service gateway
 uses these URLs; the agent sees `http://inference:8080/v1` and
 `http://embedding:8081/v1` and never receives the real keys.
 
@@ -178,10 +185,15 @@ requirements, especially for watcher startup and destructive operations.
 | --- | --- | --- |
 | `ccx init` | Create/update application-home files | `--force` |
 | `ccx env check` | Report missing and unknown `.env` keys | No command-specific options |
+| `ccx config show [TARGET]` | Show settings, their sources, and file locations; read-only | `--json` |
+| `ccx deps status` | Compare local build inputs with the installed release; read-only | `--json`, `--check` |
+| `ccx plugin list` | List CCX-managed OpenCode plugins | `--project`, `--json` |
+| `ccx plugin add FILE` | Import a reviewed standalone `.js` plugin for the next open | `--project`, `--replace` |
+| `ccx plugin remove NAME` | Remove an imported plugin | `--project` |
 | `ccx platform up` | Start shared services and wait for health checks | `--ui` |
 | `ccx platform status` | Show Compose service status | No command-specific options |
 | `ccx platform down` | Stop shared platform services; retain volumes | `--yes` |
-| `ccx open PATH` | Register/configure/start a project and normally refresh it | `--agent`, `--graph`, `--no-graph`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild` |
+| `ccx open PATH` | Register/configure/start a project and normally refresh it | `--agent`, `--graph`, `--no-graph`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild`, `--keep-alive` |
 | `ccx status TARGET` | Show project, container, watcher, and context status | No command-specific options |
 | `ccx search TARGET QUERY` | Search indexed code semantically | No command-specific options |
 | `ccx graph-status TARGET` | Read local graph status and counts | No command-specific options |
@@ -238,17 +250,17 @@ does not start Docker services or contact your model endpoints.
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `--force` | Off | After backup and review only: replace `compose.yaml`, `Dockerfile`, `milvus-user.yaml` and `.dockerignore`. Normal init also refreshes runtime files and build manifests. |
+| `--force` | Off | After backup and review only: replace `compose.yaml`, `Dockerfile`, `milvus-user.yaml`, `.dockerignore`, and the shipped agent files in `agents/`. Normal init creates these only if missing, and always refreshes runtime files and build manifests. |
 
 ```bash
 ccx init
-# Only after comparing and backing up all four templates: ccx init --force
+# Only after comparing and backing up the templates and agents/: ccx init --force
 ```
 
 Existing `.env` values and project state are preserved, including when `--force`
 is used. The example environment file and packaged build inputs are refreshed on
-initialization, but new keys are not automatically merged into an existing `.env`;
-compare it with `.env.example` after upgrading.
+initialization. New generated secrets are appended to an existing `.env`, but other
+new keys are not; compare it with `.env.example` after updating.
 
 ### `ccx env check`
 
@@ -340,20 +352,42 @@ docker compose --project-name ccx-platform \
 That Docker command retains volumes because it omits `--volumes`. Do not add
 volume-deletion options unless you intend to delete persistent platform data.
 
+## Inspecting configuration and dependencies
+
+These commands read local files only. They do not initialize the home, contact
+services, or check running versions, and they hide values that may be private.
+
+### `ccx config show [TARGET] [--json]`
+
+Prints the project slug and path, the files that own each kind of setting, the
+precedence order, and settings with their source. `TARGET` defaults to the current
+directory and does not need to be registered. It exits 1 if the configuration is
+invalid, and still prints the report.
+
+### `ccx deps status [--json] [--check]`
+
+Compares version pins, templates, manifests, and the runtime copy in the
+application home with the installed release. Each row is `compatible`, `missing`,
+`different/review`, or `incompatible`, with a next action. `--check` exits 1 if
+any row is `missing` or `incompatible`.
+
+```bash
+ccx config show .
+ccx deps status --check
+```
+
 ## Opening and configuring projects
 
 Choose `ccx open . --agent pi` for Pi or leave off `--agent` for OpenCode.
 Both use the same project container, configured inference endpoint, and indexes.
 Switching agents does not require a full reindex. Stop any running ccx watcher
-before reopening the project. When upgrading an existing installation, review
-the [upgrade procedure](docs/releases/0.1.6.md), reconcile custom templates,
-then use `ccx open . --agent pi --rebuild` if a new image is required.
+before reopening the project.
 
 The image includes [Pi 1.7.0](https://www.npmjs.com/package/@earendil-works/pi-coding-agent/v/1.7.0).
 Its ccx tools expose semantic search and indexing status plus read-only graph
 tools when Graphify is enabled. Ask Pi to search the web or delegate a review;
 no extension installation is required. Web search sends the query to
-[Exa's hosted MCP service](https://docs.exa.ai/reference/exa-mcp). Since 0.3.0 it
+[Exa's hosted MCP service](https://docs.exa.ai/reference/exa-mcp). It
 is registered only when your egress policy allows `mcp.exa.ai` (add it in a local
 overlay), and it is subject to the public service's rate limits.
 Keep secrets and private code out of search queries. The `subagent` tool runs
@@ -380,17 +414,27 @@ it then refreshes semantic context and the enabled graph before launching the ag
 | `--no-interactive` | Off | Prepare the chosen agent but do not launch its interface |
 | `--prepare-only` | Off | Skip initial semantic/graph refresh after configuring and starting the container |
 | `--rebuild` | Off | Invoke the Docker image build even if the expected image already exists |
+| `--keep-alive` | Off | Leave the project containers running after the interactive session ends |
 
 ```bash
 ccx open .                              # Refresh and enter OpenCode
 ccx open . --no-interactive             # Refresh and return to the shell
 ccx open . --no-graph                   # Semantic context without graph integration
-ccx open . --graph --watch --interval 2 # Both contexts, interactive, with watching
+ccx open . --keep-alive                 # Keep the containers after exiting
+ccx open . --graph --watch --interval 2 --keep-alive # Both contexts, with watching
 ccx open . --watch --no-interactive     # Headless setup with a detached watcher
 ccx open . --prepare-only --no-interactive
 ccx open . --rebuild --no-interactive
 ```
 
+- **Exit behavior:** when the interactive session ends normally, ccx removes the
+  agent, proxy, and gateway containers and the internal network. The HOME volume,
+  indexes, graph, and Milvus credential are kept, and the next `open` recreates the
+  rest. If the agent exits with an error, ccx reports it and leaves the containers
+  in place; use `ccx close` to remove them.
+- **Watching across exit:** `--watch` starts a detached watcher that outlives the
+  session, but its refreshes need the running container. Combine `--watch` with
+  `--keep-alive` or `--no-interactive`, or stop the watcher when you exit.
 - **Container reuse:** reopening reuses the running agent, proxy, and gateway
   containers when nothing stack-affecting has changed, the recorded `stack.json`
   hash still matches, and all three are still running. The generated agent
@@ -424,13 +468,57 @@ to identify callers of the authentication function.”
 
 The generated permission policy is permissive by default because ccx agents run
 in a contained environment: semantic search, status, and indexing, the read-only
-Graphify tools, and most bash commands are auto-approved. Git commands that
-change repository state (`git commit`, `git push`, `git reset`, and similar)
-require approval, as do `clear_index` and the Graphify mutation tools. Set
-`CCX_AGENT_PERMISSIONS=strict` for the earlier conservative policy, where every
+Graphify tools, file edits, and most bash commands are auto-approved.
+
+- **Asks first:** git commands that change repository state (`git commit`,
+  `git push`, `git reset`, and similar), `rm`, `find -delete`, `dd`, `eval`,
+  `clear_index`, the Graphify mutation tools, and subagents other than
+  `explore`, `general`, `builder`, and `code-reviewer`.
+- **Denied:** `rm -rf`, `rm -fr`, piping `curl` or `wget` into another command,
+  and OpenCode's `webfetch` and `websearch` tools.
+
+These are guardrails based on command patterns, not a security boundary; the
+container and egress policy provide the isolation. Set
+`CCX_AGENT_PERMISSIONS=strict` for a conservative policy, where every
 tool except read, glob, grep, the read-only MCP tools, and semantic indexing
 (`claude-context_index_codebase`, auto-approved in both modes) asks before
 running.
+
+## Managing OpenCode plugins
+
+`ccx plugin add FILE` stores a snapshot of a reviewed, self-contained `.js` file
+for one project and prints its SHA-256. The plugin is rendered on the next
+`ccx open`; editing the original file afterwards changes nothing until you import
+it again with `--replace`. `ccx plugin remove NAME` undoes the import on the next
+open. Exit the agent and stop the watcher before changing plugins.
+
+```bash
+ccx plugin add ../team-tools/review.js
+ccx plugin list
+ccx open .
+ccx plugin remove review
+```
+
+- **Names** come from the file name without `.js`: a lowercase letter, then up to 63
+  lowercase letters, digits, or hyphens. `ccx-context` and `ccx-user-*` are reserved.
+- **`list`** shows `pending add`, `pending update`, `pending removal`, or `rendered`.
+  It covers CCX-managed plugins only and does not prove that OpenCode loaded one.
+- **Trust:** ccx never runs plugin code on the host, but a plugin has the agent's
+  access to the workspace. Pi does not use OpenCode plugins.
+
+See [OpenCode plugins](docs/guides/opencode-plugins.md) for the full walkthrough.
+
+## Shared OpenCode agents
+
+`ccx init` installs three OpenCode agent definitions in `agents/` under the
+application home: `orchestrator` (primary), `code-reviewer`, and `test-writer`
+(subagents). You can edit them or add your own `*.md` files there.
+
+An interactive `ccx open` links each file into the repository's `.opencode/agents/`
+and removes those links when the session ends normally. An agent that already
+exists in the repository with the same name is never replaced. The links are not
+added to `.gitignore`, so do not commit them during a session.
+`--no-interactive` does not create links.
 
 ## Searching and inspecting context
 
@@ -493,15 +581,14 @@ current source edit has been indexed.
 
 ## Refreshing context
 
-Semantic indexing ignores `.dockerignore` starting in 0.1.3: Docker build allowlists
+Semantic indexing does not read `.dockerignore`: Docker build allowlists
 are not semantic source exclusions. Use `.gitignore` or `.contextignore` for
-indexing-specific exclusions, and review files previously protected only by
+indexing-specific exclusions, and review files listed only in
 `.dockerignore` before sending source to an embedding endpoint.
 
-If an earlier version stopped at “Indexed 0 files, 0 chunks” without launching
-OpenCode, follow the [0.1.3 recovery guide](docs/releases/0.1.3.md). Empty results
-now fail explicitly, and the client waits for actual task completion rather than
-a potentially stuck `indexing` snapshot.
+An index run that finds no chunks fails with an explicit error. Check for supported
+file extensions and for `.gitignore` or `.contextignore` rules that exclude all
+source, then run `ccx reindex TARGET --full`.
 
 ### `ccx reindex TARGET [--full] [--yes]`
 
@@ -594,7 +681,9 @@ ccx watch . --interval 10
   can report that a stop was requested while the operation is still finishing;
   check `ccx status` before reopening or clearing anything.
 - **Persistence:** the watcher survives exiting OpenCode but does not automatically
-  restart after a host reboot. Stop it explicitly when you are done.
+  restart after a host reboot. Without `--keep-alive`, exiting also removes the
+  container, and the watcher logs failed refreshes until the project is running
+  again. A running watcher blocks `ccx open`, so stop it when you are done.
 
 The exclusions above describe watcher triggers, not a comprehensive secret scanner
 or a replacement for each backend's indexing rules. Inspect the repository and
@@ -688,18 +777,20 @@ never bypass the protection by manually adding a marker to a source directory.
 Removes the project's agent container, egress proxy, service gateway, internal
 network, and rendered proxy files. It keeps the HOME volume, indexes, graph,
 and the stored Milvus credential (`credentials.json`). Stop the watcher first.
+Exiting an interactive session does the same, except that the rendered proxy files
+stay in the state directory; use `close` after `--keep-alive` or `--no-interactive`.
 `ccx open` creates everything again; with `CCX_ROTATE_ON_OPEN=off` (the
 default) it reuses the stored credential instead of issuing a new password.
 
 ### `ccx verify TARGET`
 
-Runs the network checks from [verification](docs/verification.md) inside the
+Runs the network checks from [verification](docs/verification.md#network-isolation-checks) inside the
 running agent container and prints JSON. It fails if a public host, a bare IP
 address, public DNS, `host.docker.internal`, the metadata address, a private
 address, `etcd`, or `minio` is reachable; if `pypi.org:443` is blocked; if the
 project can list or query another registered project's collection; or if a real
-key appears in any agent process environment. It also reports a Docker Engine
-older than 26.
+key appears in any agent process environment. It also fails on a Docker Engine
+older than 26. The cross-project check needs a second registered project.
 
 ### `ccx policy check [PATH]`, `ccx policy show TARGET`, `ccx policy denied TARGET`
 
@@ -732,7 +823,8 @@ The Milvus credential is additionally stored in
 default) reuses it on later opens, and `on` issues a new password each open.
 
 The egress policy controls which HTTPS hosts the proxy allows. The baseline
-contains only `pypi.org` and `files.pythonhosted.org`. Add other hosts in a local
+contains `pypi.org`, `files.pythonhosted.org`, and the organization inference host
+`bifrost.cluster.desedev.com`. Add other hosts in a local
 overlay; see [writing a local overlay](docs/runbook.md#writing-a-local-overlay).
 Overlays are read in this order:
 
@@ -779,7 +871,7 @@ Both `*_API_BASE_URL` settings are required and are used verbatim as the base UR
 with trailing slashes removed. Include the required API prefix such as `/v1`
 yourself, and do not put credentials in the URL.
 
-Model URLs are consumed inside containers. On Linux, a model server bound only to
+Model URLs are used by the service gateway container. On Linux, a model server bound only to
 host `127.0.0.1` may not be reachable through the host-gateway mapping; configure
 an appropriate reachable interface and firewall rather than assuming container
 `localhost` refers to your host.
@@ -791,7 +883,7 @@ an appropriate reachable interface and firewall rather than assuming container
 | `GRAPHIFY_ENABLED` | `true` | Graph default for `open` when neither graph flag is supplied |
 | `GRAPHIFY_OUT_DIR` | `graphify-out` | Repository-relative generated output directory |
 | `GRAPHIFY_SEMANTIC_EXTRACTION` | `false` | Enable inference-backed graph extraction instead of code-only extraction |
-| `GRAPHIFY_COMMIT_OUTPUT` | `false` | Control whether ccx adds ignore entries for generated graph/skill/plugin files |
+| `GRAPHIFY_COMMIT_OUTPUT` | `false` | `true` stops ccx from adding the graph output directory to `.gitignore` |
 | `WATCH_DEBOUNCE_SECONDS` | `5` | Default watcher quiet period |
 | `INDEX_TIMEOUT_SECONDS` | `3600` | Semantic MCP/indexing and in-container graph-operation time budget |
 | `COMMAND_TIMEOUT_SECONDS` | `3600` | Host-side noninteractive Docker-exec time budget |
@@ -801,7 +893,7 @@ root, a traversal path, `.git`, `.opencode`, or a symlink path. Existing nonempt
 unmanaged directories are refused; use a fresh dedicated directory.
 
 `GRAPHIFY_COMMIT_OUTPUT=true` does not run Git or commit files. It skips adding
-the three ignore patterns; it does not remove ignore entries from an earlier
+the graph output pattern to `.gitignore`; it does not remove an entry from an earlier
 opening, so review `.gitignore` yourself if you change the setting.
 
 The timeout variables do not override every operation. Image builds have a
@@ -849,19 +941,20 @@ credential rotation and service-image upgrades as coordinated platform changes.
 | `CCX_CPUS` | `4` | CPU limit of the agent container |
 | `CCX_PROTECT_GIT_HOOKS` | `true` | Mount `.git/hooks` and `.git/config` read-only in the agent container |
 | `CCX_ROTATE_ON_OPEN` | `off` | `on` issues a new project Milvus password at every `ccx open`; `off` creates it once and reuses it |
-| `CCX_AGENT_PERMISSIONS` | `permissive` | Tool permission policy for the generated OpenCode config; `strict` restores the earlier ask-by-default policy |
+| `CCX_AGENT_PERMISSIONS` | `permissive` | Tool permission policy for the generated OpenCode config; `strict` asks by default |
 
-Image settings must include an `@sha256:` digest. API keys may contain only
-letters, digits, and `-._~+/=:`, because the gateway writes them into its
-configuration. Log lines contain only time, action, host, port, and rule source;
+`CCX_PROXY_IMAGE` and `CCX_GATEWAY_IMAGE` must include an `@sha256:` digest. API keys
+must not contain whitespace, quotes, backslashes, `$`, `;`, or braces, because the
+gateway writes them into its configuration. Log lines contain only time, action, host, port, and rule source;
 URL paths, queries, headers, and bodies are never logged.
 
 ### Project Python environments and large dependency downloads
 
-Version 0.1.2 forwards the settings below to the project container. The dedicated
+ccx forwards the settings below to the project container. The dedicated
 environment and cache persist in its HOME volume rather than using the host
 repository's `.venv` or ccx's own `/opt/venv`; see the
-[uv environment and timeout guide](docs/releases/0.1.2.md) for setup and recovery.
+[Python dependencies in the container](docs/runbook.md#python-dependencies-in-the-container)
+for setup and recovery.
 
 | Variable | Shipped default | Purpose |
 | --- | --- | --- |
@@ -874,7 +967,7 @@ repository's `.venv` or ccx's own `/opt/venv`; see the
 
 `COMMAND_TIMEOUT_SECONDS` does not change OpenCode's shell-tool deadline. An
 explicit timeout supplied by the assistant can override the default; inspect
-the tool call if setup is still interrupted around two minutes.
+the tool call if setup is still interrupted early.
 
 After a successful explicit `uv sync`, ask the assistant to use `uv run --no-sync`
 for repeated runs while dependencies remain unchanged. Never use that flag as
@@ -885,12 +978,12 @@ the cache or replace CUDA requirements merely to make a failing install shorter.
 
 | Variable | Shipped default |
 | --- | --- |
-| `OPENCODE_IMAGE` | `ghcr.io/anomalyco/opencode:1.2.27` |
+| `OPENCODE_IMAGE` | `ghcr.io/anomalyco/opencode:2.1.2` |
 | `CLAUDE_CONTEXT_VERSION` | `0.1.15` |
 | `GRAPHIFY_VERSION` | `0.9.83` |
 | `MILVUS_IMAGE` | `milvusdb/milvus:v2.5.6` |
 | `ETCD_IMAGE` | `quay.io/coreos/etcd:v3.5.18` |
-| `MINIO_IMAGE` | `minio/minio:RELEASE.2024-12-18T13-15-44Z` |
+| `MINIO_IMAGE` | `pgsty/minio:RELEASE.2026-08-04T00-00-00Z` |
 | `ATTU_IMAGE` | `zilliz/attu:v2.5.0` |
 
 These are maintenance controls, not a promise that arbitrary versions work.
@@ -929,12 +1022,13 @@ terminal commands against the same registered project. Stop the watcher when the
 session ends if you no longer want background updates.
 
 ```bash
-ccx open /path/to/repository --watch --interval 3
+ccx open /path/to/repository --watch --interval 3 --keep-alive
 
 # In another terminal:
 ccx status /path/to/repository
 ccx search /path/to/repository "request validation"
 ccx watch /path/to/repository --stop
+ccx close /path/to/repository   # when you no longer need the containers
 ```
 
 ### Headless indexing and queries
@@ -966,7 +1060,9 @@ ccx watch /path/to/repository
 ```
 
 If you want Graphify disabled, include `--no-graph` on the reopen command rather
-than relying on an earlier opening's setting. Changing embedding model identity
+than relying on an earlier opening's setting. ccx detects a changed `EMBEDDING_MODEL`
+but not a changed endpoint with the same model name, so always run the full reindex
+after switching either. Changing embedding model identity
 is not an incremental migration of existing vectors.
 
 ### Restore over a previously indexed project
@@ -989,16 +1085,13 @@ snapshots.
 
 ### Stop work and resume later
 
-Exit OpenCode and stop the watcher first. You can leave the project container
-running, close the project with `ccx close /path/to/repository`, or deliberately
-stop it with Docker.
+Exit OpenCode and stop the watcher. Exiting removes the project containers unless
+you opened with `--keep-alive` or `--no-interactive`; in those cases use `ccx close`.
 
 ```bash
 ccx watch /path/to/repository --stop
-ccx platform down
-
-# Optional: use the actual slug from ccx status.
-# docker stop ccx-<slug>
+ccx close /path/to/repository   # after --keep-alive or --no-interactive
+ccx platform down               # optional; affects every project
 
 # Later, recreate/reopen the project and start shared services:
 ccx open /path/to/repository
@@ -1019,6 +1112,7 @@ most often inspect. Replace the home path if using `CCX_HOME` or `--home`.
   compose.yaml                 Shared platform definition
   Dockerfile                   Project image definition
   src/ccx/                     Installed runtime copied into the build context
+  agents/*.md                  Shared OpenCode agents; editable
   policy.d/*.yaml              Optional user egress overlays (you create them)
   milvus-user.yaml             Milvus settings; enables authentication
   projects/<slug>/
@@ -1028,7 +1122,9 @@ most often inspect. Replace the home path if using `CCX_HOME` or `--home`.
     policy.yaml                Optional project egress overlay (you create it)
     agent/                     Mounted read-only at /ccx-config in the agent
       opencode.json            Generated provider, MCP, and permission configuration
-      opencode/                OpenCode skill and plugin (OPENCODE_CONFIG_DIR)
+      opencode/                Skill and plugins; copied into the container on open
+    plugins/                   Imported plugin snapshots and manifests
+    shared-agents.json         Agent links to remove when the session ends
     runtime.env                Generated agent environment; no real credentials
     proxy/                     Mode 0700; never mounted in the agent
       squid/squid.conf         Egress proxy rules
@@ -1044,8 +1140,8 @@ most often inspect. Replace the home path if using `CCX_HOME` or `--home`.
 
 Inside the repository, ccx manages the files below and, by default, adds relevant
 patterns to `.gitignore`. Review those changes just as you would any generated
-project files. Since 0.3.0 the OpenCode skill and plugin are in the state
-directory; `ccx open` removes the old ccx-owned `.opencode` copies.
+project files. The OpenCode skill and plugin are in the state directory, not the
+repository; `ccx open` removes ccx-owned copies found in `.opencode`.
 
 ```text
 <repository>/
@@ -1054,6 +1150,7 @@ directory; `ccx open` removes the old ccx-owned `.opencode` copies.
     graph.json                Queryable graph
     GRAPH_REPORT.md            Generated graph report
     ...                       Other Graphify output/cache/visualization files
+  .opencode/agents/*.md        Links to shared agents, during interactive sessions only
 ```
 
 The repository is mounted at `/workspace/<slug>` in container `ccx-<slug>`, and the
@@ -1118,7 +1215,7 @@ For scripting, inspect JSON content as well as the process exit status.
 and declining some confirmation prompts returns without making changes; `--yes`
 only suppresses the prompt on commands that explicitly provide it.
 
-## Development, testing, and release files
+## Development and testing
 
 The host application and orchestration are Python, with a small pinned JavaScript
 adapter for Claude Context internals. Keep integration-specific code at those
@@ -1130,12 +1227,18 @@ src/ccx/
   service.py                Project and multi-backend workflows
   config.py, project.py     Configuration and project identity
   process.py, docker.py     Process and Docker adapters
+  agents.py, generated.py   Agent adapters and generated configuration
+  policy.py, render.py      Egress policy and proxy/gateway configuration
+  provision.py              Per-project Milvus credentials
+  plugins.py                OpenCode plugin snapshots and rendering
+  inspection.py             Read-only configuration report
+  dependencies.py           Read-only dependency report
   semantic.py               Claude Context host adapter
   graph/                    Graphify adapter and output ownership
   runtime/                  Container MCP, indexing, graph, and transfer entry points
   watch.py                  Native observer, queue, debounce, graceful stop
   transfer.py               Archive creation and safe validation/extraction
-  assets/                   Docker/Compose templates and runtime dependency locks
+  assets/                   Docker/Compose, proxy, policy, and agent templates; dependency locks
 tests/                      Unit, contract, native watcher, and optional integration tests
 scripts/                    Installation, maintenance, and validation commands
 docs/                       Architecture, operations, requirements, and verification
@@ -1144,10 +1247,11 @@ docs/                       Architecture, operations, requirements, and verifica
 | Script | Purpose |
 | --- | --- |
 | `scripts/install.sh` | Install the current project as a Python 3.12 `uv` tool |
-| `scripts/test.sh` | Sync dev dependencies; run lint, formatting, mypy, tests, coverage, and Bash syntax checks |
+| `scripts/test.sh` | Sync dev dependencies; run lint, formatting, mypy, ty, tests, coverage, and Bash syntax checks |
 | `scripts/test-integrations.sh` | Test real Graphify and Node/Milvus Lite using a local embedding stub |
 | `scripts/build.sh` | Build the wheel and source distribution in `dist/` |
 | `scripts/lock.sh` | Regenerate host/runtime/npm dependency locks |
+| `scripts/check-pins.py` | Check that version pins agree across defaults, Dockerfile, manifests, and locks |
 | `scripts/smoke.sh PATH` | Docker/model-endpoint workflow against disposable copies of a repository; requires explicit opt-in |
 | `scripts/check-upstream.mjs` | Verify expected exports against the installed pinned npm adapter dependencies |
 
@@ -1163,9 +1267,9 @@ CCX_RUN_DOCKER_TESTS=1 ./scripts/smoke.sh /path/to/disposable/repository
 ```
 
 The normal test suite does not require Docker or paid model services. The optional
-integration script needs Node/npm and a compatible Milvus Lite binary; its live
-import test verifies rollback because Lite lacks collection rename, while successful
-promotion is covered by a fake and still needs standalone-Milvus acceptance testing.
+integration script needs Node/npm and a compatible Milvus Lite binary. If Lite does not
+implement a call that import needs, the test checks rollback instead of a round trip,
+so import still needs acceptance testing against standalone Milvus.
 
 To build the container image directly from the source tree, use the command below.
 For normal operation, prefer `ccx open`, which supplies the environment, network,
@@ -1173,6 +1277,7 @@ bind mounts, persistent HOME, and generated configuration.
 
 ```bash
 docker build \
+  -f src/ccx/assets/Dockerfile \
   --build-arg CCX_UID="$(id -u)" \
   --build-arg CCX_GID="$(id -g)" \
   -t ccx-opencode:local .
@@ -1199,19 +1304,15 @@ assuming those features exist.
 - **Deployment validation:** passing local tests is not evidence that your Docker
   deployment, real endpoints, credentials, or interactive tool approvals have
   passed acceptance testing.
-- **Licensing:** no license was inferred for the new project. Select one before
-  public redistribution; third-party packages retain their own licenses.
+- **Licensing:** ccx is released under the [MIT License](LICENSE). Third-party packages
+  retain their own licenses.
 
 Continue with the documents below for implementation details and recorded
 verification boundaries. They complement this command reference rather than
 changing the CLI behavior.
 
 - [Architecture and integration contracts](docs/architecture.md)
-- [Operations and release runbook](docs/runbook.md)
-- [Transfer-document requirements mapping](docs/requirements.md)
-- [Verification results and remaining acceptance checks](docs/verification.md)
-- [0.1.1 MCP runtime fix and upgrade steps](docs/releases/0.1.1.md)
-- [0.1.2 persistent Python environments and download troubleshooting](docs/releases/0.1.2.md)
-- [0.1.3 empty-index hang, ignore rules and embedding schema recovery](docs/releases/0.1.3.md)
-- [0.3.0 network isolation and upgrade steps](docs/releases/0.3.0.md)
-- [Original technology transfer document](docs/technology-transfer.md)
+- [Operations runbook](docs/runbook.md)
+- [Agent adapters](docs/agents.md)
+- [Requirements and where they are implemented](docs/requirements.md)
+- [Verification checks and what they cover](docs/verification.md)

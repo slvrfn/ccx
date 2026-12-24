@@ -4,21 +4,29 @@ description: Load when you need to understand the ccx codebase: its source layou
 ---
 # ccx codebase overview
 
-`ccx` (`code-context-cli`, version 0.1.3) is a Python 3.12 Click CLI that combines OpenCode, Claude Context semantic search, and Graphify code graphs into one local development tool. It is installed as an isolated `uv` tool and exposes the `ccx = "ccx.cli:main"` console script.
+`ccx` (`code-context-cli`, version 0.1.0) is a Python 3.12 Click CLI that combines a coding agent (OpenCode or Pi), Claude Context semantic search, and Graphify code graphs into one local development tool. It is installed as an isolated `uv` tool and exposes the `ccx = "ccx.cli:main"` console script.
 
 ## Source layout (`src/ccx/`)
 
 - `cli.py` — Click command parsing and presentation. Commands delegate to `Application`.
-- `service.py` — `Application` orchestrates project lifecycle: `open`, `refresh`, `status`, `reindex`, watch management.
+- `service.py` — `Application` orchestrates project lifecycle: `open`, `refresh`, `status`, `close`, `verify`, `denied`.
 - `config.py` — `Settings` with precedence: environment > `.env` > shipped defaults. Validation for booleans, numbers, ports, uv paths, version strings.
-- `project.py` — `Project` (path-derived slug, container name, collection hash) and `ProjectStore` (persisted project identity, collision detection).
-- `process.py` — `Runner` protocol + `SubprocessRunner`. Only boundary allowed to launch shell commands; never `shell=True`.
-- `docker.py` — `Docker` adapter: compose platform, image build/tag, container `ensure`/`exec`, interactive OpenCode launch.
+- `project.py` — `Project` (path-derived slug, container/network names, Milvus name, collection hash) and `ProjectStore` (persisted project identity, collision detection).
+- `process.py` — `Runner` protocol + `SubprocessRunner`. Boundary for launching external commands; never `shell=True`. (`watch.py` starts its own detached process.)
+- `docker.py` — `Docker` adapter: compose platform, image build/tag, networks, proxy/gateway/agent containers, stack reuse (`stack.json`), `remove`, `exec`, interactive launch.
+- `agents.py` — `Agent` protocol, `AgentContext`, built-in `OpenCode` and `Pi`, and the `ccx.agents` entry point group.
+- `generated.py` — generated agent files, `runtime.env`, permission policy, `GUIDANCE`, shared agent links.
+- `policy.py` — egress policy loading, validation, and merging. `render.py` — Squid and nginx configuration from the policy.
+- `provision.py` — per-project Milvus database, role, user, and stored credential.
+- `plugins.py` — imported OpenCode plugin snapshots, digests, and rendering.
+- `inspection.py` — `config show` report. `dependencies.py` — `deps status` report and build pin guard.
 - `semantic.py` — `ClaudeContext` host adapter: invoke MCP tools inside the container via `docker exec` + stdio MCP client.
 - `graph/` — Graphify adapter: `backend.py` (build/status/query/clear), `output.py` (ownership marker guard), `serve.py` (read-only MCP allowlist), `status.py`.
-- `runtime/` — Container-side entry points: `mcp_server.py` (FastMCP facade), `graph_build.py`, `transfer.py` (Milvus export/import), `state.py` (locks, paths, embedding identity).
+- `runtime/` — Container-side entry points: `mcp_server.py` (FastMCP facade), `graph_build.py`, `clear_graph.py`, `transfer.py` (Milvus export/import), `state.py` (locks, paths, embedding identity), `prepare_home.py` (OpenCode config seeding), `netcheck.py` (`ccx verify` checks), `*.mjs` (Claude Context adapter, Pi extensions).
 - `watch.py` — Native file watcher: observer queue + debounce foreground loop, one watcher per project.
 - `transfer.py` — Host-side ZIP bundle creation/validation for export/import.
+- `mcp_client.py` — stdio MCP client session and error wrapping.
+- `assets/` — Dockerfile, Compose, `.env.example`, proxy/gateway templates, baseline policy, shared agents, dependency locks.
 - `io.py` — Atomic writes, JSON read/write, `safe_child` path traversal guard.
 - `errors.py` — `CcxError` (user-facing failures).
 - `integrations.py` — `ContextBackend` protocol shared by semantic/graph adapters.
@@ -27,9 +35,9 @@ description: Load when you need to understand the ccx codebase: its source layou
 ## Conventions
 
 - Ruff: `line-length = 100`, `target-version = "py312"`, select `["E", "F", "I", "UP", "B", "ANN"]`, ignore `["ANN401", "E501"]`.
-- MyPy: `strict = true`, `python_version = "3.12"`, excludes `tests`; `pymilvus.*` and `graphify.*` ignore missing imports.
+- MyPy: `strict = true`, `python_version = "3.12"`, excludes `tests`; `pymilvus.*`, `graphify.*`, and `grpc.*` ignore missing imports.
 - Tests live in `tests/`; run with `uv run pytest`.
-- Verification: `./scripts/test.sh` (lint + format + mypy strict + pytest + coverage + bash syntax).
+- Verification: `./scripts/test.sh` (lint + format + mypy strict + ty + pytest + coverage + bash syntax).
 - `graphify-out/` is local generated output (gitignored); may be stale — cross-check graph results against source files.
 - Semantic index and graph may be stale; cross-check against source before acting on either.
 
@@ -45,4 +53,4 @@ description: Load when you need to understand the ccx codebase: its source layou
 
 ## Generated files (do not hand-edit; regenerated by `ccx open`)
 
-`opencode.json`, `runtime.env`, `CONTEXT.md`, and `graphify-out/`. The `ccx-context` skill and plugin are generated in the ccx app home, not the repository; `ccx open` removes their legacy copies from the repo's `.opencode`.
+`opencode.json`, `pi-servers.json`, `runtime.env`, `CONTEXT.md`, `proxy/`, the `ccx-context` skill and plugin, and `graphify-out/`. All except `graphify-out/` are in the ccx app home, not the repository.

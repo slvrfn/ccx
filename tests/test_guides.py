@@ -23,11 +23,7 @@ def test_guides(project: Project, settings: Settings, monkeypatch: pytest.Monkey
     # guide loop runs against an initialized one. `ccx init` is idempotent.
     init = run.invoke(cli, home + ["init"])
     assert init.exit_code == 0, init.output
-    for guide in [
-        *GUIDES.glob("*.md"),
-        *GUIDES.parent.glob("pilot/*.md"),
-        GUIDES.parent / "releases/0.1.6.md",
-    ]:
+    for guide in GUIDES.glob("*.md"):
         content = guide.read_text()
         for link in re.findall(r"\]\(([^)]+)\)", content):
             assert (guide.parent / link).is_file()

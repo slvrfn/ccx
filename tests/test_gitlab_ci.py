@@ -11,9 +11,13 @@ import re
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+pytestmark = pytest.mark.skipif(
+    not (REPO_ROOT / ".gitlab-ci.yml").is_file(), reason=".gitlab-ci.yml is not in this checkout"
+)
 # The compose assets live under src/ccx/assets/; CI must not drift back to the
 # root paths that were deleted when the assets moved.
 SHIPPED_ASSETS = (

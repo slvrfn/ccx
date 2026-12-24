@@ -1,6 +1,6 @@
 """Per-project sidecar credentials. The admin credential stays on the host.
 
-Design (see docs/architecture.md, tasks A to C): each project gets one Milvus database,
+Design (see docs/architecture.md, sidecar scoping): each project gets one Milvus database,
 one role and one user, all named ``Project.milvus_name``. The role holds the built-in
 DatabaseAdmin and CollectionAdmin privilege groups on that database only. The service
 gateway injects the user and the database as gRPC metadata. The agent container holds

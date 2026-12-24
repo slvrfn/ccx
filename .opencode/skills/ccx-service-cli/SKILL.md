@@ -12,10 +12,13 @@ Guidance for working with ccx's CLI layer (`cli.py`) and orchestration layer (`s
 |---|---|---|
 | `init [--force]` | Install templates, create `.env` | `--force` |
 | `env check` | Report missing/stale `.env` keys | — |
+| `config show [TARGET]` | Settings, sources, and paths (read-only) | `--json` |
+| `deps status` | Local pins and templates vs installed release (read-only) | `--json`, `--check` |
+| `plugin list` / `add FILE` / `remove NAME` | CCX-managed OpenCode plugins | `--project`, `--json`, `--replace` |
 | `platform up [--ui]` | Start shared Milvus/etcd/MinIO (+Attu) | `--ui` |
 | `platform down [--yes]` | Stop shared platform (retains volumes) | `--yes` |
 | `platform status` | Compose service status | — |
-| `open PATH` | Register/start project, refresh, launch OpenCode | `--graph/--no-graph`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild` |
+| `open PATH` | Register/start project, refresh, launch the agent; remove containers on normal exit | `--agent`, `--graph/--no-graph`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild`, `--keep-alive` |
 | `reindex TARGET [--full] [--yes]` | Refresh semantic + graph | `--full`, `--yes` |
 | `build-graph TARGET [--full]` | Graph-only refresh | `--full` |
 | `status TARGET` | Project/container/watcher/context status | — |
@@ -27,29 +30,35 @@ Guidance for working with ccx's CLI layer (`cli.py`) and orchestration layer (`s
 | `watch TARGET [--interval] [--stop]` | Start/stop combined watcher | `--interval`, `--stop` |
 | `export TARGET DESTINATION` | ZIP bundle of collection + graph | DESTINATION |
 | `import TARGET SOURCE [--yes]` | Restore bundle (no overwrite) | `--yes` |
+| `close TARGET` | Remove containers, network, and rendered proxy files; keep volumes | — |
+| `verify TARGET` | Check isolation and credential scoping | — |
+| `policy check [PATH]` / `show TARGET` / `denied TARGET` | Inspect the egress policy and denials | — |
 
 Hidden: `_watch-run TARGET --interval SECONDS --token TOKEN` (internal watcher launcher).
 
-## `Application` (`src/ccx/service.py:22`)
+## `Application` (`src/ccx/service.py`)
 
 - `initialize(force)` — reloads settings, rewrites docker/semantic settings.
 - `require_running(project)` — raises `CcxError` if container not running.
-- `open(path, graph, rebuild, prepare_only)` — validates graph dir ownership, saves project, writes generated files (`opencode.json`, `runtime.env`, `.opencode/` skill/plugin), `platform_up`, `ensure`, then `refresh` unless `prepare_only`.
+- `open(path, graph, rebuild, prepare_only, agent)` — validates graph dir ownership, saves project, loads the policy, writes generated agent files and `runtime.env`, `platform_up` (local mode), provisions Milvus access, renders proxy/gateway configs, `ensure`, then `refresh` unless `prepare_only`.
+- `link_shared_agents` / `unlink_shared_agents` — called by the CLI around an interactive session.
+- `close(project)` — refuses while a watcher runs; `docker.remove` plus rendered proxy files.
+- `verify(project)` / `denied(project)` — isolation report; denied hosts from the proxy log.
 - `refresh(project, full, semantic_only, graph_only)` — holds per-project operation lock; runs semantic build and/or graph build; writes `last-refresh.json`; raises on any failure.
 - `status(project)` — container running, collection, watcher, graph status, semantic status (if running).
 
 ## Synchronization & locks
 
-- Host refresh holds per-project `operation.lock` (30s timeout; `INDEX_TIMEOUT_SECONDS` for refresh).
+- `open` and `refresh` hold the per-project `operation.lock` (30s timeout for `open`, `INDEX_TIMEOUT_SECONDS` for refresh); plugin changes take it without waiting.
 - Inside container, all MCP calls, graph builds, clears, and transfers hold the same per-project HOME lock (`state.py:lock()`).
-- Serializes separate CLI and OpenCode MCP processes; not a distributed lock across hostile containers/users.
+- Serializes separate CLI and agent MCP processes; not a distributed lock across hostile containers/users.
 - Watcher uses separate `watch.lock` to prevent duplicates; stop-file token avoids killing reused PIDs.
 
 ## Destructive operations & approvals
 
 - `platform down`, `clear-index`, `clear-graph`, `import` require confirmation unless `--yes`.
 - `reindex --full` requires confirmation unless `--yes`.
-- Graph mutation (`extract`, `update`, `clear`) requires approval in generated OpenCode config; read tools auto-approved.
+- Graphify MCP mutation tools require approval in the generated OpenCode config; read tools are auto-approved.
 - `clear_index` gated behind confirmation/`--yes`; watcher must be stopped first.
 - Repository code is never removed by a ccx command.
 

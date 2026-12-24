@@ -1,7 +1,7 @@
 # Operations and support
 
 Start with `ccx config show .` and `ccx deps status` before init or open refreshes the runtime.
-Follow [symptom-based repairs](guides/troubleshooting.md) and the [upgrade and rollback procedure](releases/0.1.6.md).
+Follow [symptom-based repairs](guides/troubleshooting.md) and [updating an installation](#updating-an-installation).
 For plugin incidents exit OpenCode and stop the watcher first. Use [host-side removal](guides/opencode-plugins.md);
 never clear a repository's native plugin directory.
 
@@ -17,8 +17,42 @@ bound exclusively to host `127.0.0.1` may not be reachable on Linux.
 
 Inference settings only configure OpenCode and optional semantic graph extraction.
 Embedding settings only configure Claude Context. Code-only graph extraction is
-the default. The shipped `.env.example` values name placeholder models, not
-working public services. Replace them with models your servers actually serve.
+the default. The shipped `.env.example` values name the organization endpoint and
+its models, not public services. Replace them if you use other servers.
+
+## Updating an installation
+
+Exit agents and run `ccx watch TARGET --stop` for each active watcher. Back up
+`.env`, customized templates, `agents/`, and policy overlays. From the ccx source
+directory, install and check the version:
+
+```bash
+./scripts/install.sh
+ccx --version
+```
+
+Then, from a project, inspect drift before refreshing anything:
+
+```bash
+ccx deps status
+ccx init
+ccx env check
+ccx deps status --check
+ccx open . --rebuild --prepare-only --no-interactive
+ccx verify .
+```
+
+`ccx init` refreshes the runtime copy and build manifests and appends new generated
+secrets to `.env`. It does not change existing values or replace customized
+templates or agents. For rows marked `different/review`, compare your copy with the
+one in the installed package's `ccx/assets` directory and merge by hand. Use
+`ccx init --force` only when you want to discard your changes to the templates and
+the shipped agent files. Changing the embedding model or endpoint requires
+`ccx reindex . --full`.
+
+To roll back, install the previous source tree or wheel the same way, restore the
+backed-up templates, and repeat the steps from `ccx init`. Do not restore old
+credentials, project records, or database files over current ones.
 
 ## Common failures
 
@@ -31,8 +65,10 @@ working public services. Replace them with models your servers actually serve.
   base URL, server binding, firewall, and model names. The gateway resolves and
   connects to the endpoint, not the agent container. Never paste
   API keys or full `docker inspect` output into public bug reports.
-- **Embedding identity changed:** restore the old endpoint/model or run
+- **Embedding configuration changed:** restore the old model or run
   `ccx reindex <project> --full`. This is intentionally not an incremental update.
+  ccx detects a new model name, but not a new endpoint that serves the same model
+  name; run the full reindex yourself in that case.
 - **Milvus authentication fails with a reused credential:** with the default
   `CCX_ROTATE_ON_OPEN=off`, each open reuses the credential in
   `projects/<slug>/credentials.json`. If that Milvus user was removed out of
@@ -49,15 +85,45 @@ working public services. Replace them with models your servers actually serve.
   clear the old semantic index and graph after exporting a backup.
 - **Interrupted import:** log in to Attu as `root`, open the project database
   (`ccx_<name>_<digest8>`), and compare the target collection's row count with
-  the import manifest before manually dropping it. Older releases used
-  `<collection>_import_<id>` staging collections in the default database. Never delete a
+  the import manifest before manually dropping it. Never delete a
   collection merely because its name looks old.
 - **Dependency version changed:** do not simply override package versions in
   `.env`. Update the adapter, locks, image guards, contracts, and acceptance tests.
 
+## Python dependencies in the container
+
+Project dependencies install into `UV_PROJECT_ENVIRONMENT`
+(`/home/ccx/.venvs/project`), with a package cache in `UV_CACHE_DIR`. Both are in the
+project's HOME volume, so they persist across opens and stay separate from the
+repository's host `.venv` and from ccx's own `/opt/venv`. Both settings must be
+non-overlapping absolute paths below `/home/ccx`.
+
+Two deadlines can interrupt a large first sync: uv's HTTP read timeout
+(`UV_HTTP_TIMEOUT`) and OpenCode's shell-tool deadline
+(`OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS`). `COMMAND_TIMEOUT_SECONDS` changes
+neither. To avoid the shell-tool deadline, run the first sync from a host terminal,
+with the slug from `ccx status`:
+
+```bash
+ccx open . --prepare-only --no-interactive
+SLUG="replace-with-your-actual-project-slug"
+docker exec -it --workdir "/workspace/$SLUG" "ccx-$SLUG" uv sync --locked
+docker exec -it --workdir "/workspace/$SLUG" "ccx-$SLUG" uv run --no-sync pytest
+```
+
+`uv sync` needs `pypi.org` and `files.pythonhosted.org`, which the baseline policy
+allows; other package indexes need an overlay. Use `uv run --no-sync` only after a
+sync has completed and while dependencies are unchanged. Completed packages stay in
+the cache, so do not clear it after an interrupted sync.
+
+ccx does not request GPU passthrough. Installing CUDA packages does not give the
+container GPU access; do not replace required CUDA dependencies with CPU builds
+unless the project allows it.
+
 ## Writing a local overlay
 
-The baseline policy allows only `pypi.org` and `files.pythonhosted.org`. Put other
+The baseline policy allows only `pypi.org`, `files.pythonhosted.org`, and the
+organization inference host `bifrost.cluster.desedev.com`. Put other
 hosts in an overlay outside the ccx repository:
 
 - `$CCX_HOME/policy.d/<name>.yaml` applies to every project.
@@ -148,24 +214,28 @@ log files yourself.
    ignore proxy variables; configure their proxy setting explicitly.
 8. Run `ccx verify .` to confirm the isolation is still correct.
 
-Expected denied requests: OpenCode checks `registry.npmjs.org` once at TUI start.
-Without an npm overlay, this is one `default` deny per start and is harmless.
+OpenCode may check `registry.npmjs.org` at TUI start. Without an npm overlay this
+appears as a `default` deny and is harmless.
 
 ## Lifecycle and data retention
 
 `ccx close <project>` removes the agent container, proxy, gateway, internal
 network, and rendered proxy files; it keeps volumes and the project's stored
 Milvus credential (`projects/<slug>/credentials.json`, mode 0600 inside a 0700
-directory). `ccx platform down` stops shared services but retains volumes.
+directory). Exiting an interactive session removes the same containers and network
+unless you passed `--keep-alive`; it leaves the rendered proxy files in place. If the
+agent exits with an error, the containers stay; run `ccx close`.
+`ccx platform down` stops shared services but retains volumes.
+
+A watcher is a separate host process. It keeps running after the containers are
+removed, logs failed refreshes, and blocks the next `ccx open` until you stop it.
 
 On reopen, `ccx open` reuses the running agent, proxy, and gateway containers
 when `projects/<slug>/stack.json` exists, its content hash still matches
 everything that affects the stack, and all three containers are running. The
 generated agent configuration is re-seeded and the context refresh still runs.
-Any stack-affecting change, a stopped container (the trigger after `ccx close`,
-which removes the containers but keeps `stack.json`), or a missing `stack.json`
-after an upgrade from an older ccx recreates the full stack, retaining the HOME
-volume. Stop watchers before reopening so they do not
+Any stack-affecting change, a stopped or removed container, or a missing
+`stack.json` recreates the full stack, retaining the HOME volume. Stop watchers before reopening so they do not
 race container replacement. `--prepare-only` creates the container without
 making inference/embedding calls.
 
@@ -185,7 +255,8 @@ should be backed up separately and retained according to your source-code policy
 
 ## Release procedure
 
-1. Update dependency pins in `pyproject.toml`, runtime input files and Docker stages.
+1. Set the ccx version in `pyproject.toml` and `src/ccx/__init__.py`, then update
+   dependency pins in `pyproject.toml`, runtime input files and Docker stages.
 2. Run `scripts/lock.sh` and review lock diffs.
 3. Run `scripts/test.sh`, optional real Graphify tests, and upstream contracts.
 4. Build the wheel and source archive with `scripts/build.sh`.

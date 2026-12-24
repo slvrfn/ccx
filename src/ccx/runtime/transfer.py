@@ -1,7 +1,7 @@
 """Milvus logical snapshots. Import creates the missing target and never overwrites one.
 
-ccx 0.3.0 imports straight into the target collection and drops it on any failure.
-The old staging-plus-rename flow needs RenameCollection, a cluster-level privilege
+Import writes straight into the target collection and drops it on any failure.
+A staging-plus-rename flow would need RenameCollection, a cluster-level privilege
 that project users do not have.
 """
 

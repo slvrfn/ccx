@@ -27,12 +27,13 @@ Guidance for working with ccx's Claude Context integration. Semantic search is f
 ## Key behaviors
 
 - Index names Milvus collection `code_chunks_<md5(mount)[:8]>`; isolated per project via mount path.
-- Incremental refresh is default; `full=True` or failed status forces full rebuild.
-- Embedding identity (model + base_url + provider) is recorded; search/incremental refused if identity changed until full reindex.
+- Incremental refresh is default; `full=True` or a just-imported index forces a full rebuild; a failed status raises an error that asks for `reindex --full`.
+- Embedding identity (model + base_url + provider) is recorded. `base_url` in the container is the fixed gateway URL, so in practice a model change is what triggers it; search/incremental refused if identity changed until full reindex.
 - `clear_index` clears vectors + semantic snapshots only; leaves graph and source intact. Requires `--yes` or confirmation.
 - Empty-index completion is treated as failure (zero chunks → explicit error), not success.
-- `index_codebase` ignores `graphify-out/**`, `.opencode/**`, `.env`, `*.pem`, `*.key`.
-- Migration note: `0.1.1` moved semantic lifecycle across the Python MCP subprocess (nested-event-loop fix); tests cover this.
+- Each project has its own Milvus database; the gateway sets it, so container code connects without credentials.
+- `.dockerignore` is not used for indexing; `.gitignore` and `.contextignore` are.
+- `index_codebase` ignores the graph output directory, `.opencode/**`, `.env`, `.env.*`, `*.pem`, `*.key`.
 
 ## Review checklist for semantic changes
 

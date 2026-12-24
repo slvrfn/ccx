@@ -1,13 +1,13 @@
 # First project
 
-New developers need uv, Python 3.12, a working Docker/Compose installation, company-approved endpoints and a disposable synthetic repository. Install the approved wheel from the release directory following the [release guide](../releases/0.1.6.md). Change to the training repository as a non-root user.
+New developers need uv, Python 3.12, a working Docker/Compose installation, company-approved endpoints and a disposable synthetic repository. Install CCX by running `./scripts/install.sh` from its source directory, or install the approved wheel with `uv tool install --python 3.12 PATH_TO_WHEEL`. To update an existing installation, see the [runbook](../runbook.md). Change to the training repository as a non-root user.
 
 ```sh
 ccx init
 ccx config show .
 ```
 
-Find “personal settings” and edit only that private .env. Enter the inference and embedding hosts or base URLs, ports, models and keys provided by your team. Never paste the file into a ticket. Confirm that no unexpected environment override wins.
+Find “personal settings” and edit only that private .env. Enter the inference and embedding base URLs, models and keys provided by your team. Never paste the file into a ticket. Confirm that no unexpected environment override wins.
 
 ```sh
 ccx env check
@@ -25,4 +25,4 @@ ccx open .
 ccx close .
 ```
 
-Preparation starts services and generates project state but skips indexing. Look for the project slug and verify JSON with ok true. The ordinary open indexes and starts an interactive session. Exit it before close. Close removes the project's containers and internal network, not volumes, indexes, credentials, project records or shared services. Keep generated files out of commits.
+Preparation starts services and generates project state but skips indexing. Look for the project slug and verify JSON with ok true. The ordinary open indexes and starts an interactive session. Exiting it removes the project's containers and internal network; add --keep-alive to keep them. Close does the same removal at any time and also deletes the rendered proxy files. Neither removes volumes, indexes, credentials, project records or shared services. Keep generated files out of commits.

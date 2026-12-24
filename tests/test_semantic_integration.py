@@ -219,8 +219,8 @@ def test_real_semantic_lifecycle_and_transfer(
         try:
             transfer.restore(bundle)
         except grpc.RpcError as exc:
-            # Milvus Lite 2.5 lacks RenameCollection. Assert production rollback
-            # rather than replacing that RPC with a fake and claiming a round trip.
+            # Milvus Lite may not implement every RPC that import needs. Assert production
+            # rollback rather than faking that RPC and claiming a round trip.
             assert exc.code() == grpc.StatusCode.UNIMPLEMENTED
             assert not utility.has_collection(transfer.collection_name(str(copied)))
             assert not any("_import_" in name for name in utility.list_collections())
