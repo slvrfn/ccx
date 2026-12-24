@@ -225,7 +225,7 @@ def platform_status(app: Application) -> None:
 @click.option(
     "--keep-alive",
     is_flag=True,
-    help="Leave the managed project container running after /exit (default: stop it on /exit).",
+    help="Leave the project containers and any watcher running after /exit (default: stop them).",
 )
 @pass_app
 def open_project(
@@ -265,10 +265,14 @@ def open_project(
         return
     app.docker.interactive(project, harness.command(app.settings, project))
     # OpenCode exited (/exit or session end): remove the shared agent symlinks,
-    # then stop the managed project container unless --keep-alive was requested.
+    # then stop the watcher and project containers unless --keep-alive was requested.
     app.unlink_shared_agents(project)
-    if not keep_alive:
-        app.docker.remove(project)
+    if not keep_alive and not app.end_session(project):
+        click.echo(
+            "The watcher is still finishing an index update, so the project containers were "
+            f"left running. The watcher stops when it is done; then run: ccx close {project.slug}",
+            err=True,
+        )
 
 
 @cli.command()
@@ -385,7 +389,12 @@ def watch_project(app: Application, target: str, interval: float | None, stop: b
 def watch_run(app: Application, target: str, interval: float, token: str) -> None:
     project = app.store.resolve(target)
     watch.run_loop(
-        project, app.store.directory(project), interval, token, lambda: app.refresh(project)
+        project,
+        app.store.directory(project),
+        interval,
+        token,
+        lambda: app.refresh(project),
+        lambda: app.docker.gone(project.container),
     )
 
 

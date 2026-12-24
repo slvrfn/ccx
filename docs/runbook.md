@@ -222,13 +222,20 @@ appears as a `default` deny and is harmless.
 `ccx close <project>` removes the agent container, proxy, gateway, internal
 network, and rendered proxy files; it keeps volumes and the project's stored
 Milvus credential (`projects/<slug>/credentials.json`, mode 0600 inside a 0700
-directory). Exiting an interactive session removes the same containers and network
-unless you passed `--keep-alive`; it leaves the rendered proxy files in place. If the
-agent exits with an error, the containers stay; run `ccx close`.
+directory). Exiting an interactive session stops the watcher and removes the same
+containers and network unless you passed `--keep-alive`; it leaves the rendered proxy
+files in place. If the agent exits with an error, the containers and watcher stay; run
+`ccx watch <project> --stop`, then `ccx close`.
 `ccx platform down` stops shared services but retains volumes.
 
-A watcher is a separate host process. It keeps running after the containers are
-removed, logs failed refreshes, and blocks the next `ccx open` until you stop it.
+If the watcher is still indexing 10 seconds after an interactive exit, ccx leaves the
+containers up, because removing them mid-update can force a full reindex. The watcher
+stops when the update finishes; then run the `ccx close` command that ccx printed.
+
+A watcher also stops itself when Docker reports that its project container is stopped
+or missing, for example after `docker rm`. It checks before each refresh and about
+every 30 seconds, and records the reason in `watch.log`. An unreachable Docker daemon
+does not stop it.
 
 On reopen, `ccx open` reuses the running agent, proxy, and gateway containers
 when `projects/<slug>/stack.json` exists, its content hash still matches

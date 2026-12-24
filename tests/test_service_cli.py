@@ -289,7 +289,7 @@ def test_open_links_shared_agents_before_interactive(
     assert names.index("link_shared_agents") < names.index("docker.interactive")
     app.docker.interactive.assert_called_once_with(project, ["opencode", project.mount])
     app.unlink_shared_agents.assert_called_once_with(project)
-    app.docker.remove.assert_called_once_with(project)
+    app.end_session.assert_called_once_with(project)
 
 
 @pytest.mark.parametrize("keep_alive", [False, True])
@@ -311,9 +311,47 @@ def test_open_unlinks_shared_agents_after_interactive(
     app.docker.interactive.assert_called_once_with(project, ["opencode", project.mount])
     app.unlink_shared_agents.assert_called_once_with(project)
     if keep_alive:
-        app.docker.remove.assert_not_called()
+        app.end_session.assert_not_called()
     else:
-        app.docker.remove.assert_called_once_with(project)
+        app.end_session.assert_called_once_with(project)
+
+
+@patch("ccx.cli.Application")
+def test_open_reports_busy_watcher_on_exit(
+    mock_app_class: Mock, settings: Settings, project: Project
+) -> None:
+    app = mock_app_class.return_value
+    app.open.return_value = project
+    app.end_session.return_value = False
+
+    result = _invoke_open(settings, project)
+    assert result.exit_code == 0, result.output
+    assert f"ccx close {project.slug}" in result.stderr
+
+
+def test_end_session_stops_watcher_before_containers(
+    settings: Settings, runner: FakeRunner, project: Project
+) -> None:
+    app = Application(settings, runner)
+    steps: list[str] = []
+    with (
+        patch("ccx.service.stop_watcher", side_effect=lambda _: steps.append("stop")),
+        patch.object(app.docker, "remove", side_effect=lambda _: steps.append("remove")),
+    ):
+        assert app.end_session(project)
+    assert steps == ["stop", "remove"]
+
+
+def test_end_session_keeps_containers_while_watcher_is_busy(
+    settings: Settings, runner: FakeRunner, project: Project
+) -> None:
+    app = Application(settings, runner)
+    with (
+        patch("ccx.service.stop_watcher", side_effect=CcxError("busy")),
+        patch.object(app.docker, "remove") as remove,
+    ):
+        assert not app.end_session(project)
+    remove.assert_not_called()
 
 
 @patch("ccx.cli.Application")

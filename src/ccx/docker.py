@@ -504,6 +504,21 @@ class Docker:
         except (CcxError, ValueError):
             return False
 
+    def gone(self, name: str) -> bool:
+        """True only when Docker confirms the container is stopped or missing.
+
+        Unlike running(), an unreachable daemon is not treated as a stopped container.
+        """
+        try:
+            value = self.runner.run(
+                ["docker", "inspect", "--format", "{{json .State.Running}}", name]
+            ).stdout
+            return json.loads(value) is False
+        except CcxError as exc:
+            return _error_is_tolerated(str(exc), "no such object", "no such container")
+        except ValueError:
+            return False
+
     def exec(
         self,
         project: Project,

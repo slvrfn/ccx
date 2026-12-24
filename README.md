@@ -69,10 +69,10 @@ Each repository has a project container and persistent HOME volume. The project
 container joins only its own internal network. It reaches the internet only
 through the egress proxy and reaches services only through gateway aliases.
 
-When you exit an interactive session, ccx removes the project's agent container,
-proxy, gateway, and internal network, and keeps the HOME volume and indexes. Pass
-`--keep-alive` to leave them running. The shared platform is separate and keeps
-running, and so does a detached watcher.
+When you exit an interactive session, ccx stops the project's watcher and removes its
+agent container, proxy, gateway, and internal network. It keeps the HOME volume and
+indexes. Pass `--keep-alive` to leave the containers and watcher running. The shared
+platform is separate and keeps running.
 
 ## Requirements and installation
 
@@ -414,27 +414,29 @@ it then refreshes semantic context and the enabled graph before launching the ag
 | `--no-interactive` | Off | Prepare the chosen agent but do not launch its interface |
 | `--prepare-only` | Off | Skip initial semantic/graph refresh after configuring and starting the container |
 | `--rebuild` | Off | Invoke the Docker image build even if the expected image already exists |
-| `--keep-alive` | Off | Leave the project containers running after the interactive session ends |
+| `--keep-alive` | Off | Leave the project containers and any watcher running after the interactive session ends |
 
 ```bash
 ccx open .                              # Refresh and enter OpenCode
 ccx open . --no-interactive             # Refresh and return to the shell
 ccx open . --no-graph                   # Semantic context without graph integration
-ccx open . --keep-alive                 # Keep the containers after exiting
-ccx open . --graph --watch --interval 2 --keep-alive # Both contexts, with watching
+ccx open . --keep-alive                 # Keep containers and any watcher after exiting
+ccx open . --graph --watch --interval 2 # Both contexts, interactive, with watching
 ccx open . --watch --no-interactive     # Headless setup with a detached watcher
 ccx open . --prepare-only --no-interactive
 ccx open . --rebuild --no-interactive
 ```
 
-- **Exit behavior:** when the interactive session ends normally, ccx removes the
-  agent, proxy, and gateway containers and the internal network. The HOME volume,
+- **Exit behavior:** when the interactive session ends normally, ccx stops the
+  project's watcher, then removes the agent, proxy, and gateway containers and the internal network. The HOME volume,
   indexes, graph, and Milvus credential are kept, and the next `open` recreates the
   rest. If the agent exits with an error, ccx reports it and leaves the containers
-  in place; use `ccx close` to remove them.
-- **Watching across exit:** `--watch` starts a detached watcher that outlives the
-  session, but its refreshes need the running container. Combine `--watch` with
-  `--keep-alive` or `--no-interactive`, or stop the watcher when you exit.
+  and watcher in place; use `ccx watch TARGET --stop`, then `ccx close`.
+- **Exiting during indexing:** if the watcher is still indexing 10 seconds after you
+  exit, ccx leaves the containers running so the index is not damaged, and prints the
+  `ccx close` command to run later. The watcher stops when the update finishes.
+- **Watching across exit:** to keep watching after the session, combine `--watch` with
+  `--keep-alive`, or use `--no-interactive`.
 - **Container reuse:** reopening reuses the running agent, proxy, and gateway
   containers when nothing stack-affecting has changed, the recorded `stack.json`
   hash still matches, and all three are still running. The generated agent
@@ -680,10 +682,11 @@ ccx watch . --interval 10
 - **Graceful stop:** active indexing finishes before shutdown. The stop command
   can report that a stop was requested while the operation is still finishing;
   check `ccx status` before reopening or clearing anything.
-- **Persistence:** the watcher survives exiting OpenCode but does not automatically
-  restart after a host reboot. Without `--keep-alive`, exiting also removes the
-  container, and the watcher logs failed refreshes until the project is running
-  again. A running watcher blocks `ccx open`, so stop it when you are done.
+- **Lifetime:** exiting an interactive session stops the watcher unless you used
+  `--keep-alive`. A watcher also stops itself, with a line in `watch.log`, when Docker
+  reports that the project container is stopped or missing; it checks before each
+  refresh and about every 30 seconds. It keeps running if Docker is only unreachable.
+  It does not restart after a host reboot. A running watcher blocks `ccx open`.
 
 The exclusions above describe watcher triggers, not a comprehensive secret scanner
 or a replacement for each backend's indexing rules. Inspect the repository and
@@ -1018,17 +1021,19 @@ environment.
 ### Normal development with automatic refresh
 
 Open the repository with watching enabled, then use either OpenCode or separate
-terminal commands against the same registered project. Stop the watcher when the
-session ends if you no longer want background updates.
+terminal commands against the same registered project. Exiting OpenCode stops the
+watcher and removes the containers; add `--keep-alive` to keep both running.
 
 ```bash
-ccx open /path/to/repository --watch --interval 3 --keep-alive
+ccx open /path/to/repository --watch --interval 3
 
-# In another terminal:
+# In another terminal, during the session:
 ccx status /path/to/repository
 ccx search /path/to/repository "request validation"
+
+# Only after --keep-alive, when you are done:
 ccx watch /path/to/repository --stop
-ccx close /path/to/repository   # when you no longer need the containers
+ccx close /path/to/repository
 ```
 
 ### Headless indexing and queries
@@ -1085,12 +1090,14 @@ snapshots.
 
 ### Stop work and resume later
 
-Exit OpenCode and stop the watcher. Exiting removes the project containers unless
-you opened with `--keep-alive` or `--no-interactive`; in those cases use `ccx close`.
+Exit OpenCode. This stops the watcher and removes the project containers unless you
+opened with `--keep-alive` or `--no-interactive`; in those cases stop them yourself.
 
 ```bash
+# After --keep-alive or --no-interactive:
 ccx watch /path/to/repository --stop
-ccx close /path/to/repository   # after --keep-alive or --no-interactive
+ccx close /path/to/repository
+
 ccx platform down               # optional; affects every project
 
 # Later, recreate/reopen the project and start shared services:

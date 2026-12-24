@@ -3,6 +3,7 @@ import stat
 import threading
 import time
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -106,6 +107,72 @@ def test_real_watcher_retains_changes_during_refresh(project: Project, tmp_path:
     assert not worker.is_alive()
     assert not is_running(state)
     assert len(calls) >= 2
+
+
+def _start_loop(
+    project: Project, state: Path, refresh: Callable[[], object], gone: Callable[[], bool]
+) -> threading.Thread:
+    state.mkdir()
+    worker = threading.Thread(
+        target=run_loop, args=(project, state, 0.1, "test-token", refresh, gone), daemon=True
+    )
+    worker.start()
+    deadline = time.monotonic() + 5
+    while not (state / "watch.json").exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    time.sleep(0.2)  # Let native notification registration complete.
+    return worker
+
+
+def test_idle_watcher_exits_when_container_is_gone(
+    project: Project,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr("ccx.watch.LIVENESS_SECONDS", 0.05)
+    state = tmp_path / "watch-state"
+    missing = threading.Event()
+    checked = threading.Event()
+
+    def gone() -> bool:
+        checked.set()
+        return missing.is_set()
+
+    worker = _start_loop(project, state, lambda: None, gone)
+    assert checked.wait(5)
+    assert worker.is_alive()  # A present container keeps the watcher running.
+    missing.set()
+    worker.join(5)
+    assert not worker.is_alive()
+    assert not is_running(state)
+    assert not (state / "watch.json").exists()
+    assert "container is gone" in capsys.readouterr().out
+
+
+def test_watcher_checks_container_before_refresh(project: Project, tmp_path: Path) -> None:
+    state = tmp_path / "watch-state"
+    refreshed = threading.Event()
+    worker = _start_loop(project, state, refreshed.set, lambda: True)
+    try:
+        # A late event from fixture setup may already have triggered the check.
+        (project.path / "first.py").write_text("first = 1")
+        worker.join(5)
+        assert not worker.is_alive()
+        assert not refreshed.is_set()
+    finally:
+        (state / "watch-stop-test-token").touch()
+        worker.join(5)
+
+
+def test_stop_tolerates_finishing_watcher_without_metadata(tmp_path: Path) -> None:
+    lock = FileLock(tmp_path / "watch.lock", thread_local=False)
+    lock.acquire()
+    release = threading.Timer(0.3, lock.release)
+    release.start()
+    stop(tmp_path)
+    release.join()
+    assert not is_running(tmp_path)
 
 
 def test_graph_counts(tmp_path: Path) -> None:

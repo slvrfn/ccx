@@ -1041,3 +1041,24 @@ def test_unlink_shared_agents_tolerates_missing_symlink(
     unlink_shared_agents(state, project)
 
     assert not (state / "shared-agents.json").exists()
+
+
+@pytest.mark.parametrize(
+    "outcome,expected",
+    [
+        ("true\n", False),
+        ("false\n", True),
+        (CcxError("docker failed (exit 1): Error: No such object: ccx-x"), True),
+        (CcxError("docker failed (exit 1): Cannot connect to the Docker daemon"), False),
+        (CcxError("docker timed out after 120s."), False),
+    ],
+)
+def test_gone_needs_confirmation_from_docker(
+    settings: Settings, outcome: str | CcxError, expected: bool
+) -> None:
+    runner = Mock()
+    if isinstance(outcome, CcxError):
+        runner.run.side_effect = outcome
+    else:
+        runner.run.return_value = Result(stdout=outcome)
+    assert Docker(settings, runner).gone("ccx-x") is expected

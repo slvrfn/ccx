@@ -40,6 +40,14 @@ runs and coalesced after a configurable quiet period. A separate lock prevents
 duplicate watchers. A launch-token stop file avoids killing a reused PID.
 Watchers do not restart automatically after reboot; opt in again with `ccx watch`.
 
+A watcher does not outlive its containers. `Application.end_session` stops it before
+removing them, and leaves them running if an index update is still active after 10
+seconds. For containers removed any other way, the watcher asks `Docker.gone` before
+each refresh and every 30 seconds while idle, and exits when Docker confirms that the
+container is stopped or missing. An unreachable daemon is not confirmation. One
+observation is enough because `ccx open` refuses to recreate containers while a
+watcher runs.
+
 An OpenCode Graphify MCP server is read-oriented and Graphify owns its read-time
 reload/cache behavior. Its externally confirmed mutation tools are not serialized
 through the Python facade. Do not approve direct graph mutation concurrently
@@ -153,8 +161,8 @@ is a full rebuild; existing search remains available until that refresh.
 
 `ccx open` creates these items for each project. All carry the labels
 `ccx.managed=true` and `ccx.slug=<slug>`, and the containers also carry
-`ccx.role=<role>`. `ccx close` removes them, and so does the end of an interactive
-session unless `--keep-alive` is given.
+`ccx.role=<role>`. `ccx close` removes them, and so does the normal end of an
+interactive session unless `--keep-alive` is given.
 
 | Item | Networks | Purpose |
 | --- | --- | --- |

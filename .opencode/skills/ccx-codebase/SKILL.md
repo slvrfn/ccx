@@ -9,7 +9,7 @@ description: Load when you need to understand the ccx codebase: its source layou
 ## Source layout (`src/ccx/`)
 
 - `cli.py` — Click command parsing and presentation. Commands delegate to `Application`.
-- `service.py` — `Application` orchestrates project lifecycle: `open`, `refresh`, `status`, `close`, `verify`, `denied`.
+- `service.py` — `Application` orchestrates project lifecycle: `open`, `refresh`, `status`, `end_session`, `close`, `verify`, `denied`.
 - `config.py` — `Settings` with precedence: environment > `.env` > shipped defaults. Validation for booleans, numbers, ports, uv paths, version strings.
 - `project.py` — `Project` (path-derived slug, container/network names, Milvus name, collection hash) and `ProjectStore` (persisted project identity, collision detection).
 - `process.py` — `Runner` protocol + `SubprocessRunner`. Boundary for launching external commands; never `shell=True`. (`watch.py` starts its own detached process.)
@@ -23,7 +23,7 @@ description: Load when you need to understand the ccx codebase: its source layou
 - `semantic.py` — `ClaudeContext` host adapter: invoke MCP tools inside the container via `docker exec` + stdio MCP client.
 - `graph/` — Graphify adapter: `backend.py` (build/status/query/clear), `output.py` (ownership marker guard), `serve.py` (read-only MCP allowlist), `status.py`.
 - `runtime/` — Container-side entry points: `mcp_server.py` (FastMCP facade), `graph_build.py`, `clear_graph.py`, `transfer.py` (Milvus export/import), `state.py` (locks, paths, embedding identity), `prepare_home.py` (OpenCode config seeding), `netcheck.py` (`ccx verify` checks), `*.mjs` (Claude Context adapter, Pi extensions).
-- `watch.py` — Native file watcher: observer queue + debounce foreground loop, one watcher per project.
+- `watch.py` — Native file watcher: observer queue + debounce foreground loop, one watcher per project; exits when the project container is gone.
 - `transfer.py` — Host-side ZIP bundle creation/validation for export/import.
 - `mcp_client.py` — stdio MCP client session and error wrapping.
 - `assets/` — Dockerfile, Compose, `.env.example`, proxy/gateway templates, baseline policy, shared agents, dependency locks.

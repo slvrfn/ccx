@@ -53,4 +53,5 @@ Docker sets the working directory to `project.mount`. Point the harness at
 `/ccx-config/CONTEXT.md` and use the container's `CCX_INFERENCE_BASE_URL`,
 `CCX_INFERENCE_MODEL`, and `CCX_INFERENCE_API_KEY`. The key is a placeholder: the
 service gateway adds the real credential, which never enters the container. When the
-command returns, ccx removes the project containers unless `--keep-alive` was given. See `src/ccx/agents.py` for both built-ins.
+command returns successfully, ccx stops the watcher and removes the project containers
+unless `--keep-alive` was given. See `src/ccx/agents.py` for both built-ins.

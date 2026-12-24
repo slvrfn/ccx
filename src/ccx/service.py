@@ -24,6 +24,7 @@ from ccx.render import remove_proxy_files, write_proxy_files
 from ccx.semantic import ClaudeContext
 from ccx.transfer import Transfers
 from ccx.watch import is_running
+from ccx.watch import stop as stop_watcher
 
 
 class Application:
@@ -183,6 +184,19 @@ class Application:
             raise CcxError("Stop the watcher before closing the project.")
         self.docker.remove(project)
         remove_proxy_files(state)
+
+    def end_session(self, project: Project) -> bool:
+        """Stop the watcher, then remove the project's containers and internal network.
+
+        Return False, with the containers left running, when the watcher is still
+        indexing: removing the container mid-update can force a full reindex.
+        """
+        try:
+            stop_watcher(self.store.directory(project))
+        except CcxError:
+            return False
+        self.docker.remove(project)
+        return True
 
     def denied(self, project: Project) -> dict[str, int] | None:
         """Unique denied host:port values with counts, or None when logging is off."""

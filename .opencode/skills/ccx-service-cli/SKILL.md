@@ -18,7 +18,7 @@ Guidance for working with ccx's CLI layer (`cli.py`) and orchestration layer (`s
 | `platform up [--ui]` | Start shared Milvus/etcd/MinIO (+Attu) | `--ui` |
 | `platform down [--yes]` | Stop shared platform (retains volumes) | `--yes` |
 | `platform status` | Compose service status | — |
-| `open PATH` | Register/start project, refresh, launch the agent; remove containers on normal exit | `--agent`, `--graph/--no-graph`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild`, `--keep-alive` |
+| `open PATH` | Register/start project, refresh, launch the agent; stop watcher and remove containers on normal exit | `--agent`, `--graph/--no-graph`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild`, `--keep-alive` |
 | `reindex TARGET [--full] [--yes]` | Refresh semantic + graph | `--full`, `--yes` |
 | `build-graph TARGET [--full]` | Graph-only refresh | `--full` |
 | `status TARGET` | Project/container/watcher/context status | — |
@@ -42,6 +42,7 @@ Hidden: `_watch-run TARGET --interval SECONDS --token TOKEN` (internal watcher l
 - `require_running(project)` — raises `CcxError` if container not running.
 - `open(path, graph, rebuild, prepare_only, agent)` — validates graph dir ownership, saves project, loads the policy, writes generated agent files and `runtime.env`, `platform_up` (local mode), provisions Milvus access, renders proxy/gateway configs, `ensure`, then `refresh` unless `prepare_only`.
 - `link_shared_agents` / `unlink_shared_agents` — called by the CLI around an interactive session.
+- `end_session(project)` — called by the CLI after a normal interactive exit without `--keep-alive`: stops the watcher, then `docker.remove`; returns `False` and keeps the containers if the watcher is still indexing after 10 s.
 - `close(project)` — refuses while a watcher runs; `docker.remove` plus rendered proxy files.
 - `verify(project)` / `denied(project)` — isolation report; denied hosts from the proxy log.
 - `refresh(project, full, semantic_only, graph_only)` — holds per-project operation lock; runs semantic build and/or graph build; writes `last-refresh.json`; raises on any failure.
@@ -52,7 +53,7 @@ Hidden: `_watch-run TARGET --interval SECONDS --token TOKEN` (internal watcher l
 - `open` and `refresh` hold the per-project `operation.lock` (30s timeout for `open`, `INDEX_TIMEOUT_SECONDS` for refresh); plugin changes take it without waiting.
 - Inside container, all MCP calls, graph builds, clears, and transfers hold the same per-project HOME lock (`state.py:lock()`).
 - Serializes separate CLI and agent MCP processes; not a distributed lock across hostile containers/users.
-- Watcher uses separate `watch.lock` to prevent duplicates; stop-file token avoids killing reused PIDs.
+- Watcher uses separate `watch.lock` to prevent duplicates; stop-file token avoids killing reused PIDs. The watcher exits by itself when `Docker.gone` confirms its container is stopped or missing.
 
 ## Destructive operations & approvals
 

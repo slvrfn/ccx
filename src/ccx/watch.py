@@ -31,6 +31,7 @@ IGNORED = {
     "dist",
     "build",
 }
+LIVENESS_SECONDS = 30.0  # Wait between idle checks that the project container still exists
 
 
 def relevant(project: Project, path: str) -> bool:
@@ -110,18 +111,34 @@ def start(home: Path, state: Path, project: Project, interval: float) -> None:
 def stop(state: Path) -> None:
     if not is_running(state):
         return
-    data = read_json(state / "watch.json")
-    (state / f"watch-stop-{data['token']}").touch()
+    requested = False
     deadline = time.monotonic() + 10
     while is_running(state) and time.monotonic() < deadline:
+        if not requested:
+            # The lock is held slightly longer than watch.json exists, so a watcher
+            # that is starting or finishing may have no readable metadata yet.
+            with contextlib.suppress(CcxError):
+                data = read_json(state / "watch.json")
+                (state / f"watch-stop-{data['token']}").touch()
+                requested = True
         time.sleep(0.05)
     if is_running(state):
         raise CcxError("Stop requested; active index update will finish before watcher exits.")
 
 
 def run_loop(
-    project: Project, state: Path, interval: float, token: str, refresh: Callable[[], object]
+    project: Project,
+    state: Path,
+    interval: float,
+    token: str,
+    refresh: Callable[[], object],
+    gone: Callable[[], bool] = lambda: False,
 ) -> None:
+    """Refresh after quiet periods until stopped, or until ``gone`` reports no container.
+
+    ccx open refuses to recreate containers while a watcher runs, so one observation
+    that the container is gone is final.
+    """
     events: queue.Queue[float] = queue.Queue()
     stopping = threading.Event()
     stop_file = state / f"watch-stop-{token}"
@@ -149,6 +166,7 @@ def run_loop(
             state / "watch.json",
             {"pid": os.getpid(), "token": token, "interval": interval, "running": True},
         )
+        next_check = time.monotonic() + LIVENESS_SECONDS
         try:
             while not stopping.is_set() and not stop_file.exists():
                 try:
@@ -157,7 +175,14 @@ def run_loop(
                         debouncer.touch(events.get_nowait())
                 except queue.Empty:
                     pass
-                if debouncer.due(time.monotonic()):
+                now = time.monotonic()
+                due = debouncer.due(now)
+                if due or now >= next_check:
+                    if gone():
+                        print("Project container is gone; watcher exiting.", flush=True)
+                        break
+                    next_check = time.monotonic() + LIVENESS_SECONDS
+                if due:
                     debouncer.consume()
                     try:
                         refresh()

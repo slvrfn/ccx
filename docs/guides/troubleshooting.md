@@ -9,6 +9,7 @@ For developers with a local installation. Use the affected repository and the sa
 | Wrong project/home | `ccx config show .` shows a different path | Change directory or set --home before the command. It beats CCX_HOME, then ~/.code-context-cli. |
 | Environment overrides file | `ccx config show .` says environment | Remove the unintended shell override and repeat the check. |
 | Watcher blocks reopen | `ccx open .` asks to stop the watcher | Exit the agent, use `ccx watch . --stop`, then reopen. Restore watching with --watch if wanted. |
+| Watcher stopped by itself | `watch.log` in the project state directory says the project container is gone | Reopen with --watch. Add --keep-alive to keep watching after exit. |
 | Container gone after exiting the agent | `ccx status .` shows container_running false | Expected. Reopen, and add --keep-alive to keep containers after exit. |
 | Build pin mismatch | `ccx deps status` says incompatible | Restore the expected value at the winning source, then [check dependencies](dependencies.md). |
 | Access denied | `ccx policy show .` shows effective rules; `ccx policy denied .` shows counts when logging is enabled | Confirm the intended destination with the policy owner. Do not widen permissions or disable isolation. |
