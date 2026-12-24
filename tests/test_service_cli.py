@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock, patch
@@ -11,6 +12,7 @@ from ccx.config import Settings
 from ccx.errors import CcxError
 from ccx.process import Result
 from ccx.project import Project
+from ccx.provision import Credentials
 from ccx.service import Application
 from tests.conftest import FakeRunner
 
@@ -368,3 +370,149 @@ def test_open_no_interactive_skips_agent_sync(
     app.link_shared_agents.assert_not_called()
     app.docker.interactive.assert_not_called()
     app.unlink_shared_agents.assert_not_called()
+
+
+REASON = "The embedding endpoint now returns different vectors."
+
+
+@pytest.fixture
+def changed(settings: Settings, runner: FakeRunner) -> Application:
+    app = application(settings, runner)
+    app.docker.exec = Mock(return_value=Result(stdout=json.dumps({"change": REASON})))
+    app.docker.remove = Mock()
+    app.graph.build = Mock(return_value={"exists": True})
+    return app
+
+
+def test_open_refreshes_normally_when_embedding_matches(
+    changed: Application, project: Project
+) -> None:
+    changed.docker.exec.return_value = Result(stdout=json.dumps({"change": None}))
+    decide = Mock()
+    changed.refresh_on_open(project, decide)
+    decide.assert_not_called()
+    changed.semantic.build.assert_called_once_with(project, full=False)
+
+
+def test_open_leaves_endpoint_errors_to_the_refresh(changed: Application, project: Project) -> None:
+    changed.docker.exec.side_effect = CcxError("Cannot reach the embedding endpoint")
+    changed.refresh_on_open(project, None)
+    changed.semantic.build.assert_called_once_with(project, full=False)
+
+
+def test_open_without_a_decision_fails(changed: Application, project: Project) -> None:
+    with pytest.raises(CcxError, match="--reindex-on-change") as caught:
+        changed.refresh_on_open(project, None)
+    assert REASON in str(caught.value)
+    changed.semantic.build.assert_not_called()
+
+
+def test_open_rebuild_forces_only_the_semantic_index(
+    changed: Application, project: Project
+) -> None:
+    changed.refresh_on_open(project, lambda reason: "rebuild")
+    changed.semantic.build.assert_called_once_with(project, full=True)
+    changed.graph.build.assert_called_once_with(project, full=False)
+
+
+def test_open_skip_refreshes_only_the_graph(changed: Application, project: Project) -> None:
+    changed.refresh_on_open(project, lambda reason: "skip")
+    changed.semantic.build.assert_not_called()
+    changed.graph.build.assert_called_once_with(project, full=False)
+
+
+def test_open_skip_without_graph_refreshes_nothing(changed: Application, project: Project) -> None:
+    changed.refresh_on_open(replace(project, graph_enabled=False), lambda reason: "skip")
+    changed.semantic.build.assert_not_called()
+    changed.graph.build.assert_not_called()
+
+
+@pytest.mark.parametrize("was_running", [False, True])
+def test_open_cancel_keeps_index_and_removes_only_new_containers(
+    changed: Application, project: Project, was_running: bool
+) -> None:
+    with pytest.raises(CcxError, match="unchanged"):
+        changed.refresh_on_open(project, lambda reason: "cancel", was_running=was_running)
+    assert changed.docker.remove.called is not was_running
+    changed.semantic.build.assert_not_called()
+
+
+@pytest.mark.parametrize("prepare_only", [False, True])
+def test_prepare_only_skips_the_embedding_check(
+    settings: Settings, runner: FakeRunner, project: Project, prepare_only: bool
+) -> None:
+    app = Application(settings, runner, Mock())
+    app.provisioner.provision.return_value = Credentials("ccx_x:secret", "ccx_x")
+    app.docker.ensure = Mock()
+    app.refresh_on_open = Mock()
+    app.open(project.path, prepare_only=prepare_only)
+    assert app.refresh_on_open.called is not prepare_only
+
+
+def _open_with_change(
+    settings: Settings, project: Project, args: list[str], *, terminal: bool, answer: str = ""
+) -> tuple[Any, list[str], Mock]:
+    """Run ccx open against an app that reports a change if it was given a callback."""
+    decisions: list[str] = []
+
+    def fake_open(path: Path, **kwargs: Any) -> Project:
+        decide = kwargs["on_embedding_change"]
+        decisions.append(decide(REASON) if decide else "none")
+        return project
+
+    with (
+        patch("ccx.cli.Application") as ctor,
+        patch("ccx.cli.has_terminal", return_value=terminal),
+        patch("ccx.cli.watch.start") as start,
+    ):
+        ctor.return_value.settings = settings
+        ctor.return_value.open.side_effect = fake_open
+        command = ["--home", str(settings.home), "open", str(project.path), *args]
+        result = CliRunner().invoke(cli, command, input=answer)
+    return result, decisions, start
+
+
+@pytest.mark.parametrize("answer", ["rebuild", "skip", "cancel"])
+def test_cli_prompts_in_a_terminal(settings: Settings, project: Project, answer: str) -> None:
+    # A bare Enter asks again rather than choosing for the user.
+    result, decisions, _ = _open_with_change(
+        settings, project, [], terminal=True, answer=f"\n{answer}\n"
+    )
+    assert decisions == [answer]
+    assert REASON in result.output
+
+
+def test_cli_end_of_input_cancels(settings: Settings, project: Project) -> None:
+    _, decisions, _ = _open_with_change(settings, project, [], terminal=True, answer="\n")
+    assert decisions == ["cancel"]
+
+
+@pytest.mark.parametrize("args,terminal", [([], False), (["--no-interactive"], True)])
+def test_cli_never_prompts_unattended(
+    settings: Settings, project: Project, args: list[str], terminal: bool
+) -> None:
+    result, decisions, _ = _open_with_change(settings, project, args, terminal=terminal)
+    assert decisions == ["none"]
+    assert "Choose" not in result.output
+
+
+@pytest.mark.parametrize("args,terminal", [([], True), (["--no-interactive"], False)])
+def test_cli_reindex_on_change_does_not_ask(
+    settings: Settings, project: Project, args: list[str], terminal: bool
+) -> None:
+    result, decisions, _ = _open_with_change(
+        settings, project, [*args, "--reindex-on-change"], terminal=terminal
+    )
+    assert decisions == ["rebuild"]
+    assert "Choose" not in result.output
+
+
+@pytest.mark.parametrize("answer,starts", [("rebuild", True), ("skip", False)])
+def test_cli_skip_does_not_start_a_watcher(
+    settings: Settings, project: Project, answer: str, starts: bool
+) -> None:
+    result, _, start = _open_with_change(
+        settings, project, ["--watch"], terminal=True, answer=f"{answer}\n"
+    )
+    assert start.called is starts
+    assert ("Watcher not started" in result.output) is not starts

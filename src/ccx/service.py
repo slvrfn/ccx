@@ -3,8 +3,9 @@
 import json
 import traceback
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from filelock import FileLock
 
@@ -25,6 +26,8 @@ from ccx.semantic import ClaudeContext
 from ccx.transfer import Transfers
 from ccx.watch import is_running
 from ccx.watch import stop as stop_watcher
+
+EmbeddingDecision = Literal["rebuild", "skip", "cancel"]
 
 
 class Application:
@@ -68,7 +71,13 @@ class Application:
         rebuild: bool = False,
         prepare_only: bool = False,
         agent: Agent | None = None,
+        on_embedding_change: Callable[[str], EmbeddingDecision] | None = None,
     ) -> Project:
+        """Register, configure and start a project, then refresh its context.
+
+        on_embedding_change receives the reason when the index does not match the live
+        embedding endpoint. Without it, a mismatch is an error.
+        """
         self.initialize()
         enabled = self.settings.boolean("GRAPHIFY_ENABLED") if graph is None else graph
         project = Project.from_path(path, enabled, self.settings.get("GRAPHIFY_OUT_DIR"))
@@ -100,6 +109,7 @@ class Application:
             squid, gateway = write_proxy_files(
                 state, policy, self.settings, milvus_route(self.settings, credentials)
             )
+            was_running = self.docker.inspect_running(project)
             self.docker.ensure(
                 project,
                 state,
@@ -110,8 +120,47 @@ class Application:
                 log_dir=self.log_directory(project),
             )
         if not prepare_only:
-            self.refresh(project)
+            self.refresh_on_open(project, on_embedding_change, was_running=was_running)
         return project
+
+    def embedding_change(self, project: Project) -> str | None:
+        """Why the index does not match the live embedding endpoint, or None."""
+        try:
+            output = self.docker.exec(project, ["python", "-m", "ccx.runtime.embedding_check"])
+        except CcxError:
+            return None  # An unreachable endpoint is not a mismatch; the refresh reports it.
+        reason = json.loads(output.stdout)["change"]
+        return None if reason is None else str(reason)
+
+    def refresh_on_open(
+        self,
+        project: Project,
+        decide: Callable[[str], EmbeddingDecision] | None,
+        *,
+        was_running: bool = False,
+    ) -> None:
+        reason = self.embedding_change(project)
+        if reason is None:
+            self.refresh(project)
+            return
+        if decide is None:
+            raise CcxError(
+                f"{reason} The semantic index must be rebuilt. Run ccx reindex {project.slug} "
+                "--full, or ccx open with --reindex-on-change, or restore the previous "
+                "embedding settings."
+            )
+        decision = decide(reason)
+        if decision == "cancel":
+            if not was_running:  # Otherwise another session may be using the containers.
+                self.docker.remove(project)
+            raise CcxError(
+                "Cancelled; the semantic index is unchanged. Restore the previous embedding "
+                "settings, or open again to rebuild."
+            )
+        if decision == "rebuild":
+            self.refresh(project, rebuild_semantic=True)
+        elif project.graph_enabled:
+            self.refresh(project, graph_only=True)
 
     def refresh(
         self,
@@ -120,7 +169,9 @@ class Application:
         full: bool = False,
         semantic_only: bool = False,
         graph_only: bool = False,
+        rebuild_semantic: bool = False,
     ) -> dict[str, Any]:
+        """Refresh both contexts. full rebuilds both; rebuild_semantic only the index."""
         self.require_running(project)
         if graph_only and not project.graph_enabled:
             raise CcxError("Graphify is disabled for this project.")
@@ -132,7 +183,7 @@ class Application:
         ):
             if not graph_only:
                 try:
-                    result["semantic"] = self.semantic.build(project, full=full)
+                    result["semantic"] = self.semantic.build(project, full=full or rebuild_semantic)
                 except Exception as exc:
                     failures["semantic"] = str(exc)
                     traceback.print_exc()

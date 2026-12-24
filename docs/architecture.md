@@ -80,12 +80,30 @@ possibly advanced Merkle snapshot cannot silently hide lost changes.
 OpenAI-compatible embedding endpoints use `OPENAI_BASE_URL`; the embedding class
 detects dimensions for custom models rather than assuming a standard OpenAI
 dimension ([embedding implementation](https://raw.githubusercontent.com/zilliztech/claude-context/master/packages/core/src/embedding/openai-embedding.ts)).
-The runtime records the embedding provider, model name, and base URL, and refuses
-incremental refresh or search when they change until a full rebuild. The base URL
-inside the container is always the gateway alias, so a change to
-`EMBEDDING_API_BASE_URL` alone is not detected; run `ccx reindex --full` yourself. Export/import
-also validates model name and probes vector dimension; matching names and
-dimensions do not prove equivalent model weights. Operators must ensure that.
+
+### Embedding compatibility
+
+Vectors from different models cannot be compared, even with equal model names and
+dimensions. The container cannot see an endpoint change, because its base URL is always
+the gateway alias. So the runtime compares vectors:
+
+- A successful first or full index stores the vector of a fixed phrase (the probe) in
+  `embedding.json`, with the provider, model name, and base URL.
+- Each refresh and search embeds the phrase again and stops if the cosine similarity is
+  below 0.99 (`SAME_EMBEDDING_COSINE` in `runtime/state.py`) or the dimension differs.
+  This costs one short embedding request.
+- An incremental refresh keeps the original probe, so gradual drift cannot go unnoticed.
+- An unreachable endpoint is reported as such, never as a changed model.
+- Without a stored probe, the provider, model name, and base URL are compared, and the
+  next successful refresh records a probe.
+
+`ccx open` runs the check first (`runtime/embedding_check.py`, not an MCP tool) and asks
+the user what to do. The watcher and agent tool calls never ask; they return an error.
+The probe is a sample: a server that treats the phrase the same but differs on other
+input is not detected.
+
+Exports include the probe, and import compares it with the live endpoint. Bundles
+without one fall back to model name and dimension, with a warning.
 
 Before preparing or reusing a collection, ccx probes the embedding endpoint and
 compares its vector dimension with an existing schema. An incompatible collection
@@ -139,7 +157,7 @@ integration test; unused embedding-provider paths are not thereby certified.
 ZIP exports include dense vector schema and rows, metadata and graph artifacts.
 Checksums detect corruption; they are not signatures and do not establish trust.
 Extraction rejects duplicate members, symlinks, traversal, excess size and
-unlisted data. Import checks the embedding model and dimension before creating
+unlisted data. Import checks the embedding probe and dimension before creating
 the target collection, inserts rows in batches, builds the index, and checks the
 row count. It does not use a staging collection, because
 `RenameCollection` needs a cluster-level privilege that project users do not have.
@@ -372,5 +390,4 @@ host credentials.
 
 Not included: distributed queues, HTTP control plane, GPU provisioning, endpoint
 model serving, guaranteed offline installation, unattended destructive cleanup,
-Windows-native process support, Kubernetes, or semantic equivalence validation
-of identically named embedding models.
+Windows-native process support, or Kubernetes.

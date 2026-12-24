@@ -4,7 +4,7 @@ import asyncio
 import json
 from typing import Any
 
-from ccx.runtime import mcp_server
+from ccx.runtime import mcp_server, state
 
 
 async def stub_upstream(tool: str, arguments: dict[str, Any], *, wait: bool = False) -> str:
@@ -14,4 +14,6 @@ async def stub_upstream(tool: str, arguments: dict[str, Any], *, wait: bool = Fa
 
 if __name__ == "__main__":
     mcp_server.upstream = stub_upstream
+    # Imported by name into mcp_server, and used through state by validate_embedding.
+    mcp_server.probe_vector = state.probe_vector = lambda: [1.0, 0.0]
     mcp_server.mcp.run(transport="stdio")

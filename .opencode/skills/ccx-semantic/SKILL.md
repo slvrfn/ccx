@@ -20,7 +20,7 @@ Guidance for working with ccx's Claude Context integration. Semantic search is f
   - `get_indexing_status(path)` — status + snapshot + embedding identity.
   - `clear_index(path)` — DESTRUCTIVE: deletes semantic index, not source or graph.
   - All FastMCP tools delegate to AnyIO worker thread (`to_thread.run_sync`, `abandon_on_cancel=False`); never `asyncio.run()` inside the event-loop thread.
-- `src/ccx/runtime/state.py` — `root()`, `state_dir()`, `lock()` (per-project HOME lock), `validate_path()`, `embedding_identity()`, `validate_embedding()`, `snapshot_status()`.
+- `src/ccx/runtime/state.py` — `root()`, `state_dir()`, `lock()` (per-project HOME lock), `validate_path()`, `embedding_identity()`, `probe_vector()`, `same_embedding()`, `embedding_change()`, `validate_embedding()`, `snapshot_status()`.
 - `src/ccx/runtime/upstream.mjs` / `incremental.mjs` — pinned JS seam for Claude Context internals (no periodic sync timer).
 - `src/ccx/mcp_client.py` — stdio MCP session transport with timeout and error wrapping.
 
@@ -28,7 +28,8 @@ Guidance for working with ccx's Claude Context integration. Semantic search is f
 
 - Index names Milvus collection `code_chunks_<md5(mount)[:8]>`; isolated per project via mount path.
 - Incremental refresh is default; `full=True` or a just-imported index forces a full rebuild; a failed status raises an error that asks for `reindex --full`.
-- Embedding identity (model + base_url + provider) is recorded. `base_url` in the container is the fixed gateway URL, so in practice a model change is what triggers it; search/incremental refused if identity changed until full reindex.
+- `embedding.json` records provider, model, base_url, and `probe` (the vector of a fixed phrase). Search and incremental refresh embed the phrase again and refuse to run below 0.99 cosine similarity, until a full rebuild. Names and URLs decide only when no probe is stored.
+- An incremental refresh keeps the original probe; only a first or full build replaces it. An endpoint failure must never be reported as a changed model.
 - `clear_index` clears vectors + semantic snapshots only; leaves graph and source intact. Requires `--yes` or confirmation.
 - Empty-index completion is treated as failure (zero chunks → explicit error), not success.
 - Each project has its own Milvus database; the gateway sets it, so container code connects without credentials.
@@ -39,7 +40,7 @@ Guidance for working with ccx's Claude Context integration. Semantic search is f
 
 - [ ] Async→thread boundary respected (`to_thread.run_sync`, `abandon_on_cancel=False`).
 - [ ] No `asyncio.run()` called inside a running event loop.
-- [ ] Embedding identity checked before incremental/search operations.
+- [ ] Embedding probe checked before incremental/search operations.
 - [ ] Destructive `clear_index` gated behind confirmation/`--yes`.
 - [ ] Upstream JS seam (`upstream.mjs`, `incremental.mjs`) contract verified by `scripts/check-upstream.mjs`.
 

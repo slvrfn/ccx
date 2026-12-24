@@ -63,6 +63,8 @@ def test_real_semantic_lifecycle_and_transfer(
 
         return asyncio.run(via_stdio())
 
+    swapped = threading.Event()  # Set to act as a different model of the same size.
+
     class Embeddings(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -72,11 +74,14 @@ def test_real_semantic_lifecycle_and_transfer(
             rows = []
             for index, item in enumerate(items):
                 digest = hashlib.sha256(str(item).encode()).digest()
+                vector = [(v + 1) / 256 for v in digest[:8]]
+                if swapped.is_set():
+                    vector = [-v for v in vector]
                 rows.append(
                     {
                         "object": "embedding",
                         "index": index,
-                        "embedding": [(v + 1) / 256 for v in digest[:8]],
+                        "embedding": vector,
                     }
                 )
             body = json.dumps(
@@ -152,6 +157,15 @@ def test_real_semantic_lifecycle_and_transfer(
         assert json.loads(invoke("index_codebase", repo))["added"] == 1
         extra.unlink()
         assert json.loads(invoke("index_codebase", repo))["removed"] == 1
+
+        # A different model of the same name and size must not be mixed into the index.
+        swapped.set()
+        with pytest.raises(CcxError, match="different vectors"):
+            invoke("search_code", repo, query="authentication")
+        with pytest.raises(CcxError, match="different vectors"):
+            invoke("index_codebase", repo)
+        assert "indexed" in invoke("index_codebase", repo, force=True)
+        assert "authenticate" in invoke("search_code", repo, query="authentication")
 
         # Empty completion must fail quickly instead of leaving the client
         # polling a 100%/indexing snapshot indefinitely.

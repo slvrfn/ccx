@@ -56,6 +56,7 @@ def test_real_dispatch_moves_sync_work_off_server_loop(
         return "upstream success"
 
     monkeypatch.setattr(mcp_server, "upstream", fake_upstream)
+    monkeypatch.setattr(mcp_server, "probe_vector", lambda: [1.0, 0.0])
 
     async def dispatch() -> Any:
         return await mcp_server.mcp.call_tool(

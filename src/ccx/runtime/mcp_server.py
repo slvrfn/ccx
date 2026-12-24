@@ -20,7 +20,10 @@ from ccx.io import write_json
 from ccx.mcp_client import result_text, session
 from ccx.runtime.state import (
     embedding_identity,
+    embedding_record,
     lock,
+    probe_vector,
+    recorded_probe,
     root,
     snapshot_status,
     state_dir,
@@ -83,11 +86,15 @@ def index_codebase(path: str, force: bool = False) -> str:
     with lock():
         imported = state_dir() / "imported.json"
         force = force or imported.exists()
-        if not force:
-            validate_embedding()
         status = snapshot_status()
         if not force and status["status"] in ("failed", "indexfailed", "sync_failed"):
             raise CcxError("Previous index failed. Run ccx reindex --full to recover safely.")
+        # Probe before indexing, so the baseline describes the endpoint that was checked.
+        probe = probe_vector()
+        if not force:
+            validate_embedding(probe)
+            # Keep the first baseline: updating it on every refresh would hide gradual drift.
+            probe = recorded_probe(embedding_record() or {}) or probe
         if force or status["status"] not in ("indexed", "sync_failed"):
             output = run_upstream(
                 "index_codebase",
@@ -116,7 +123,7 @@ def index_codebase(path: str, force: bool = False) -> str:
                 )
                 .stdout
             )
-        write_json(state_dir() / "embedding.json", embedding_identity())
+        write_json(state_dir() / "embedding.json", {**embedding_identity(), "probe": probe})
         imported.unlink(missing_ok=True)
         return output
 

@@ -13,6 +13,7 @@ What ccx must do, where it is implemented, and how it is checked. See
 | Required CLI commands | `cli.py` | CLI registration/help tests |
 | First semantic index and incremental refresh | Python MCP facade and pinned JS seam | Facade tests; live Milvus smoke required |
 | Full rebuild | `reindex --full` | Argument forwarding tests |
+| No mixing of vectors from different embedding models | Probe in `runtime/state.py`; prompt in `ccx open` | Runtime, CLI, and import tests; optional semantic integration |
 | Graph extraction and configurable output | `graph/`, `runtime/graph_build.py` | Command tests and optional real extraction |
 | Graphify default-on / per-project off | Persisted project flag | Config and orchestration tests |
 | Read-only Graphify tools auto-approved | Explicit permission allowlist | Permission tests |

@@ -55,8 +55,11 @@ smoke test check a running stack.
 
 - **Semantic indexing:** the integration test goes through the Python stdio MCP server
   and the Node adapter. It covers first index, status, search, add/modify/delete
-  refresh, ignore rules, empty results, a wrong vector dimension, export, and clear.
-- **Import:** unit tests cover promotion, path remapping, and rollback with a fake
+  refresh, ignore rules, empty results, a wrong vector dimension, a swapped model with
+  the same name and dimension, export, and clear.
+- **Embedding changes:** unit tests cover the similarity threshold, renamed and swapped
+  models, endpoint failures, each `ccx open` choice, and runs without a terminal.
+- **Import:** unit tests cover the embedding probe, promotion, path remapping, and rollback with a fake
   Milvus. The integration test attempts a real import and checks rollback if Milvus Lite
   does not implement a required call.
 - **Archives:** corruption, traversal, symlinks, extra members, and unknown versions
@@ -81,5 +84,7 @@ host before relying on a build:
 - The interactive OpenCode and Pi sessions, tool approvals, and plugin loading; see
   [OpenCode plugins](guides/opencode-plugins.md).
 - `uv sync`, tests, and `git commit` inside the read-only agent container.
-- Your inference and embedding endpoints, and retrieval quality.
+- Your inference and embedding endpoints, and retrieval quality. Switch
+  `EMBEDDING_API_BASE_URL` to a server with another model and check that `ccx open` asks;
+  switch to another address of the same model and check that it does not.
 - Vulnerability and supply-chain review of dependencies and images.

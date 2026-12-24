@@ -1,9 +1,13 @@
 import asyncio
+import io
 import json
+import math
+import runpy
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
+from urllib.error import HTTPError, URLError
 
 import pytest
 from mcp.types import CallToolResult, TextContent
@@ -35,7 +39,22 @@ def runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "EMBEDDING_PROVIDER": "OpenAI",
     }.items():
         monkeypatch.setenv(key, value)
+    use_vector(monkeypatch, [1.0, 0.0])
     return root
+
+
+def use_vector(monkeypatch: pytest.MonkeyPatch, vector: list[float]) -> None:
+    """Make the fake embedding endpoint return this vector for the probe."""
+    monkeypatch.setattr(state, "probe_vector", lambda: vector)
+    monkeypatch.setattr(mcp_server, "probe_vector", lambda: vector)
+
+
+def record_index(vector: list[float] | None) -> Path:
+    """Write embedding.json as an index build would; None omits the probe."""
+    path = state.state_dir() / "embedding.json"
+    extra = {} if vector is None else {"probe": vector}
+    write_json(path, {**state.embedding_identity(), **extra})
+    return path
 
 
 def test_mcp_error_propagation() -> None:
@@ -240,3 +259,150 @@ def test_subprocess_runner_stream_timeout_kills_child() -> None:
         SubprocessRunner().run(
             ["python", "-c", "import time; time.sleep(30)"], stream=True, timeout=1
         )
+
+
+def test_same_model_under_a_new_name_is_compatible(
+    runtime: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record_index([1.0, 0.0])
+    monkeypatch.setenv("EMBEDDING_MODEL", "renamed")
+    assert state.embedding_change() is None
+
+
+def test_different_vectors_under_the_same_name_block_search_and_refresh(
+    runtime: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record_index([1.0, 0.0])
+    use_vector(monkeypatch, [0.0, 1.0])
+    upstream = Mock()
+    monkeypatch.setattr(mcp_server, "run_upstream", upstream)
+    monkeypatch.setattr(SubprocessRunner, "run", upstream)
+    monkeypatch.setattr(mcp_server, "snapshot_status", lambda: {"status": "indexed"})
+    with pytest.raises(CcxError, match="different vectors"):
+        mcp_server.search_code(str(runtime), "question")
+    with pytest.raises(CcxError, match="different vectors"):
+        mcp_server.index_codebase(str(runtime))
+    upstream.assert_not_called()
+
+
+def test_dimension_change_is_reported(runtime: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    record_index([1.0, 0.0])
+    use_vector(monkeypatch, [1.0, 0.0, 0.0])
+    assert "3 dimensions" in str(state.embedding_change())
+
+
+@pytest.mark.parametrize(
+    "cosine,same", [(1.0, True), (0.995, True), (0.985, False), (0.0, False), (-1.0, False)]
+)
+def test_similarity_threshold(cosine: float, same: bool) -> None:
+    # Different lengths of the second vector must not matter, only its direction.
+    other = [5 * cosine, 5 * math.sqrt(1 - cosine**2)]
+    assert state.same_embedding([1.0, 0.0], other) is same
+
+
+@pytest.mark.parametrize("vector", [[0.0, 0.0], [math.nan, 1.0], [math.inf, 1.0]])
+def test_unusable_vectors_never_match(vector: list[float]) -> None:
+    assert not state.same_embedding(vector, vector)
+
+
+def test_index_without_probe_compares_names_and_then_records_one(
+    runtime: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = record_index(None)
+    monkeypatch.setattr(mcp_server, "snapshot_status", lambda: {"status": "indexed"})
+    monkeypatch.setattr(SubprocessRunner, "run", Mock(return_value=Result("{}")))
+    mcp_server.index_codebase(str(runtime))
+    assert json.loads(path.read_text())["probe"] == [1.0, 0.0]
+    record_index(None)
+    monkeypatch.setenv("EMBEDDING_MODEL", "different")
+    assert "embedder to different" in str(state.embedding_change())
+
+
+def test_incremental_refresh_keeps_the_first_probe(
+    runtime: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = record_index([1.0, 0.0])
+    use_vector(monkeypatch, [1.0, 0.05])
+    monkeypatch.setattr(mcp_server, "snapshot_status", lambda: {"status": "indexed"})
+    monkeypatch.setattr(SubprocessRunner, "run", Mock(return_value=Result("{}")))
+    mcp_server.index_codebase(str(runtime))
+    assert json.loads(path.read_text())["probe"] == [1.0, 0.0]
+
+
+def test_full_rebuild_replaces_the_probe_only_on_success(
+    runtime: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = record_index([1.0, 0.0])
+    use_vector(monkeypatch, [0.0, 1.0])
+    monkeypatch.setattr(mcp_server, "run_upstream", Mock(side_effect=CcxError("failed")))
+    with pytest.raises(CcxError, match="failed"):
+        mcp_server.index_codebase(str(runtime), force=True)
+    assert json.loads(path.read_text())["probe"] == [1.0, 0.0]
+    monkeypatch.setattr(mcp_server, "run_upstream", Mock(return_value="done"))
+    mcp_server.index_codebase(str(runtime), force=True)
+    assert json.loads(path.read_text())["probe"] == [0.0, 1.0]
+    assert state.embedding_change() is None
+
+
+def test_status_makes_no_probe_and_omits_the_vector(
+    runtime: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record_index([1.0, 0.0])
+    probe = Mock()
+    monkeypatch.setattr(state, "probe_vector", probe)
+    monkeypatch.setattr(mcp_server, "probe_vector", probe)
+    monkeypatch.setattr(mcp_server, "run_upstream", lambda *args, **kwargs: "upstream text")
+    assert "probe" not in json.loads(mcp_server.get_indexing_status(str(runtime)))["embedding"]
+    probe.assert_not_called()
+
+
+REAL_PROBE = state.probe_vector
+
+
+def test_probe_reads_the_endpoint(runtime: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    body = io.BytesIO(b'{"data": [{"embedding": [1, 0.5]}]}')
+    urlopen = Mock(return_value=body)
+    monkeypatch.setattr(state, "urlopen", urlopen)
+    assert REAL_PROBE() == [1.0, 0.5]
+    request = urlopen.call_args.args[0]
+    assert request.full_url == "http://embedding/v1/embeddings"
+    assert json.loads(request.data)["model"] == "embedder"
+
+
+@pytest.mark.parametrize(
+    "outcome,message",
+    [
+        (URLError("refused"), "Cannot reach"),
+        (TimeoutError("timed out"), "Cannot reach"),
+        (HTTPError("http://x", 404, "missing", None, None), "HTTP 404"),  # type: ignore[arg-type]
+        (b"not json", "unexpected response"),
+        (b'{"data": []}', "unexpected response"),
+        (b'{"data": [{"embedding": []}]}', "empty vector"),
+    ],
+)
+def test_endpoint_failure_is_not_reported_as_a_change(
+    runtime: Path, monkeypatch: pytest.MonkeyPatch, outcome: Exception | bytes, message: str
+) -> None:
+    record_index([1.0, 0.0])
+    if isinstance(outcome, bytes):
+        monkeypatch.setattr(state, "urlopen", Mock(return_value=io.BytesIO(outcome)))
+    else:
+        monkeypatch.setattr(state, "urlopen", Mock(side_effect=outcome))
+    monkeypatch.setattr(state, "probe_vector", REAL_PROBE)
+    with pytest.raises(CcxError, match=message) as caught:
+        state.validate_embedding()
+    assert "changed" not in str(caught.value)
+
+
+@pytest.mark.parametrize("vector,changed", [([1.0, 0.0], False), ([0.0, 1.0], True)])
+def test_embedding_check_prints_json(
+    runtime: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    vector: list[float],
+    changed: bool,
+) -> None:
+    record_index([1.0, 0.0])
+    use_vector(monkeypatch, vector)
+    runpy.run_module("ccx.runtime.embedding_check", run_name="__main__")
+    assert (json.loads(capsys.readouterr().out)["change"] is not None) is changed

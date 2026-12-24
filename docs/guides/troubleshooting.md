@@ -11,6 +11,7 @@ For developers with a local installation. Use the affected repository and the sa
 | Watcher blocks reopen | `ccx open .` asks to stop the watcher | Exit the agent, use `ccx watch . --stop`, then reopen. Restore watching with --watch if wanted. |
 | Watcher stopped by itself | `watch.log` in the project state directory says the project container is gone | Reopen with --watch. Add --keep-alive to keep watching after exit. |
 | Container gone after exiting the agent | `ccx status .` shows container_running false | Expected. Reopen, and add --keep-alive to keep containers after exit. |
+| Semantic search blocked | The error says the embedding model or its vectors changed | Restore the previous embedding settings, or run `ccx open .` and choose rebuild. |
 | Build pin mismatch | `ccx deps status` says incompatible | Restore the expected value at the winning source, then [check dependencies](dependencies.md). |
 | Access denied | `ccx policy show .` shows effective rules; `ccx policy denied .` shows counts when logging is enabled | Confirm the intended destination with the policy owner. Do not widen permissions or disable isolation. |
 

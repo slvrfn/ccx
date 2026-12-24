@@ -5,14 +5,15 @@ import sys
 from pathlib import Path
 from types import ModuleType
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
 from ccx.errors import CcxError
 from ccx.io import write_json
+from ccx.process import Result
 from ccx.runtime import transfer
-from ccx.transfer import create_bundle
+from ccx.transfer import Transfers, create_bundle, extract_bundle
 
 
 @pytest.fixture
@@ -68,7 +69,7 @@ def import_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, An
     fake.utility.has_collection.return_value = False
     monkeypatch.setitem(sys.modules, "pymilvus", fake)
     monkeypatch.setattr(transfer, "connect", lambda: None)
-    monkeypatch.setattr(transfer, "probe_dimension", lambda: 8)
+    monkeypatch.setattr(transfer, "probe_vector", lambda: [0.1] * 8)
     return {
         "bundle": bundle,
         "root": root,
@@ -98,7 +99,7 @@ def test_import_promotes_verified_collection_and_remaps_paths(import_case: dict[
 def test_import_dimension_mismatch_has_no_writes(
     import_case: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(transfer, "probe_dimension", lambda: 32)
+    monkeypatch.setattr(transfer, "probe_vector", lambda: [0.1] * 32)
     with pytest.raises(CcxError, match="dimension"):
         transfer.restore(import_case["bundle"])
     import_case["fake"].Collection.assert_not_called()
@@ -133,3 +134,64 @@ def test_import_count_mismatch_drops_target(import_case: dict[str, Any]) -> None
     with pytest.raises(CcxError, match="row count mismatch"):
         transfer.restore(import_case["bundle"])
     import_case["fake"].utility.drop_collection.assert_called_once()
+
+
+def bundle_with(case: dict[str, Any], **embedding: Any) -> Path:
+    path = case["bundle"].with_name("probe.zip")
+    create_bundle(case["staging"], path, {**case["metadata"], "embedding": embedding})
+    return path
+
+
+def test_import_accepts_matching_probe_and_keeps_it(
+    import_case: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The vectors decide, so another name for the same model is fine.
+    transfer.restore(bundle_with(import_case, model="other-name", probe=[0.2] * 8))
+    saved = json.loads((transfer.state_dir() / "embedding.json").read_text())
+    assert saved["probe"] == [0.2] * 8
+    assert saved["model"] == "embedder"
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("probe,message", [([1.0] + [0.0] * 7, "mismatch"), (["x"], "Invalid")])
+def test_import_refuses_bad_probe_before_writing(
+    import_case: dict[str, Any], probe: list[Any], message: str
+) -> None:
+    with pytest.raises(CcxError, match=message):
+        transfer.restore(bundle_with(import_case, model="embedder", probe=probe))
+    import_case["fake"].Collection.assert_not_called()
+    assert not (import_case["root"] / "graph").exists()
+
+
+def test_import_without_probe_warns_and_checks_the_name(
+    import_case: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(CcxError, match="model mismatch"):
+        transfer.restore(bundle_with(import_case, model="other-name"))
+    transfer.restore(import_case["bundle"])
+    assert "Warning" in capsys.readouterr().out
+    saved = json.loads((transfer.state_dir() / "embedding.json").read_text())
+    assert saved["probe"] == [0.1] * 8
+
+
+def test_export_includes_the_recorded_probe(
+    import_case: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("CCX_GRAPH_VERSION", "0.9.83")
+    write_json(transfer.state_dir() / "embedding.json", {"model": "embedder", "probe": [0.5, 0.5]})
+    import_case["fake"].utility.has_collection.return_value = True
+    source = MagicMock()
+    source.schema.to_dict.return_value = {"fields": []}
+    source.query_iterator.return_value.next.return_value = []
+    import_case["fake"].Collection.return_value = source
+    transfer.export(tmp_path / "out.zip")
+    manifest = extract_bundle(tmp_path / "out.zip", tmp_path / "extracted")
+    assert manifest["embedding"]["probe"] == [0.5, 0.5]
+
+
+def test_host_import_returns_container_warnings(import_case: dict[str, Any]) -> None:
+    docker = Mock()
+    docker.exec.return_value = Result(stdout="Warning: no probe\n")
+    assert Transfers(docker).restore(Mock(container="c"), import_case["bundle"]) == (
+        "Warning: no probe"
+    )

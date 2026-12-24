@@ -1,6 +1,7 @@
 """Click presentation layer. All operations delegate to independently testable services."""
 
 import json
+import sys
 from collections.abc import Callable
 from functools import wraps
 from pathlib import Path
@@ -15,7 +16,7 @@ from ccx.config import Settings, resolve_home
 from ccx.errors import CcxError
 from ccx.generated import PLUGIN
 from ccx.inspection import describe, inspect_config
-from ccx.service import Application
+from ccx.service import Application, EmbeddingDecision
 
 
 def emit(value: Any) -> None:
@@ -208,6 +209,29 @@ def platform_status(app: Application) -> None:
     app.docker.compose("ps")
 
 
+def has_terminal() -> bool:
+    return sys.stdin.isatty()
+
+
+def ask_embedding_change(reason: str) -> EmbeddingDecision:
+    click.echo(
+        f"{reason}\n"
+        "Existing vectors cannot be searched with the new embeddings.\n"
+        "  rebuild  Rebuild the semantic index now (re-embeds the repository)\n"
+        "  skip     Continue without semantic search; the index is unchanged\n"
+        "  cancel   Stop, so you can restore the previous embedding settings"
+    )
+    try:
+        # No default: pressing Enter must not start a rebuild.
+        answer: EmbeddingDecision = click.prompt(
+            "Choose", type=click.Choice(["rebuild", "skip", "cancel"])
+        )
+    except click.Abort:
+        click.echo()
+        return "cancel"
+    return answer
+
+
 @cli.command("open")
 @click.argument("path", type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.option("--agent", type=click.Choice(agent_names()), default="opencode", show_default=True)
@@ -227,6 +251,11 @@ def platform_status(app: Application) -> None:
     is_flag=True,
     help="Leave the project containers and any watcher running after /exit (default: stop them).",
 )
+@click.option(
+    "--reindex-on-change",
+    is_flag=True,
+    help="Rebuild the semantic index without asking if the embedding model changed.",
+)
 @pass_app
 def open_project(
     app: Application,
@@ -239,6 +268,7 @@ def open_project(
     prepare_only: bool,
     rebuild: bool,
     keep_alive: bool,
+    reindex_on_change: bool,
 ) -> None:
     if not prepare_only:
         click.echo("Setting up project and indexing (semantic search + knowledge graph)...")
@@ -250,9 +280,36 @@ def open_project(
                 "while; live progress is shown below."
             )
     harness = get_agent(agent)
-    project = app.open(path, graph=graph, rebuild=rebuild, prepare_only=prepare_only, agent=harness)
+    skipped = False
+
+    def decide(reason: str) -> EmbeddingDecision:
+        nonlocal skipped
+        if reindex_on_change:
+            click.echo(f"{reason} Rebuilding the semantic index (--reindex-on-change).")
+            return "rebuild"
+        decision = ask_embedding_change(reason)
+        skipped = decision == "skip"
+        return decision
+
+    can_decide = reindex_on_change or (not no_interactive and has_terminal())
+    project = app.open(
+        path,
+        graph=graph,
+        rebuild=rebuild,
+        prepare_only=prepare_only,
+        agent=harness,
+        on_embedding_change=decide if can_decide else None,
+    )
     click.echo(f"Project: {project.slug}")
-    if enable_watch:
+    if skipped:
+        click.echo(
+            "Semantic search stays blocked until you run "
+            f"ccx reindex {project.slug} --full or restore the previous embedding settings."
+        )
+    if enable_watch and skipped:
+        # Every refresh would fail on the mismatch and be retried until it is resolved.
+        click.echo("Watcher not started, because it cannot refresh the semantic index.", err=True)
+    elif enable_watch:
         watch.start(
             app.settings.home,
             app.store.directory(project),
@@ -422,7 +479,9 @@ def import_bundle(app: Application, target: str, source: Path, yes: bool) -> Non
     if yes or click.confirm(
         f"Import {source} into {project.slug}? Existing indexes are never replaced"
     ):
-        app.transfers.restore(project, source.resolve())
+        warnings = app.transfers.restore(project, source.resolve())
+        if warnings:
+            click.echo(warnings, err=True)
         click.echo("Imported. First refresh will rebuild path-dependent indexing snapshots.")
 
 

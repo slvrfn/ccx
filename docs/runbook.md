@@ -47,8 +47,8 @@ secrets to `.env`. It does not change existing values or replace customized
 templates or agents. For rows marked `different/review`, compare your copy with the
 one in the installed package's `ccx/assets` directory and merge by hand. Use
 `ccx init --force` only when you want to discard your changes to the templates and
-the shipped agent files. Changing the embedding model or endpoint requires
-`ccx reindex . --full`.
+the shipped agent files. Changing the embedding model requires a full semantic
+rebuild; `ccx open .` detects this and asks.
 
 To roll back, install the previous source tree or wheel the same way, restore the
 backed-up templates, and repeat the steps from `ccx init`. Do not restore old
@@ -65,10 +65,11 @@ credentials, project records, or database files over current ones.
   base URL, server binding, firewall, and model names. The gateway resolves and
   connects to the endpoint, not the agent container. Never paste
   API keys or full `docker inspect` output into public bug reports.
-- **Embedding configuration changed:** restore the old model or run
-  `ccx reindex <project> --full`. This is intentionally not an incremental update.
-  ccx detects a new model name, but not a new endpoint that serves the same model
-  name; run the full reindex yourself in that case.
+- **Embedding configuration changed:** the endpoint returns different vectors from the
+  ones in the index. Restore the old settings, run `ccx open <path>` and choose
+  `rebuild`, or run `ccx reindex <project> --full`. This is intentionally not an
+  incremental update. If you did not change `.env`, ask the endpoint's operator whether
+  the model was replaced.
 - **Milvus authentication fails with a reused credential:** with the default
   `CCX_ROTATE_ON_OPEN=off`, each open reuses the credential in
   `projects/<slug>/credentials.json`. If that Milvus user was removed out of

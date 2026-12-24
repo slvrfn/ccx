@@ -18,7 +18,16 @@ from typing import Any
 from ccx.errors import CcxError
 from ccx.graph.output import IDENTITY, MARKER, require_owned
 from ccx.io import read_json, safe_child, write_json
-from ccx.runtime.state import embedding_identity, lock, root, state_dir
+from ccx.runtime.state import (
+    embedding_identity,
+    embedding_record,
+    lock,
+    probe_vector,
+    recorded_probe,
+    root,
+    same_embedding,
+    state_dir,
+)
 from ccx.transfer import create_bundle, extract_bundle
 
 
@@ -80,29 +89,11 @@ def export(destination: Path) -> None:
                 "source_mount": str(root()),
                 "collection": name,
                 "row_count": rows,
-                "embedding": embedding_identity(),
+                "embedding": embedding_record() or embedding_identity(),
                 "graphify_version": os.environ["CCX_GRAPH_VERSION"],
                 "claude_context_version": os.environ["CCX_CONTEXT_VERSION"],
             },
         )
-
-
-def probe_dimension() -> int:
-    """Reject vector-dimension mismatch before changing Milvus."""
-    from urllib.request import Request, urlopen
-
-    request = Request(
-        os.environ["OPENAI_BASE_URL"].rstrip("/") + "/embeddings",
-        data=json.dumps(
-            {"model": os.environ["EMBEDDING_MODEL"], "input": ["dimension probe"]}
-        ).encode(),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": "Bearer " + os.environ["OPENAI_API_KEY"],
-        },
-    )
-    with urlopen(request, timeout=30) as response:  # noqa: S310
-        return len(json.load(response)["data"][0]["embedding"])
 
 
 def restore(source: Path) -> None:
@@ -114,12 +105,25 @@ def restore(source: Path) -> None:
         manifest = extract_bundle(source, directory)
         if manifest["claude_context_version"] != os.environ["CCX_CONTEXT_VERSION"]:
             raise CcxError("Claude Context version mismatch; reindex instead of importing.")
-        if manifest["embedding"]["model"] != os.environ["EMBEDDING_MODEL"]:
-            raise CcxError("Embedding model mismatch. Use the same model or rebuild.")
+        probe = probe_vector()
+        baseline = recorded_probe(manifest["embedding"])
+        if baseline is None:
+            if manifest["embedding"]["model"] != os.environ["EMBEDDING_MODEL"]:
+                raise CcxError("Embedding model mismatch. Use the same model or rebuild.")
+            # Transfers.restore shows this output to the user.
+            print(
+                "Warning: this bundle has no embedding probe, so only the model name and vector "
+                "size were checked. If search results look wrong, run ccx reindex --full."
+            )
+        elif not same_embedding(baseline, probe):
+            raise CcxError(
+                f"Embedding mismatch: this endpoint's vectors differ from the bundle's "
+                f"({manifest['embedding'].get('model')}). Use the same model or rebuild."
+            )
         schema_data = read_json(directory / "vectors/schema.json")
         schema_data["description"] = f"codebasePath:{root()}"
         vector_fields = [f for f in schema_data["fields"] if f["name"] == "vector"]
-        if len(vector_fields) != 1 or int(vector_fields[0]["params"]["dim"]) != probe_dimension():
+        if len(vector_fields) != 1 or int(vector_fields[0]["params"]["dim"]) != len(probe):
             raise CcxError("Embedding dimension mismatch.")
         name = collection_name(str(root()))
         if utility.has_collection(name):
@@ -182,7 +186,9 @@ def restore(source: Path) -> None:
                     "lastUpdated": stamp,
                 },
             )
-            write_json(state_dir() / "embedding.json", embedding_identity())
+            write_json(
+                state_dir() / "embedding.json", {**embedding_identity(), "probe": baseline or probe}
+            )
             write_json(state_dir() / "imported.json", {"first_refresh_requires_full": True})
         except BaseException:
             if utility.has_collection(name):

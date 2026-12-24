@@ -193,7 +193,7 @@ requirements, especially for watcher startup and destructive operations.
 | `ccx platform up` | Start shared services and wait for health checks | `--ui` |
 | `ccx platform status` | Show Compose service status | No command-specific options |
 | `ccx platform down` | Stop shared platform services; retain volumes | `--yes` |
-| `ccx open PATH` | Register/configure/start a project and normally refresh it | `--agent`, `--graph`, `--no-graph`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild`, `--keep-alive` |
+| `ccx open PATH` | Register/configure/start a project and normally refresh it | `--agent`, `--graph`, `--no-graph`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild`, `--keep-alive`, `--reindex-on-change` |
 | `ccx status TARGET` | Show project, container, watcher, and context status | No command-specific options |
 | `ccx search TARGET QUERY` | Search indexed code semantically | No command-specific options |
 | `ccx graph-status TARGET` | Read local graph status and counts | No command-specific options |
@@ -415,6 +415,7 @@ it then refreshes semantic context and the enabled graph before launching the ag
 | `--prepare-only` | Off | Skip initial semantic/graph refresh after configuring and starting the container |
 | `--rebuild` | Off | Invoke the Docker image build even if the expected image already exists |
 | `--keep-alive` | Off | Leave the project containers and any watcher running after the interactive session ends |
+| `--reindex-on-change` | Off | If the embedding model changed, rebuild the semantic index without asking |
 
 ```bash
 ccx open .                              # Refresh and enter OpenCode
@@ -437,6 +438,13 @@ ccx open . --rebuild --no-interactive
   `ccx close` command to run later. The watcher stops when the update finishes.
 - **Watching across exit:** to keep watching after the session, combine `--watch` with
   `--keep-alive`, or use `--no-interactive`.
+- **Changed embedding model:** before refreshing, ccx compares the embedding endpoint
+  with the one that built the index. If the vectors differ, it asks whether to
+  `rebuild` the semantic index, `skip` it, or `cancel`. After `skip`, the graph is still
+  refreshed, semantic search stays blocked, and `--watch` does not start a watcher.
+  `cancel` leaves the index unchanged and removes any containers this command started.
+  Without a terminal or with `--no-interactive`, ccx stops with an error unless you pass
+  `--reindex-on-change`. `--prepare-only` skips the check.
 - **Container reuse:** reopening reuses the running agent, proxy, and gateway
   containers when nothing stack-affecting has changed, the recorded `stack.json`
   hash still matches, and all three are still running. The generated agent
@@ -614,7 +622,7 @@ semantic rebuild on its first refresh even without `--full`.
 
 If one backend fails, ccx still attempts the other and records the results in
 `projects/<slug>/last-refresh.json` under the application home. A failed semantic
-index or changed embedding identity requires an explicit full rebuild; see the
+index or a changed embedding model requires an explicit full rebuild; see the
 recovery workflow below.
 
 ### `ccx build-graph TARGET [--full]`
@@ -731,10 +739,11 @@ ccx import /path/to/target-repository "$HOME/backups/my-project-context.zip"
 ccx search /path/to/target-repository "authentication"
 ```
 
-Import validates the archive, Claude Context version, embedding model name, and
-live embedding dimension before promotion. Use the same embedding model weights
-and compatible source checkout; equal model names and vector dimensions alone do
-not prove that two embedding services are equivalent.
+Import validates the archive, the Claude Context version, and the embedding model
+before writing anything. An export contains the vector of a fixed test phrase, and
+import refuses the bundle if your endpoint returns a different vector for that phrase.
+A bundle without a test vector is checked only by model name and dimension, and
+import prints a warning. Use a compatible source checkout.
 
 The imported index is intended to be searchable before a refresh. Its first
 subsequent semantic refresh is a full rebuild because path-dependent Merkle
@@ -1003,7 +1012,7 @@ Changing `.env` alone does not update either running process.
 | Changed setting | Recommended action |
 | --- | --- |
 | Inference endpoint, API key, or model | Stop watcher, exit OpenCode, reopen project |
-| Embedding endpoint or model identity | Stop watcher, prepare/reopen container, explicitly full-reindex |
+| Embedding endpoint or model | Stop watcher and reopen; ccx offers a rebuild if the vectors changed |
 | Graph enablement, output directory, or extraction mode | Stop watcher and reopen; pass the intended graph flag |
 | Watcher interval | Stop/start watcher, or pass `--interval` at startup |
 | uv directories/download limits or OpenCode shell deadline | Exit OpenCode, stop watcher and reopen the container; finish initial project sync if using a new environment |
@@ -1052,8 +1061,18 @@ ccx reindex /path/to/repository
 ### Change embedding service or recover a failed semantic index
 
 Stop the watcher and edit the active `.env` before recreating the container.
-Preparation-only reopening avoids attempting an incremental refresh with the new
-embedding identity before you can request the required full rebuild.
+If the new endpoint returns different vectors, `ccx open` in a terminal asks whether to
+rebuild. If it serves the same model, nothing needs rebuilding and ccx does not ask.
+
+```bash
+ccx watch /path/to/repository --stop
+# Exit any active session and edit the active home .env.
+ccx open /path/to/repository
+```
+
+In a script, use `ccx open /path/to/repository --no-interactive --reindex-on-change`.
+To recover a failed index, or to rebuild as a separate step, reopen without refreshing
+and then request the full rebuild. `--full` also rebuilds the graph.
 
 ```bash
 ccx watch /path/to/repository --stop
@@ -1065,10 +1084,14 @@ ccx watch /path/to/repository
 ```
 
 If you want Graphify disabled, include `--no-graph` on the reopen command rather
-than relying on an earlier opening's setting. ccx detects a changed `EMBEDDING_MODEL`
-but not a changed endpoint with the same model name, so always run the full reindex
-after switching either. Changing embedding model identity
-is not an incremental migration of existing vectors.
+than relying on an earlier opening's setting.
+
+ccx compares vectors, not names or URLs. Each refresh and search embeds one short test
+phrase and compares it with the vector saved when the index was built. This also
+detects a server that switches models without changing its address. An index built by
+an older ccx has no saved vector, so only its model name is checked until its next
+successful refresh. If you changed the endpoint before that refresh, run the full
+reindex yourself.
 
 ### Restore over a previously indexed project
 
@@ -1184,14 +1207,15 @@ reach for a destructive rebuild unnecessarily.
 | Docker executable/daemon unavailable | Run `docker info` and `docker compose version`; start Docker and check user access |
 | Platform services unhealthy | Run `ccx platform status` and inspect Compose logs |
 | Endpoint refused/timed out | Check container-reachable URL, listening interface, port, firewall, API key, and model identifier |
-| Embedding configuration changed / previous index failed | Stop watcher, recreate configuration if needed, then `ccx reindex TARGET --full` |
+| Embedding configuration changed | Restore the previous embedding settings, or run `ccx open PATH` and choose `rebuild` |
+| Previous index failed | Stop watcher, then `ccx reindex TARGET --full` |
 | Watcher is already running | `ccx watch TARGET --stop`, wait for shutdown, then restart with the desired interval |
 | Stop requested but watcher still running | Let the active indexing call finish; inspect status and watcher logs before reopening |
 | Graphify disabled | Reopen with `--graph`, unless you intentionally want semantic-only context |
 | Unmanaged graph directory refused | Choose a new dedicated output directory or move old generated artifacts aside; do not forge a marker |
 | Graph missing or stale | Run `ccx build-graph TARGET`; use `--full` when deliberately forcing extraction |
 | Import target already exists | Export a backup, stop watcher, then explicitly clear the index and graph |
-| Import model/dimension/version mismatch | Use a compatible environment or rebuild locally instead of forcing import |
+| Import embedding/dimension/version mismatch | Use a compatible environment or rebuild locally instead of forcing import |
 | Missing/unknown environment keys | Compare the active `.env` with `.env.example`; `ccx init` appends newly added generated secrets; `init --force` does not merge other values |
 | Settings seem unchanged after editing `.env` | Reopen the project and restart the watcher; container environments are not hot-reloaded |
 | Image rebuild did not rebuild indexes | Use `ccx reindex TARGET --full`; `open --rebuild` is a different operation |
