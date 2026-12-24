@@ -15,9 +15,6 @@ from ccx.io import read_json
 
 PROBE_TEXT = "ccx embedding compatibility probe"
 PROBE_TIMEOUT_SECONDS = 120  # A self-hosted model may still be loading.
-# The same weights give nearly identical vectors on any server. The margin leaves room
-# for rounding and quantization; unrelated models score far lower.
-SAME_EMBEDDING_COSINE = 0.99
 
 
 def root() -> Path:
@@ -76,13 +73,31 @@ def probe_vector() -> list[float]:
     return vector
 
 
-def same_embedding(first: list[float], second: list[float]) -> bool:
+def similarity(first: list[float], second: list[float]) -> float:
+    """Cosine similarity, or 0 for vectors that cannot be compared."""
     if len(first) != len(second):
-        return False
+        return 0.0
     norms = math.hypot(*first) * math.hypot(*second)
     if not norms or not math.isfinite(norms):
-        return False
-    return math.sumprod(first, second) / norms >= SAME_EMBEDDING_COSINE
+        return 0.0
+    return math.sumprod(first, second) / norms
+
+
+def minimum_similarity() -> float:
+    """The same weights give nearly identical vectors on any server, but rounding and
+    quantization differ, so the user can adjust the margin in .env."""
+    return float(os.environ["SAME_EMBEDDING_COSINE"])
+
+
+def same_embedding(first: list[float], second: list[float]) -> bool:
+    return similarity(first, second) >= minimum_similarity()
+
+
+def similarity_detail(first: list[float], second: list[float]) -> str:
+    return (
+        f"(similarity {similarity(first, second):.6f}, "
+        f"SAME_EMBEDDING_COSINE is {minimum_similarity()})"
+    )
 
 
 def recorded_probe(record: dict[str, Any]) -> list[float] | None:
@@ -118,16 +133,20 @@ def embedding_change(probe: list[float] | None = None) -> str | None:
     live = probe if probe is not None else probe_vector()
     if same_embedding(baseline, live):
         return None
-    if record.get("model") != current["model"]:
-        return f"The embedding model changed from {record.get('model')} to {current['model']}."
     if len(baseline) != len(live):
         return (
             f"The embedding endpoint now returns {len(live)} dimensions for {current['model']}; "
             f"the index has {len(baseline)}."
         )
+    detail = similarity_detail(baseline, live)
+    if record.get("model") != current["model"]:
+        return (
+            f"The embedding model changed from {record.get('model')} to {current['model']} "
+            f"{detail}."
+        )
     return (
         f"The embedding endpoint now returns different vectors for {current['model']} than the "
-        "ones in the index."
+        f"ones in the index {detail}."
     )
 
 

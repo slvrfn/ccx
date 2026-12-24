@@ -202,6 +202,7 @@ def write_project_files(
         "OPENAI_BASE_URL": EMBEDDING_URL,
         "EMBEDDING_PROVIDER": "OpenAI",
         "EMBEDDING_MODEL": settings.get("EMBEDDING_MODEL"),
+        "SAME_EMBEDDING_COSINE": settings.get("SAME_EMBEDDING_COSINE"),
         "MILVUS_ADDRESS": MILVUS_ADDRESS,
         "MILVUS_TOKEN": DUMMY_KEY,
         "HYBRID_MODE": "false",

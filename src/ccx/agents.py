@@ -63,6 +63,7 @@ class Pi:
                         "CCX_INDEX_TIMEOUT",
                         "EMBEDDING_PROVIDER",
                         "EMBEDDING_MODEL",
+                        "SAME_EMBEDDING_COSINE",
                         "OPENAI_BASE_URL",
                         "OPENAI_API_KEY",
                         "MILVUS_ADDRESS",

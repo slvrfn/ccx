@@ -137,6 +137,7 @@ def test_real_semantic_lifecycle_and_transfer(
             "OPENAI_API_KEY": "test",
             "EMBEDDING_PROVIDER": "OpenAI",
             "EMBEDDING_MODEL": "test-embedding",
+            "SAME_EMBEDDING_COSINE": "0.99",
             "MILVUS_ADDRESS": f"127.0.0.1:{port}",
             "HYBRID_MODE": "false",
             "CCX_GRAPH_VERSION": "0.9.83",

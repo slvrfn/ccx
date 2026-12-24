@@ -26,6 +26,7 @@ from ccx.runtime.state import (
     recorded_probe,
     root,
     same_embedding,
+    similarity_detail,
     state_dir,
 )
 from ccx.transfer import create_bundle, extract_bundle
@@ -118,7 +119,8 @@ def restore(source: Path) -> None:
         elif not same_embedding(baseline, probe):
             raise CcxError(
                 f"Embedding mismatch: this endpoint's vectors differ from the bundle's "
-                f"({manifest['embedding'].get('model')}). Use the same model or rebuild."
+                f"({manifest['embedding'].get('model')}) "
+                f"{similarity_detail(baseline, probe)}. Use the same model or rebuild."
             )
         schema_data = read_json(directory / "vectors/schema.json")
         schema_data["description"] = f"codebasePath:{root()}"

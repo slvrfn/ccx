@@ -158,6 +158,7 @@ def test_generated_files_do_not_embed_keys(
         settings.home,
         {**settings.values, "INFERENCE_API_KEY": "secret-one", "EMBEDDING_API_KEY": "secret-two"},
     )
+    configured.values["SAME_EMBEDDING_COSINE"] = "0.97"
     state = tmp_path / "state"
     write_project_files(configured, project, state, {}, {})
     config = (state / "agent/opencode.json").read_text()
@@ -169,6 +170,7 @@ def test_generated_files_do_not_embed_keys(
     assert values["OPENAI_API_KEY"] == DUMMY_KEY
     assert values["MILVUS_TOKEN"] == DUMMY_KEY
     assert values["OPENAI_BASE_URL"] == "http://embedding:8081/v1"
+    assert values["SAME_EMBEDDING_COSINE"] == "0.97"
     assert values["CCX_INFERENCE_BASE_URL"] == "http://inference:8080/v1"
     assert values["MILVUS_ADDRESS"] == "milvus:19530"
     assert json.loads(config)["provider"]["ccx"]["options"]["baseURL"] == (

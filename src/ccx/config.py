@@ -101,6 +101,9 @@ class Settings:
         for key in ("WATCH_DEBOUNCE_SECONDS", "INDEX_TIMEOUT_SECONDS", "COMMAND_TIMEOUT_SECONDS"):
             if result.number(key) <= 0:
                 raise CcxError(f"{key} must be positive.")
+        # 1 is excluded: rounding can put even identical vectors slightly below it.
+        if not 0 < result.number("SAME_EMBEDDING_COSINE") < 1:
+            raise CcxError("SAME_EMBEDDING_COSINE must be above 0 and below 1.")
         for key in ("MILVUS_PORT", "MINIO_CONSOLE_PORT", "ATTU_PORT"):
             if not valid_integer(result.get(key), 65535):
                 raise CcxError(f"{key} must be a port in 1..65535.")

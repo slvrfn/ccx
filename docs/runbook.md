@@ -69,7 +69,8 @@ credentials, project records, or database files over current ones.
   ones in the index. Restore the old settings, run `ccx open <path>` and choose
   `rebuild`, or run `ccx reindex <project> --full`. This is intentionally not an
   incremental update. If you did not change `.env`, ask the endpoint's operator whether
-  the model was replaced.
+  the model was replaced. If it is the same model, see `SAME_EMBEDDING_COSINE` in the
+  README.
 - **Milvus authentication fails with a reused credential:** with the default
   `CCX_ROTATE_ON_OPEN=off`, each open reuses the credential in
   `projects/<slug>/credentials.json`. If that Milvus user was removed out of

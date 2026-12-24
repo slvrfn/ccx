@@ -24,6 +24,7 @@ def project_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path
         "CCX_GRAPH_OUT": "graphify-out",
         "CCX_INDEX_TIMEOUT": "5",
         "EMBEDDING_MODEL": "test-embedding",
+        "SAME_EMBEDDING_COSINE": "0.99",
         "EMBEDDING_PROVIDER": "OpenAI",
         "OPENAI_BASE_URL": "http://unused.test/v1",
         "OPENAI_API_KEY": "test",

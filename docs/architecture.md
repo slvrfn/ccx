@@ -90,7 +90,7 @@ the gateway alias. So the runtime compares vectors:
 - A successful first or full index stores the vector of a fixed phrase (the probe) in
   `embedding.json`, with the provider, model name, and base URL.
 - Each refresh and search embeds the phrase again and stops if the cosine similarity is
-  below 0.99 (`SAME_EMBEDDING_COSINE` in `runtime/state.py`) or the dimension differs.
+  below `SAME_EMBEDDING_COSINE` (`.env`, default 0.99) or the dimension differs.
   This costs one short embedding request.
 - An incremental refresh keeps the original probe, so gradual drift cannot go unnoticed.
 - An unreachable endpoint is reported as such, never as a changed model.

@@ -32,6 +32,7 @@ def test_pi_config(settings: Settings, project: Project, tmp_path: Path, enabled
     assert set(servers["claude-context"]["toolExposure"]) == {"search_code", "get_indexing_status"}
     assert servers["claude-context"]["timeout"] == semantic["timeout"] / 1000
     assert servers["claude-context"]["env"]["OPENAI_API_KEY"] == "${OPENAI_API_KEY}"
+    assert "SAME_EMBEDDING_COSINE" in servers["claude-context"]["env"]
     assert not (project.path / ".opencode").exists()
     assert not (state / "agent/opencode.json").exists()
 

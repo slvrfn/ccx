@@ -56,6 +56,7 @@ def import_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, An
         "OPENAI_BASE_URL": "http://embedding/v1",
         "OPENAI_API_KEY": "test",
         "EMBEDDING_MODEL": "embedder",
+        "SAME_EMBEDDING_COSINE": "0.99",
         "EMBEDDING_PROVIDER": "OpenAI",
     }.items():
         monkeypatch.setenv(key, value)

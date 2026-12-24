@@ -36,6 +36,7 @@ def runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "OPENAI_BASE_URL": "http://embedding/v1",
         "OPENAI_API_KEY": "embedding-key",
         "EMBEDDING_MODEL": "embedder",
+        "SAME_EMBEDDING_COSINE": "0.99",
         "EMBEDDING_PROVIDER": "OpenAI",
     }.items():
         monkeypatch.setenv(key, value)
@@ -294,15 +295,26 @@ def test_dimension_change_is_reported(runtime: Path, monkeypatch: pytest.MonkeyP
 @pytest.mark.parametrize(
     "cosine,same", [(1.0, True), (0.995, True), (0.985, False), (0.0, False), (-1.0, False)]
 )
-def test_similarity_threshold(cosine: float, same: bool) -> None:
+def test_similarity_threshold(runtime: Path, cosine: float, same: bool) -> None:
     # Different lengths of the second vector must not matter, only its direction.
     other = [5 * cosine, 5 * math.sqrt(1 - cosine**2)]
     assert state.same_embedding([1.0, 0.0], other) is same
 
 
 @pytest.mark.parametrize("vector", [[0.0, 0.0], [math.nan, 1.0], [math.inf, 1.0]])
-def test_unusable_vectors_never_match(vector: list[float]) -> None:
+def test_unusable_vectors_never_match(runtime: Path, vector: list[float]) -> None:
     assert not state.same_embedding(vector, vector)
+
+
+def test_similarity_threshold_is_configurable(
+    runtime: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record_index([1.0, 0.0])
+    use_vector(monkeypatch, [0.98, math.sqrt(1 - 0.98**2)])
+    # The message has the measured value, so the user can choose a setting.
+    assert "similarity 0.980000, SAME_EMBEDDING_COSINE is 0.99" in str(state.embedding_change())
+    monkeypatch.setenv("SAME_EMBEDDING_COSINE", "0.97")
+    assert state.embedding_change() is None
 
 
 def test_index_without_probe_compares_names_and_then_records_one(

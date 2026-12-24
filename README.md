@@ -878,6 +878,7 @@ environment values must not contain line breaks.
 | `EMBEDDING_API_BASE_URL` | `http://bifrost.cluster.desedev.com/openai/v1` | Required complete HTTP(S) base URL for the embedding API |
 | `EMBEDDING_API_KEY` | Empty | Embedding credential for the configured endpoint |
 | `EMBEDDING_MODEL` | `qwen-embed-4B` | Exact embedding model identifier |
+| `SAME_EMBEDDING_COSINE` | `0.99` | Lowest cosine similarity, above 0 and below 1, at which the endpoint still counts as the model that built the index |
 
 Both `*_API_BASE_URL` settings are required and are used verbatim as the base URL
 with trailing slashes removed. Include the required API prefix such as `/v1`
@@ -1092,6 +1093,10 @@ detects a server that switches models without changing its address. An index bui
 an older ccx has no saved vector, so only its model name is checked until its next
 successful refresh. If you changed the endpoint before that refresh, run the full
 reindex yourself.
+
+If ccx reports a change for what you know is the same model, for example with different
+quantization, set `SAME_EMBEDDING_COSINE` in `.env` slightly below the similarity shown
+in the message, then reopen the project. Setting it too low lets incompatible vectors mix.
 
 ### Restore over a previously indexed project
 

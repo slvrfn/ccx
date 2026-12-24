@@ -14,6 +14,7 @@ def test_configuration_defaults(settings: Settings) -> None:
     assert settings.boolean("GRAPHIFY_ENABLED")
     assert not settings.boolean("GRAPHIFY_SEMANTIC_EXTRACTION")
     assert settings.number("WATCH_DEBOUNCE_SECONDS") == 5
+    assert settings.number("SAME_EMBEDDING_COSINE") == 0.99
 
 
 def test_environment_precedence(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -33,6 +34,10 @@ def test_environment_precedence(settings: Settings, monkeypatch: pytest.MonkeyPa
         ("GRAPHIFY_OUT_DIR", "."),
         ("WATCH_DEBOUNCE_SECONDS", "zero"),
         ("WATCH_DEBOUNCE_SECONDS", "-1"),
+        ("SAME_EMBEDDING_COSINE", "high"),
+        ("SAME_EMBEDDING_COSINE", "0"),
+        ("SAME_EMBEDDING_COSINE", "1"),
+        ("SAME_EMBEDDING_COSINE", "nan"),
         ("GRAPHIFY_VERSION", "latest"),
         ("INFERENCE_API_BASE_URL", ""),
         ("INFERENCE_API_BASE_URL", "ftp://server"),
