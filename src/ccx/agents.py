@@ -9,6 +9,7 @@ from ccx.config import Settings
 from ccx.errors import CcxError
 from ccx.graph.serve import READ_TOOLS
 from ccx.io import write_json
+from ccx.models import Catalog
 from ccx.policy import Policy
 from ccx.project import Project
 
@@ -22,7 +23,7 @@ class AgentContext:
     state: Path  # writable host path, mounted at /ccx-config (read-only) in the container
     servers: dict[str, dict[str, Any]]  # enabled local MCP servers; command is an argv list
     policy: Policy | None = None  # merged egress policy; None means the baseline only
-    models: tuple[str, ...] = ()  # selectable inference models; empty means INFERENCE_MODEL only
+    catalog: Catalog = Catalog()  # selectable models; empty means INFERENCE_MODEL only
 
     def allows(self, host: str, port: int = 443) -> bool:
         return self.policy is not None and self.policy.allows(host, port)

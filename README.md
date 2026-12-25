@@ -906,6 +906,44 @@ is left out of the list.
 Pi and `GRAPHIFY_SEMANTIC_EXTRACTION=true` need one model. If `INFERENCE_MODEL` is
 empty and several models are listed, `ccx open` stops and asks you to set it.
 
+#### Bifrost endpoints
+
+If the endpoint is a [Bifrost](https://github.com/maximhq/bifrost) gateway, `ccx open`
+detects it from the model list; there is no setting. ccx then reads Bifrost's own model
+list and passes its details to OpenCode: the context and output limits, and whether the
+model supports tools and images. OpenCode needs no plugin or download for this. A new model
+appears at the next `ccx open`.
+
+If Bifrost does not say whether a model supports tools, ccx assumes that it does. A model
+that does not report image support gets text only.
+
+#### Context sizes and output limits
+
+ccx stores the context size of each model that you use, separately for each project, and
+compares it with the size that the inference server reports. It checks the default model
+at `ccx open`, and OpenCode checks the selected model at startup and when you switch models.
+
+| Server reports | Stored | Result |
+| --- | --- | --- |
+| A size | Nothing | The size is stored |
+| A size | Another size | You confirm which one to use |
+| Nothing | A size | The stored size is used |
+| Nothing | Nothing | Bifrost only: you enter a size |
+
+If you keep a stored size that differs, later checks only show a notice until the server's
+value changes. Without a terminal, `ccx open` prints a warning and changes nothing. Pi is
+not included in the OpenCode checks; it always uses 32,768 tokens.
+
+The output limit is the most that a model can write in one reply. If Bifrost reports none,
+ccx asks once per model, with a default filled in: 32,000 tokens, or half the context size if
+that is less. Your value must be below the context size, and it stays in use even if the server
+reports another one later. A limit that comes from the server is reduced to half the context
+size if it is higher. Other servers' reported limits are used in the same way, but ccx never
+asks for a limit that they do not report.
+
+To change either value, select the model in OpenCode and run `/limits`. The change applies from
+the next prompt.
+
 An `.env` file from an earlier ccx may contain `INFERENCE_MODEL=dese/code`. That value
 stays the default model until you clear it.
 

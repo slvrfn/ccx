@@ -3,18 +3,24 @@
 import json
 import re
 import sys
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from http.client import HTTPException
 from typing import Any
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from ccx.config import Settings
 from ccx.errors import CcxError
-from ccx.policy import endpoint_parts
+from ccx.policy import bifrost_models_path, endpoint_parts
 
 TIMEOUT_SECONDS = 10.0
 MAX_BYTES = 4 * 1024 * 1024
+PAGE_SIZE = 200
+MAX_PAGES = 50
+MAX_TOKENS = 1_000_000_000
+# Same names and order as in runtime/context-sizes/sizes.mjs.
+CONTEXT_FIELDS = ("max_input_tokens", "context_length", "context_window", "max_model_len")
 MODEL_ID = re.compile(r"[^\s\x00-\x1f\x7f]+")
 # Only the gateway container resolves this name; ccx itself runs on that host.
 CONTAINER_HOST = "host.docker.internal"
@@ -27,17 +33,124 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def fetch_models(settings: Settings) -> list[str]:
-    """Return the model IDs that the inference endpoint lists, without the embedding model."""
-    scheme, host, port, path = endpoint_parts(settings.url("INFERENCE"))
-    local = host == CONTAINER_HOST
-    target = "127.0.0.1" if local else f"[{host}]" if ":" in host else host
-    # Errors name only this origin: a configured path or query may hold a secret.
-    origin = f"{scheme}://{target}:{port}"
-    request = Request(f"{origin}{path}/models", headers={"Accept": "application/json"})
+@dataclass(frozen=True)
+class Model:
+    """A selectable model, with what the endpoint reports. Only Bifrost has tools and images."""
+
+    id: str
+    context: int | None = None
+    output: int | None = None
+    tools: bool | None = None
+    images: bool | None = None
+
+
+@dataclass(frozen=True)
+class Catalog:
+    """Models that the agent can select."""
+
+    models: tuple[Model, ...] = ()
+    bifrost: bool = False  # the endpoint is a Bifrost gateway
+
+    @property
+    def ids(self) -> tuple[str, ...]:
+        return tuple(model.id for model in self.models)
+
+
+def fetch_models(settings: Settings) -> Catalog:
+    """Load the model list, without the embedding model, and detect a Bifrost gateway."""
+    path = endpoint_parts(settings.url("INFERENCE"))[3]
+    native, generic = bifrost_models_path(path), f"{path}/models"
+    data: Any = None
+    entries: Any = None
+    try:
+        data = _get(settings, f"{native}?page_size={PAGE_SIZE}")
+    except CcxError:
+        data = None  # Not Bifrost, or unreachable: the generic request reports the reason.
+    bifrost = _is_bifrost(data)
+    if bifrost:
+        entries = _all_pages(settings, native, data)
+    else:
+        if data is None or native != generic:
+            data = _get(settings, generic)
+        entries = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        raise _error(_origin(settings), "the response has no model list")
+    found: dict[str, Model] = {}
+    for entry in entries:
+        name = entry.get("id") if isinstance(entry, dict) else None
+        if (
+            isinstance(name, str)
+            and MODEL_ID.fullmatch(name)
+            and name != settings.get("EMBEDDING_MODEL")
+        ):
+            found.setdefault(name, _model(name, entry, bifrost))
+    return Catalog(tuple(found.values()), bifrost)
+
+
+def _all_pages(settings: Settings, path: str, first: Any) -> list[Any]:
+    entries = list(first["data"])
+    token = first.get("next_page_token")
+    for _ in range(MAX_PAGES - 1):
+        if not (isinstance(token, str) and token):
+            break
+        query = urlencode({"page_size": PAGE_SIZE, "page_token": token})
+        try:
+            page = _get(settings, f"{path}?{query}")
+            if not _is_bifrost(page):
+                raise _error(_origin(settings), "a page of the model list is invalid")
+        except CcxError as exc:
+            print(f"Warning: {exc} The Bifrost model list is incomplete.", file=sys.stderr)
+            break
+        entries += page["data"]
+        token = page.get("next_page_token")
+    return entries
+
+
+def _model(model: str, entry: dict[str, Any], bifrost: bool) -> Model:
+    def size(*fields: str) -> int | None:
+        values = (entry.get(field) for field in fields)
+        return next((v for v in values if type(v) is int and 0 < v <= MAX_TOKENS), None)
+
+    details = Model(model, context=size(*CONTEXT_FIELDS), output=size("max_output_tokens"))
+    if not bifrost:
+        return details
+    parameters = entry.get("supported_parameters")
+    architecture = entry.get("architecture")
+    inputs = architecture.get("input_modalities") if isinstance(architecture, dict) else None
+    return replace(
+        details,
+        # Many providers report no parameters. OpenCode needs tools, so assume support.
+        tools="tools" in parameters or "tool_choice" in parameters
+        if isinstance(parameters, list)
+        else True,
+        # An image sent to a model without support fails the whole request.
+        images=isinstance(inputs, list) and "image" in inputs,
+    )
+
+
+def _is_bifrost(data: Any) -> bool:
+    # Bifrost's own list always has extra_fields. OpenAI-format lists do not.
+    return (
+        isinstance(data, dict)
+        and isinstance(data.get("data"), list)
+        and isinstance(data.get("extra_fields"), dict)
+    )
+
+
+def _origin(settings: Settings) -> str:
+    """Address without the path: a configured path or query may hold a secret."""
+    scheme, host, port, _ = endpoint_parts(settings.url("INFERENCE"))
+    target = "127.0.0.1" if host == CONTAINER_HOST else f"[{host}]" if ":" in host else host
+    return f"{scheme}://{target}:{port}"
+
+
+def _get(settings: Settings, path: str) -> Any:
+    origin = _origin(settings)
+    request = Request(origin + path, headers={"Accept": "application/json"})
     key = settings.get("INFERENCE_API_KEY")
     if key:
         request.add_header("Authorization", f"Bearer {key}")
+    local = endpoint_parts(settings.url("INFERENCE"))[1] == CONTAINER_HOST
     opener = build_opener(_NoRedirect, *([ProxyHandler({})] if local else []))
     try:
         with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
@@ -51,25 +164,16 @@ def fetch_models(settings: Settings) -> list[str]:
     if len(body) > MAX_BYTES:
         raise _error(origin, "the response is too large")
     try:
-        data = json.loads(body)
+        return json.loads(body)
     except (ValueError, RecursionError):
         raise _error(origin, "the response is not JSON") from None
-    entries = data.get("data") if isinstance(data, dict) else None
-    if not isinstance(entries, list):
-        raise _error(origin, "the response has no model list")
-    ids = [entry.get("id") for entry in entries if isinstance(entry, dict)]
-    return [
-        model
-        for model in dict.fromkeys(i for i in ids if isinstance(i, str))
-        if MODEL_ID.fullmatch(model) and model != settings.get("EMBEDDING_MODEL")
-    ]
 
 
 def _error(origin: str, reason: str) -> CcxError:
     return CcxError(f"Cannot load the model list from {origin}: {reason}.")
 
 
-def resolve_models(settings: Settings) -> tuple[Settings, list[str]]:
+def resolve_models(settings: Settings) -> tuple[Settings, Catalog]:
     """Return settings with the default model, if one is known, and all selectable models.
 
     INFERENCE_MODEL overrides the default model, not the list. With several listed models
@@ -77,16 +181,17 @@ def resolve_models(settings: Settings) -> tuple[Settings, list[str]]:
     """
     override = settings.get("INFERENCE_MODEL")
     try:
-        models = fetch_models(settings)
-        if not models:
+        catalog = fetch_models(settings)
+        if not catalog.models:
             raise CcxError("The inference endpoint lists no usable models.")
     except CcxError as exc:
         if not override:
             raise CcxError(f"{exc} Check INFERENCE_API_BASE_URL or set INFERENCE_MODEL.") from None
         print(f"Warning: {exc} Only INFERENCE_MODEL={override} is available.", file=sys.stderr)
-        return settings, [override]
-    if override:
-        return settings, models if override in models else [override, *models]
-    if len(models) == 1:
-        return replace(settings, values={**settings.values, "INFERENCE_MODEL": models[0]}), models
-    return settings, models
+        return settings, Catalog((Model(override),))
+    models = catalog.ids
+    if override and override not in models:
+        catalog = replace(catalog, models=(Model(override), *catalog.models))
+    elif not override and len(models) == 1:
+        settings = replace(settings, values={**settings.values, "INFERENCE_MODEL": models[0]})
+    return settings, catalog

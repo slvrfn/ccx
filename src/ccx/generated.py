@@ -1,7 +1,6 @@
 """Idempotent generated configuration. Secrets live in 0600 runtime.env, not JSON."""
 
 import json
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +9,7 @@ from ccx.config import Settings, safe_home_root
 from ccx.errors import CcxError
 from ccx.graph.serve import READ_TOOLS
 from ccx.io import atomic_write, read_json, write_json
+from ccx.models import Catalog, Model
 from ccx.policy import GATEWAY_PORTS, PROXY_ALIAS, PROXY_PORT, Policy
 from ccx.project import Project
 
@@ -19,6 +19,7 @@ INFERENCE_URL = f"http://inference:{GATEWAY_PORTS['inference']}/v1"
 EMBEDDING_URL = f"http://embedding:{GATEWAY_PORTS['embedding']}/v1"
 MILVUS_ADDRESS = f"milvus:{GATEWAY_PORTS['milvus']}"
 PROXY_URL = f"http://{PROXY_ALIAS}:{PROXY_PORT}"
+CONTEXT_SIZES = "/opt/ccx/ccx/runtime/context-sizes"
 OPENCODE_CONFIG_DIR = "/home/ccx/.config/ccx-opencode"
 # Outbound calls that ccx does not need. See docs/architecture.md.
 OPENCODE_FLAGS = {
@@ -41,12 +42,33 @@ The container has no GPU passthrough by default. Do not rewrite PyTorch/CUDA req
 """
 
 
+def _model_config(model: Model) -> dict[str, Any]:
+    config: dict[str, Any] = {"name": model.id}
+    if model.tools is not None:
+        config["tool_call"] = model.tools
+    if model.images is not None:
+        inputs = ["text", "image"] if model.images else ["text"]
+        config["modalities"] = {"input": inputs, "output": ["text"]}
+    return config
+
+
+def _size_options(catalog: Catalog) -> dict[str, Any]:
+    # Not in the provider block: OpenCode applies limits from there after plugins, so they would
+    # override a size that the user chose to keep.
+    limits = {
+        model.id: {"context": model.context, "output": model.output}
+        for model in catalog.models
+        if model.context or model.output
+    }
+    return {"ask": catalog.bifrost, "limits": limits}
+
+
 def opencode_config(
     settings: Settings,
     project: Project,
     semantic: dict[str, Any],
     graph: dict[str, Any],
-    models: Sequence[str] = (),
+    catalog: Catalog | None = None,
 ) -> dict[str, Any]:
     # settings.get() raises on a missing key; validation in config.py guarantees
     # CCX_AGENT_PERMISSIONS, so the fallback here is defensive only.
@@ -132,7 +154,7 @@ def opencode_config(
     if project.graph_enabled:
         mcp["graphify"] = graph
     model = settings.get("INFERENCE_MODEL")
-    available = models or ([model] if model else [])
+    catalog = catalog or Catalog((Model(model),) if model else ())
     return {
         "$schema": "https://opencode.ai/config.json",
         "autoupdate": False,
@@ -143,14 +165,15 @@ def opencode_config(
         "provider": {
             "ccx": {
                 "npm": "@ai-sdk/openai-compatible",
-                "name": "CCX inference",
+                "name": "Bifrost" if catalog.bifrost else "CCX inference",
                 "options": {
                     "baseURL": INFERENCE_URL,
                     "apiKey": "{env:CCX_INFERENCE_API_KEY}",
                 },
-                "models": {name: {"name": name} for name in available},
+                "models": {entry.id: _model_config(entry) for entry in catalog.models},
             }
         },
+        "plugins": [{"package": CONTEXT_SIZES, "options": _size_options(catalog)}],
         "mcp": mcp,
         "permission": permission,
         "instructions": ["/ccx-config/CONTEXT.md"],
@@ -165,7 +188,7 @@ def write_project_files(
     graph: dict[str, Any],
     agent: Agent | None = None,
     policy: Policy | None = None,
-    models: Sequence[str] = (),
+    catalog: Catalog | None = None,
 ) -> None:
     """Write agent files to state/agent (mounted read-only) and runtime.env to state.
 
@@ -180,7 +203,7 @@ def write_project_files(
     for name in LEGACY_FILES:  # Older layouts kept these in the state root.
         (state / name).unlink(missing_ok=True)
     (agent or OpenCode()).configure(
-        AgentContext(settings, project, config, servers, policy, tuple(models))
+        AgentContext(settings, project, config, servers, policy, catalog or Catalog())
     )
     atomic_write(config / "CONTEXT.md", GUIDANCE, 0o644)
     aliases = ["inference", "embedding", "milvus"] + [
@@ -255,7 +278,7 @@ def write_opencode_files(context: AgentContext) -> None:
             project,
             context.servers["claude-context"],
             context.servers.get("graphify", {}),
-            context.models,
+            context.catalog if context.catalog.models else None,
         ),
     )
     # OPENCODE_CONFIG_DIR is read-only in the container, so OpenCode skips its

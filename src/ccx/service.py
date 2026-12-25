@@ -1,16 +1,18 @@
 """Application use cases. UI and adapters contain no cross-backend orchestration."""
 
 import json
+import sys
 import traceback
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 from filelock import FileLock
 
 from ccx import policy as policies
-from ccx.agents import Agent
+from ccx.agents import Agent, OpenCode
 from ccx.config import Settings
 from ccx.docker import Docker
 from ccx.errors import CcxError
@@ -29,6 +31,25 @@ from ccx.watch import is_running
 from ccx.watch import stop as stop_watcher
 
 EmbeddingDecision = Literal["rebuild", "skip", "cancel"]
+CONTEXT_SIZES = "/opt/ccx/ccx/runtime/context-sizes/sizes.mjs"
+
+
+@dataclass(frozen=True)
+class ContextSize:
+    """Comparison of a model's stored context size with the inference server."""
+
+    model: str
+    stored: int | None
+    server: int | None
+
+
+@dataclass(frozen=True)
+class OutputLimit:
+    """A model whose output limit is unknown. The limit must be below the context size."""
+
+    model: str
+    context: int
+    default: int
 
 
 class Application:
@@ -73,11 +94,15 @@ class Application:
         prepare_only: bool = False,
         agent: Agent | None = None,
         on_embedding_change: Callable[[str], EmbeddingDecision] | None = None,
+        on_context_size: Callable[[ContextSize], int | None] | None = None,
+        on_output_limit: Callable[[OutputLimit], int | None] | None = None,
     ) -> Project:
         """Register, configure and start a project, then refresh its context.
 
         on_embedding_change receives the reason when the index does not match the live
-        embedding endpoint. Without it, a mismatch is an error.
+        embedding endpoint. Without it, a mismatch is an error. on_context_size returns the
+        size to use for the default model, or None to cancel. Without it, ccx only warns.
+        on_output_limit does the same for an unknown output limit; without it, a default applies.
         """
         self.initialize()
         enabled = self.settings.boolean("GRAPHIFY_ENABLED") if graph is None else graph
@@ -95,7 +120,7 @@ class Application:
             # An invalid overlay stops here, before any container changes.
             policy = policies.load(self.settings, project.slug)
             policies.print_warnings(policy)
-            self.settings, models = resolve_models(self.settings)
+            self.settings, catalog = resolve_models(self.settings)
             if (
                 enabled
                 and self.settings.boolean("GRAPHIFY_SEMANTIC_EXTRACTION")
@@ -113,7 +138,7 @@ class Application:
                 self.graph.mcp_config(project),
                 agent,
                 policy,
-                models,
+                catalog,
             )
             if self.settings.get("SIDECAR_MODE") == "local":
                 self.docker.platform_up()
@@ -132,8 +157,86 @@ class Application:
                 log_dir=self.log_directory(project),
             )
         if not prepare_only:
+            if agent is None or isinstance(agent, OpenCode):
+                self.check_context_size(
+                    project,
+                    on_context_size,
+                    on_output_limit,
+                    ask=catalog.bifrost,
+                    was_running=was_running,
+                )
             self.refresh_on_open(project, on_embedding_change, was_running=was_running)
         return project
+
+    def check_context_size(
+        self,
+        project: Project,
+        decide: Callable[[ContextSize], int | None] | None,
+        decide_output: Callable[[OutputLimit], int | None] | None = None,
+        *,
+        ask: bool,
+        was_running: bool = False,
+    ) -> None:
+        """Compare the default model's stored context size with the server.
+
+        With ask, also ask for limits that neither side knows. OpenCode runs the same check at
+        startup and for every other selected model.
+        """
+        model = self.settings.get("INFERENCE_MODEL")
+        result = self._limits(project, model) if model else None
+        if result is None:
+            return
+        state, size = result["state"], ContextSize(model, result["stored"], result["server"])
+        if state == "kept":
+            print(
+                f"Note: {model} uses the stored context size of {size.stored} tokens; "
+                f"the server reports {size.server}.",
+                file=sys.stderr,
+            )
+        if state == "mismatch" or (state == "missing" and ask):
+            if decide is None:
+                detail = (
+                    f"the stored context size is {size.stored} tokens, but the server reports "
+                    f"{size.server}"
+                    if state == "mismatch"
+                    else "the server reports no context size, and none is stored"
+                )
+                print(f"Warning: {model}: {detail}. OpenCode asks at startup.", file=sys.stderr)
+                return
+            chosen = self._decided(project, decide(size), was_running)
+            args = [str(chosen)] + ([str(size.server)] if size.server else [])
+            if not self._save_limit(project, ["set", model, *args]):
+                return
+            if ask and decide_output:  # The default output limit depends on the new size.
+                result = self._limits(project, model) or {}
+        if ask and decide_output and result.get("askOutput"):
+            limit = OutputLimit(model, result["stored"], result["outputDefault"])
+            chosen = self._decided(project, decide_output(limit), was_running)
+            self._save_limit(project, ["set-output", model, str(chosen)])
+
+    def _save_limit(self, project: Project, args: list[str]) -> bool:
+        try:
+            self.docker.exec(project, ["node", CONTEXT_SIZES, *args])
+        except CcxError as exc:
+            print(f"Warning: the limit of {args[1]} was not saved: {exc}", file=sys.stderr)
+            return False  # Never block opening; OpenCode asks again.
+        return True
+
+    def _limits(self, project: Project, model: str) -> dict[str, Any] | None:
+        """Result of the check in context-sizes/sizes.mjs, or None if it failed."""
+        try:
+            output = self.docker.exec(project, ["node", CONTEXT_SIZES, "check", model]).stdout
+            result = json.loads(output)
+            return result if {"state", "stored", "server"} <= result.keys() else None
+        except (CcxError, ValueError, AttributeError):
+            return None  # Never block opening; OpenCode checks again.
+
+    def _decided(self, project: Project, chosen: int | None, was_running: bool) -> int:
+        if chosen is None:
+            if not was_running:  # Otherwise another session may be using the containers.
+                self.docker.remove(project)
+            raise CcxError("Cancelled; no further model limits were changed.")
+        return chosen
 
     def embedding_change(self, project: Project) -> str | None:
         """Why the index does not match the live embedding endpoint, or None."""

@@ -330,6 +330,11 @@ def print_warnings(policy: Policy) -> None:
         print(f"Warning: {warning}", file=sys.stderr)
 
 
+def bifrost_models_path(path: str) -> str:
+    """Path of Bifrost's own model list, given the path of any of its OpenAI-format APIs."""
+    return path.removesuffix("/v1").removesuffix("/openai") + "/v1/models"
+
+
 def endpoint_parts(base_url: str) -> tuple[str, str, int, str]:
     """Return (scheme, host, port, path) for an inference or embedding base URL."""
     parsed = urlsplit(base_url)

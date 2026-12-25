@@ -15,6 +15,7 @@ if _SRC_ROOT in sys.path:
 sys.path.insert(0, _SRC_ROOT)
 
 from ccx.config import Settings, asset_root  # noqa: E402
+from ccx.models import Catalog, Model  # noqa: E402
 from ccx.process import Result  # noqa: E402
 from ccx.project import Project  # noqa: E402
 
@@ -67,7 +68,9 @@ def listed_models(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     # Opening a project queries the inference endpoint. Tests must never contact it;
     # they change this list instead. test_models.py imports the real function.
     models = ["listed-model"]
-    monkeypatch.setattr("ccx.models.fetch_models", lambda settings: list(models))
+    monkeypatch.setattr(
+        "ccx.models.fetch_models", lambda settings: Catalog(tuple(map(Model, models)))
+    )
     return models
 
 

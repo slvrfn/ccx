@@ -13,7 +13,14 @@ from pathlib import Path
 from ccx.config import HEADER_SAFE, Settings, asset_root
 from ccx.errors import CcxError
 from ccx.io import atomic_write
-from ccx.policy import GATEWAY_PORTS, HARD_DENY, Endpoint, Policy, endpoint_parts
+from ccx.policy import (
+    GATEWAY_PORTS,
+    HARD_DENY,
+    Endpoint,
+    Policy,
+    bifrost_models_path,
+    endpoint_parts,
+)
 
 CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
 SAFE_NAME = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]{0,254}")
@@ -77,7 +84,7 @@ def _endpoint_server(endpoint: Endpoint, key: str) -> str:
     default = 443 if scheme == "https" else 80
     authority = host if port == default else f"{host}:{port}"
     bracketed = f"[{host}]" if ":" in host else host
-    target = f"{scheme}://{bracketed}:{port}{path}/"
+    upstream = f"{scheme}://{bracketed}:{port}"
     if not HEADER_SAFE.fullmatch(key):
         raise CcxError(f"The {endpoint.alias} API key contains characters that are not allowed.")
     authorization = f'"Bearer {key}"' if key else '""'
@@ -88,10 +95,13 @@ def _endpoint_server(endpoint: Endpoint, key: str) -> str:
         if scheme == "https"
         else ""
     )
-    return (
-        f"  server {{\n    listen {endpoint.listen};\n"
-        "    location / { return 404; }\n"
-        "    location /v1/ {\n"
+    routes = [("/v1/", f"{upstream}{path}/")]
+    if endpoint.alias == "inference":
+        # For every server and agent: a route that came and went with detection would change the
+        # stack hash, and recreating the containers ends running sessions.
+        routes.append(("= /bifrost/v1/models", upstream + bifrost_models_path(path)))
+    locations = "".join(
+        f"    location {location} {{\n"
         f"      proxy_pass {target};\n"
         "      proxy_http_version 1.1;\n"
         f"      proxy_set_header Host {authority};\n"
@@ -99,7 +109,13 @@ def _endpoint_server(endpoint: Endpoint, key: str) -> str:
         f"      proxy_set_header Authorization {authorization};\n"
         "      proxy_buffering off;\n      proxy_request_buffering off;\n"
         "      proxy_read_timeout 3600s;\n      proxy_send_timeout 3600s;\n"
-        f"{tls}    }}\n  }}\n"
+        f"{tls}    }}\n"
+        for location, target in routes
+    )
+    return (
+        f"  server {{\n    listen {endpoint.listen};\n"
+        "    location / { return 404; }\n"
+        f"{locations}  }}\n"
     )
 
 

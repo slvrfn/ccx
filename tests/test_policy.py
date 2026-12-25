@@ -245,6 +245,25 @@ def test_nginx_config_injects_keys_and_database(settings: Settings) -> None:
     assert "http2 on;" in text
 
 
+def test_nginx_route_for_the_bifrost_model_list(settings: Settings) -> None:
+    configured = Settings(
+        settings.home,
+        {
+            **settings.values,
+            "INFERENCE_API_KEY": "real-inference-key",
+            "INFERENCE_API_BASE_URL": "https://llm.corp.example/openai/v1",
+        },
+    )
+    merged = policy.load(configured)
+    text = nginx_config(merged, configured, ROUTE)
+    route = text.split("location = /bifrost/v1/models {")[1].split("}")[0]
+    assert "proxy_pass https://llm.corp.example:443/v1/models;" in route
+    assert "Bearer real-inference-key" in route and "proxy_ssl_verify on;" in route
+    # Other traffic keeps the configured path.
+    assert "proxy_pass https://llm.corp.example:443/openai/v1/;" in text
+    assert "= /v1/models" not in text and text.count("/bifrost/") == 1
+
+
 def test_nginx_rejects_unsafe_key(settings: Settings) -> None:
     bad = Settings(settings.home, {**settings.values, "INFERENCE_API_KEY": 'a";\ninclude x'})
     with pytest.raises(CcxError, match="not allowed"):
@@ -370,7 +389,8 @@ def test_nginx_parses_rendered_config(settings: Settings, tmp_path: Path) -> Non
         },
     )
     route = MilvusRoute("127.0.0.1:19530", False, ROUTE.token, ROUTE.database)
-    text = nginx_config(policy.load(local), local, route)
+    merged = policy.load(local)
+    text = nginx_config(merged, local, route)
     if nginx_version(nginx) < (1, 25, 1):
         text = legacy_http2(text)
     module = nginx.resolve().parents[1] / "lib/nginx/modules/ngx_stream_module.so"

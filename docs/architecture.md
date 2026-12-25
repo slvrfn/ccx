@@ -256,6 +256,36 @@ Only the default model goes into `runtime.env`, so a changed list does not recre
 stack. `INFERENCE_MODEL` overrides the default model. ccx does not guess a default from
 several models, because a gateway can also list embedding models.
 
+Bifrost serves its own model list at `<root>/v1/models`, where `<root>` is the configured
+path without a trailing `/v1` and `/openai`. ccx requests that first. A list with an
+`extra_fields` object identifies Bifrost; otherwise ccx uses the generic list. ccx follows
+`next_page_token`; if a later page fails, it keeps the loaded models and prints a warning.
+
+For every server, the reported context sizes and output limits go into the options of the
+context size plugin. For Bifrost, the tool and image support goes into the `ccx` provider in
+`opencode.json`.
+
+The gateway serves Bifrost's list at `/bifrost/v1/models`, so that checks in the container read
+the same values. The route exists for every agent and server, because the gateway configuration
+is part of the stack hash: a route that depended on detection would recreate the containers and
+end running sessions. On other servers it returns an error or the normal list, and the check
+then uses `/v1/models`.
+
+ccx does not use the community plugin `opencode-bifrost-plugin`: its npm dependencies take
+about 200 MB in each project, and the terminal part of version 0.7.0 does not load.
+
+### Context sizes
+
+`src/ccx/runtime/context-sizes/` is an OpenCode plugin for all endpoints. `sizes.mjs` holds
+the store (`~/.ccx/context-sizes.json` in the home volume) and the comparison; `ccx open`
+runs it with `docker exec`, so both follow the same rules. `server.mjs` applies the stored
+size, or else the server's limits from its options. The limits are not in the provider block
+of `opencode.json`: OpenCode applies that block after plugins, so it would override a size
+that the user kept.
+The store also holds the output limits that the user chose. `tui.mjs` watches the selected
+model, shows the dialogs, and adds the `/limits` command. A limit that cannot be saved gives a
+warning and does not stop `ccx open`.
+
 ### Policy model
 
 `src/ccx/policy.py` loads the baseline, then `$CCX_HOME/policy.d/*.yaml`, then

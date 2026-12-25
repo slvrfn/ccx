@@ -3,6 +3,7 @@ from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -11,7 +12,7 @@ from ccx.config import Settings
 from ccx.errors import CcxError
 
 # Imported before the autouse fixture replaces ccx.models.fetch_models.
-from ccx.models import fetch_models, resolve_models
+from ccx.models import Catalog, Model, fetch_models, resolve_models
 
 KEY = "real-secret-key"
 
@@ -20,6 +21,8 @@ class Endpoint:
     def __init__(self) -> None:
         self.status = 200
         self.body: bytes = b""
+        self.native: bytes = b""  # response of Bifrost's own list; empty means 404
+        self.pages: dict[str, bytes] = {}  # by page token
         self.location = ""
         self.requests: list[tuple[str, str | None]] = []
         self.port = 0
@@ -37,11 +40,15 @@ def endpoint(monkeypatch: pytest.MonkeyPatch) -> Iterator[Endpoint]:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             state.requests.append((self.path, self.headers.get("Authorization")))
-            self.send_response(state.status)
+            url = urlsplit(self.path)
+            native = url.path == "/v1/models"
+            token = parse_qs(url.query).get("page_token", [""])[0]
+            own = state.pages.get(token, b"") if token else state.native
+            self.send_response(state.status if not native or own else 404)
             if state.location:
                 self.send_header("Location", state.location)
             self.end_headers()
-            self.wfile.write(state.body)
+            self.wfile.write(own if native else state.body)
 
         def log_message(self, *args: Any) -> None:
             pass
@@ -64,14 +71,112 @@ def configured(settings: Settings, endpoint: Endpoint, **values: str) -> Setting
 def test_fetch_filters_ids(settings: Settings, endpoint: Endpoint) -> None:
     embedding = settings.get("EMBEDDING_MODEL")
     endpoint.lists("b", "org/a", "b", embedding, "", "bad\nid", None, 3)
-    assert fetch_models(configured(settings, endpoint)) == ["b", "org/a"]
-    assert endpoint.requests == [("/openai/v1/models", None)]
+    assert fetch_models(configured(settings, endpoint)) == Catalog((Model("b"), Model("org/a")))
+    assert endpoint.requests == [(NATIVE, None), ("/openai/v1/models", None)]
 
 
 def test_fetch_sends_configured_key(settings: Settings, endpoint: Endpoint) -> None:
     endpoint.lists("a")
     fetch_models(configured(settings, endpoint, INFERENCE_API_KEY=KEY))
-    assert endpoint.requests == [("/openai/v1/models", f"Bearer {KEY}")]
+    assert {key for _, key in endpoint.requests} == {f"Bearer {KEY}"}
+
+
+NATIVE = f"/v1/models?page_size={models.PAGE_SIZE}"
+BIFROST = {"data": [{"id": "dese/code"}], "extra_fields": {}}
+
+
+@pytest.mark.parametrize("path", ["/openai/v1", "/openai", "/v1", ""])
+def test_fetch_detects_bifrost(settings: Settings, endpoint: Endpoint, path: str) -> None:
+    endpoint.native = json.dumps(BIFROST).encode()
+    url = f"http://127.0.0.1:{endpoint.port}{path}"
+    found = fetch_models(configured(settings, endpoint, INFERENCE_API_BASE_URL=url))
+    assert found.bifrost and found.ids == ("dese/code",)
+    assert [path for path, _ in endpoint.requests] == [NATIVE]
+
+
+@pytest.mark.parametrize("extra", [{}, {"extra_fields": None}, {"object": "list"}])
+def test_fetch_openai_format_is_not_bifrost(
+    settings: Settings, endpoint: Endpoint, extra: dict[str, Any]
+) -> None:
+    endpoint.native = json.dumps({"data": [{"id": "a"}], **extra}).encode()
+    url = f"http://127.0.0.1:{endpoint.port}/v1"
+    found = fetch_models(configured(settings, endpoint, INFERENCE_API_BASE_URL=url))
+    assert found == Catalog((Model("a"),))
+    assert len(endpoint.requests) == 1
+
+
+def test_fetch_reads_bifrost_details(settings: Settings, endpoint: Endpoint) -> None:
+    entries = [
+        {
+            "id": "openrouter/org/full",
+            "max_input_tokens": 9000,
+            "context_length": 10000,
+            "max_output_tokens": 500,
+            "supported_parameters": ["temperature"],
+            "architecture": {"input_modalities": ["text", "image"]},
+        },
+        {"id": "x/length", "context_length": 7000, "supported_parameters": ["tools"]},
+        {"id": "plain"},
+        {
+            "id": "x/invalid",
+            "max_input_tokens": "9000",
+            "context_length": -1,
+            "max_output_tokens": True,
+            "supported_parameters": "tools",
+            "architecture": ["image"],
+        },
+    ]
+    endpoint.native = json.dumps({"data": entries, "extra_fields": {}}).encode()
+    assert fetch_models(configured(settings, endpoint)).models == (
+        Model("openrouter/org/full", 9000, 500, tools=False, images=True),
+        Model("x/length", 7000, tools=True, images=False),
+        Model("plain", tools=True, images=False),
+        Model("x/invalid", tools=True, images=False),
+    )
+
+
+def test_generic_endpoint_gets_limits_only(settings: Settings, endpoint: Endpoint) -> None:
+    entries = [
+        {"id": "x/a", "max_model_len": 9000, "max_output_tokens": 800, "supported_parameters": []},
+        {"id": "x/b", "context_window": 7000},
+    ]
+    endpoint.body = json.dumps({"data": entries}).encode()
+    expected = (Model("x/a", 9000, 800), Model("x/b", 7000))
+    assert fetch_models(configured(settings, endpoint)) == Catalog(expected)
+
+
+@pytest.mark.parametrize("second", [b"", b"{}"])
+def test_failed_page_keeps_the_loaded_bifrost_models(
+    settings: Settings, endpoint: Endpoint, capsys: pytest.CaptureFixture[str], second: bytes
+) -> None:
+    entry = {"id": "a", "context_length": 9000}
+    body = {"data": [entry], "extra_fields": {}, "next_page_token": "p2"}
+    endpoint.native = json.dumps(body).encode()
+    endpoint.pages = {"p2": second}  # empty means 404
+    endpoint.lists("generic")
+    found = fetch_models(configured(settings, endpoint))
+    assert found.bifrost and found.ids == ("a",)
+    assert found.models[0].context == 9000
+    assert "incomplete" in capsys.readouterr().err
+
+
+def test_fetch_follows_bifrost_pages(settings: Settings, endpoint: Endpoint) -> None:
+    def page(model: str, token: str) -> bytes:
+        body = {"data": [{"id": model}], "extra_fields": {}, "next_page_token": token}
+        return json.dumps(body).encode()
+
+    endpoint.native = page("a", "t&2")
+    endpoint.pages = {"t&2": page("b", "")}
+    assert fetch_models(configured(settings, endpoint)).ids == ("a", "b")
+    # A token that repeats must not load pages forever.
+    endpoint.requests.clear()
+    endpoint.pages = {"t&2": page("b", "t&2")}
+    assert fetch_models(configured(settings, endpoint)).ids == ("a", "b")
+    assert len(endpoint.requests) == models.MAX_PAGES
+
+
+def test_bifrost_models_path_keeps_a_prefix() -> None:
+    assert models.bifrost_models_path("/gateway/openai/v1") == "/gateway/v1/models"
 
 
 def test_fetch_maps_container_host_name(
@@ -80,15 +185,15 @@ def test_fetch_maps_container_host_name(
     # A host proxy must not receive this loopback request.
     monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
     endpoint.lists("a")
-    url = f"http://host.docker.internal:{endpoint.port}/v1"
-    assert fetch_models(configured(settings, endpoint, INFERENCE_API_BASE_URL=url)) == ["a"]
+    url = f"http://host.docker.internal:{endpoint.port}/openai/v1"
+    assert fetch_models(configured(settings, endpoint, INFERENCE_API_BASE_URL=url)).ids == ("a",)
 
 
 def test_fetch_refuses_redirects(settings: Settings, endpoint: Endpoint) -> None:
     endpoint.status, endpoint.location = 302, f"http://127.0.0.1:{endpoint.port}/elsewhere"
     with pytest.raises(CcxError, match="HTTP status 302"):
         fetch_models(configured(settings, endpoint, INFERENCE_API_KEY=KEY))
-    assert len(endpoint.requests) == 1
+    assert [path for path, _ in endpoint.requests] == [NATIVE, "/openai/v1/models"]
 
 
 @pytest.mark.parametrize(
@@ -145,7 +250,7 @@ def test_resolve(
     listed_models[:] = listed
     settings.values["INFERENCE_MODEL"] = override
     resolved, available = resolve_models(settings)
-    assert (resolved.get("INFERENCE_MODEL"), available) == (default, expected)
+    assert (resolved.get("INFERENCE_MODEL"), list(available.ids)) == (default, expected)
 
 
 @pytest.mark.parametrize("failure", ["error", "empty"])
@@ -155,14 +260,14 @@ def test_resolve_without_list(
     capsys: pytest.CaptureFixture[str],
     failure: str,
 ) -> None:
-    def fetch(settings: Settings) -> list[str]:
+    def fetch(settings: Settings) -> Catalog:
         if failure == "error":
             raise CcxError("unreachable.")
-        return []
+        return Catalog()
 
     monkeypatch.setattr(models, "fetch_models", fetch)
     with pytest.raises(CcxError, match="or set INFERENCE_MODEL"):
         resolve_models(settings)
     settings.values["INFERENCE_MODEL"] = "mine"
-    assert resolve_models(settings) == (settings, ["mine"])
+    assert resolve_models(settings) == (settings, Catalog((Model("mine"),)))
     assert "Only INFERENCE_MODEL=mine is available" in capsys.readouterr().err

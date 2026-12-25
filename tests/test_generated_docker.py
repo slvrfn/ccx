@@ -20,6 +20,7 @@ from ccx.generated import (
 )
 from ccx.graph import Graphify
 from ccx.graph.serve import READ_TOOLS
+from ccx.models import Catalog, Model
 from ccx.process import Result
 from ccx.project import Project
 from ccx.semantic import ClaudeContext
@@ -145,16 +146,54 @@ def test_permissions_strict_mode_is_conservative(settings: Settings, project: Pr
 
 
 def test_model_list_and_default(settings: Settings, project: Project) -> None:
-    config = opencode_config(settings, project, {}, {}, ["a", "org/b"])
+    config = opencode_config(settings, project, {}, {}, Catalog((Model("a"), Model("org/b"))))
     assert config["provider"]["ccx"]["models"] == {"a": {"name": "a"}, "org/b": {"name": "org/b"}}
     assert "model" not in config  # OpenCode keeps its own selection.
     settings.values["INFERENCE_MODEL"] = "org/b"
-    config = opencode_config(settings, project, {}, {}, ["a", "org/b"])
+    config = opencode_config(settings, project, {}, {}, Catalog((Model("a"), Model("org/b"))))
     assert config["model"] == "ccx/org/b"
     assert list(config["provider"]["ccx"]["models"]) == ["a", "org/b"]
     assert list(opencode_config(settings, project, {}, {})["provider"]["ccx"]["models"]) == [
         "org/b"
     ]
+
+
+def test_bifrost_details_go_into_the_config(settings: Settings, project: Project) -> None:
+    settings.values["INFERENCE_MODEL"] = "alias"
+    full = Model("x/a", context=9000, output=500, tools=False, images=True)
+    plain = Model("x/b", tools=True, images=False)
+    catalog = Catalog((Model("alias"), full, plain), bifrost=True)
+    config = opencode_config(settings, project, {}, {}, catalog)
+    assert config["model"] == "ccx/alias"
+    assert config["provider"]["ccx"]["name"] == "Bifrost"
+    # In the provider block, OpenCode would let the limits override a size the user kept.
+    assert config["plugins"][0]["options"]["limits"] == {"x/a": {"context": 9000, "output": 500}}
+    assert config["provider"]["ccx"]["models"] == {
+        "alias": {"name": "alias"},
+        "x/a": {
+            "name": "x/a",
+            "tool_call": False,
+            "modalities": {"input": ["text", "image"], "output": ["text"]},
+        },
+        "x/b": {
+            "name": "x/b",
+            "tool_call": True,
+            "modalities": {"input": ["text"], "output": ["text"]},
+        },
+    }
+
+
+@pytest.mark.parametrize("bifrost", [False, True])
+def test_only_the_local_plugin_is_configured(
+    settings: Settings, project: Project, bifrost: bool
+) -> None:
+    # A package name would make OpenCode download it, which the network does not allow.
+    config = opencode_config(settings, project, {}, {}, Catalog((Model("a"),), bifrost))
+    (plugin,) = config["plugins"]
+    assert plugin["package"].startswith("/opt/ccx/") and plugin["options"] == {
+        "ask": bifrost,
+        "limits": {},
+    }
 
 
 def test_no_graph_means_no_server(settings: Settings, project: Project) -> None:
@@ -172,6 +211,7 @@ def test_generated_files_do_not_embed_keys(
         {**settings.values, "INFERENCE_API_KEY": "secret-one", "EMBEDDING_API_KEY": "secret-two"},
     )
     configured.values["SAME_EMBEDDING_COSINE"] = "0.97"
+    configured.values["INFERENCE_MODEL"] = "m"
     state = tmp_path / "state"
     write_project_files(configured, project, state, {}, {})
     config = (state / "agent/opencode.json").read_text()

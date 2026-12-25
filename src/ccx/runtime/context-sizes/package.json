@@ -1,0 +1,11 @@
+{
+  "name": "ccx-context-sizes",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./server.mjs",
+    "./tui": "./tui.mjs",
+    "./rpc": "./rpc.mjs"
+  }
+}

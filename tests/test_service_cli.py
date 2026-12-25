@@ -4,21 +4,23 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import Mock, patch
 
+import click
 import pytest
 from click.testing import CliRunner
 
-from ccx.cli import cli
+from ccx.agents import Pi
+from ccx.cli import ask_context_size, ask_output_limit, cli
 from ccx.config import Settings
 from ccx.errors import CcxError
+from ccx.models import Catalog, Model
 from ccx.process import Result
 from ccx.project import Project
 from ccx.provision import Credentials
-from ccx.service import Application
+from ccx.service import Application, ContextSize, OutputLimit
 from tests.conftest import FakeRunner
 
 
 def test_baseline(settings: Settings, project: Project, runner: FakeRunner) -> None:
-    from ccx.agents import Pi
     from ccx.generated import write_project_files
 
     run = CliRunner()
@@ -517,3 +519,206 @@ def test_cli_skip_does_not_start_a_watcher(
     )
     assert start.called is starts
     assert ("Watcher not started" in result.output) is not starts
+
+
+def _size_app(settings: Settings, runner: FakeRunner, state: str, **sizes: Any) -> Application:
+    settings.values["INFERENCE_MODEL"] = "org/m"
+    app = Application(settings, runner, Mock())
+    app.docker = Mock()
+    result = {"state": state, "model": "org/m", "stored": None, "server": None, **sizes}
+    app.docker.exec.return_value = Result(json.dumps(result))
+    return app
+
+
+def _size_commands(app: Application) -> list[list[str]]:
+    return [call.args[1][2:] for call in app.docker.exec.call_args_list]
+
+
+@pytest.mark.parametrize("chosen", [100, 200])
+def test_context_size_mismatch_stores_the_choice(
+    settings: Settings, runner: FakeRunner, project: Project, chosen: int
+) -> None:
+    app = _size_app(settings, runner, "mismatch", stored=100, server=200)
+    decide = Mock(return_value=chosen)
+    app.check_context_size(project, decide, ask=False)
+    decide.assert_called_once_with(ContextSize("org/m", 100, 200))
+    assert _size_commands(app) == [["check", "org/m"], ["set", "org/m", str(chosen), "200"]]
+
+
+@pytest.mark.parametrize("ask", [False, True])
+def test_context_size_missing_asks_only_for_bifrost(
+    settings: Settings, runner: FakeRunner, project: Project, ask: bool
+) -> None:
+    app = _size_app(settings, runner, "missing")
+    decide = Mock(return_value=300)
+    app.check_context_size(project, decide, ask=ask)
+    assert decide.called is ask
+    assert (["set", "org/m", "300"] in _size_commands(app)) is ask
+
+
+@pytest.mark.parametrize("was_running", [False, True])
+def test_context_size_cancel_removes_only_new_containers(
+    settings: Settings, runner: FakeRunner, project: Project, was_running: bool
+) -> None:
+    app = _size_app(settings, runner, "mismatch", stored=100, server=200)
+    with pytest.raises(CcxError, match="Cancelled"):
+        app.check_context_size(project, lambda size: None, ask=False, was_running=was_running)
+    assert app.docker.remove.called is not was_running
+    assert _size_commands(app) == [["check", "org/m"]]
+
+
+@pytest.mark.parametrize("state", ["mismatch", "kept"])
+def test_context_size_unattended_only_notifies(
+    settings: Settings,
+    runner: FakeRunner,
+    project: Project,
+    capsys: pytest.CaptureFixture[str],
+    state: str,
+) -> None:
+    app = _size_app(settings, runner, state, stored=100, server=200)
+    app.check_context_size(project, None, ask=False)
+    error = capsys.readouterr().err
+    assert "100" in error and "200" in error
+    assert _size_commands(app) == [["check", "org/m"]]
+
+
+def test_context_size_check_never_blocks_opening(
+    settings: Settings, runner: FakeRunner, project: Project
+) -> None:
+    app = _size_app(settings, runner, "ok")
+    app.docker.exec.side_effect = CcxError("failed")
+    app.check_context_size(project, None, ask=True)
+    settings.values["INFERENCE_MODEL"] = ""
+    app.docker.exec.reset_mock()
+    app.check_context_size(project, None, ask=True)
+    app.docker.exec.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "size,answer,expected",
+    [
+        (ContextSize("m", 200, 100), "\nserver\n", 100),
+        (ContextSize("m", 200, 100), "stored\n", 200),
+        (ContextSize("m", 200, 100), "cancel\n", None),
+        (ContextSize("m", 200, 100), "", None),
+        (ContextSize("m", None, None), "0\nabc\n5000\n", 5000),
+        (ContextSize("m", None, None), "", None),
+    ],
+)
+def test_cli_context_size_prompt(size: ContextSize, answer: str, expected: int | None) -> None:
+    results: list[int | None] = []
+    command = click.command()(lambda: results.append(ask_context_size(size)))
+    CliRunner().invoke(command, input=answer)
+    assert results == [expected]
+
+
+@pytest.mark.parametrize("args,terminal", [([], True), (["--no-interactive"], True), ([], False)])
+def test_cli_context_size_callback_needs_a_terminal(
+    settings: Settings, project: Project, args: list[str], terminal: bool
+) -> None:
+    with (
+        patch("ccx.cli.Application") as ctor,
+        patch("ccx.cli.has_terminal", return_value=terminal),
+        patch("ccx.cli.watch.start"),
+    ):
+        ctor.return_value.open.return_value = project
+        CliRunner().invoke(cli, ["--home", str(settings.home), "open", str(project.path), *args])
+        kwargs = ctor.return_value.open.call_args.kwargs
+    expected = terminal and not args
+    assert (kwargs["on_context_size"] is ask_context_size) is expected
+    assert (kwargs["on_output_limit"] is ask_output_limit) is expected
+
+
+OUTPUT = {"stored": 1000, "outputDefault": 500, "askOutput": True}
+
+
+def test_output_limit_is_asked_after_the_context_size(
+    settings: Settings, runner: FakeRunner, project: Project
+) -> None:
+    app = _size_app(settings, runner, "missing")
+    first = app.docker.exec.return_value
+    second = Result(json.dumps({"state": "ok", "server": None, **OUTPUT}))
+    app.docker.exec.side_effect = [first, Result(), second, Result()]
+    output = Mock(return_value=700)
+    app.check_context_size(project, lambda size: 1000, output, ask=True)
+    output.assert_called_once_with(OutputLimit("org/m", 1000, 500))
+    assert [command[0] for command in _size_commands(app)] == [
+        "check",
+        "set",
+        "check",
+        "set-output",
+    ]
+    assert _size_commands(app)[-1] == ["set-output", "org/m", "700"]
+
+
+@pytest.mark.parametrize("ask,terminal", [(False, True), (True, False)])
+def test_output_limit_not_asked(
+    settings: Settings, runner: FakeRunner, project: Project, ask: bool, terminal: bool
+) -> None:
+    app = _size_app(settings, runner, "ok", **OUTPUT)
+    output = Mock()
+    app.check_context_size(project, None, output if terminal else None, ask=ask)
+    output.assert_not_called()
+    assert _size_commands(app) == [["check", "org/m"]]
+
+
+def test_output_limit_cancel(settings: Settings, runner: FakeRunner, project: Project) -> None:
+    app = _size_app(settings, runner, "ok", **OUTPUT)
+    with pytest.raises(CcxError, match="Cancelled"):
+        app.check_context_size(project, None, lambda limit: None, ask=True)
+    app.docker.remove.assert_called_once_with(project)
+    assert _size_commands(app) == [["check", "org/m"]]
+
+
+@pytest.mark.parametrize("answer,expected", [("\n", 500), ("1000\n0\nx\n999\n", 999), ("", None)])
+def test_cli_output_limit_prompt(answer: str, expected: int | None) -> None:
+    results: list[int | None] = []
+    limit = OutputLimit("m", 1000, 500)
+    command = click.command()(lambda: results.append(ask_output_limit(limit)))
+    CliRunner().invoke(command, input=answer)
+    assert results == [expected]
+
+
+@pytest.mark.parametrize("failing,expected", [("set", 2), ("set-output", 4)])
+def test_failed_save_does_not_block_opening(
+    settings: Settings,
+    runner: FakeRunner,
+    project: Project,
+    capsys: pytest.CaptureFixture[str],
+    failing: str,
+    expected: int,
+) -> None:
+    app = _size_app(settings, runner, "missing")
+    first = app.docker.exec.return_value
+    second = Result(json.dumps({"state": "ok", "server": None, **OUTPUT}))
+    results = iter([first, second])
+
+    def execute(project: Project, args: list[str]) -> Result:
+        if args[2] == failing:
+            raise CcxError("disk full")
+        return next(results) if args[2] == "check" else Result()
+
+    app.docker.exec.side_effect = execute
+    app.check_context_size(project, lambda size: 1000, lambda limit: 700, ask=True)
+    assert "was not saved: disk full" in capsys.readouterr().err
+    assert len(_size_commands(app)) == expected
+    app.docker.remove.assert_not_called()
+
+
+def test_gateway_config_does_not_depend_on_agent_or_detection(
+    settings: Settings, runner: FakeRunner, project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A different config would recreate the containers and end a running session."""
+    settings.values["INFERENCE_MODEL"] = "m"
+    configs = set()
+    for agent in (None, Pi()):
+        for bifrost in (True, False):
+            catalog = Catalog((Model("m"),), bifrost)
+            monkeypatch.setattr("ccx.models.fetch_models", lambda settings, c=catalog: c)
+            app = Application(settings, runner, Mock())
+            app.provisioner.provision.return_value = Credentials("ccx_x:secret", "ccx_x")
+            app.docker.ensure = Mock()
+            app.open(project.path, agent=agent, prepare_only=True)
+            gateway = app.docker.ensure.call_args.kwargs["gateway"]
+            configs.add((gateway / "nginx.conf").read_text())
+    assert len(configs) == 1

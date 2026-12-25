@@ -17,13 +17,13 @@ description: Load when you need to understand the ccx codebase: its source layou
 - `agents.py` — `Agent` protocol, `AgentContext`, built-in `OpenCode` and `Pi`, and the `ccx.agents` entry point group.
 - `generated.py` — generated agent files, `runtime.env`, permission policy, `GUIDANCE`, shared agent links.
 - `policy.py` — egress policy loading, validation, and merging; adds the `INFERENCE_API_BASE_URL` host. `render.py` — Squid and nginx configuration from the policy.
-- `models.py` — loads the inference model list on the host and resolves the default model.
+- `models.py` — loads the inference model list on the host and resolves the default model; reads Bifrost's model details (`Catalog`, `Model`).
 - `provision.py` — per-project Milvus database, role, user, and stored credential.
 - `plugins.py` — imported OpenCode plugin snapshots, digests, and rendering.
 - `inspection.py` — `config show` report. `dependencies.py` — `deps status` report and build pin guard.
 - `semantic.py` — `ClaudeContext` host adapter: invoke MCP tools inside the container via `docker exec` + stdio MCP client.
 - `graph/` — Graphify adapter: `backend.py` (build/status/query/clear), `output.py` (ownership marker guard), `serve.py` (read-only MCP allowlist), `status.py`.
-- `runtime/` — Container-side entry points: `mcp_server.py` (FastMCP facade), `graph_build.py`, `clear_graph.py`, `transfer.py` (Milvus export/import), `state.py` (locks, paths, embedding identity), `prepare_home.py` (OpenCode config seeding), `netcheck.py` (`ccx verify` checks), `*.mjs` (Claude Context adapter, Pi extensions).
+- `runtime/` — Container-side entry points: `mcp_server.py` (FastMCP facade), `graph_build.py`, `clear_graph.py`, `transfer.py` (Milvus export/import), `state.py` (locks, paths, embedding identity), `prepare_home.py` (OpenCode config seeding), `netcheck.py` (`ccx verify` checks), `*.mjs` (Claude Context adapter, Pi extensions), `context-sizes/` (OpenCode plugin and store for model context sizes).
 - `watch.py` — Native file watcher: observer queue + debounce foreground loop, one watcher per project; exits when the project container is gone.
 - `transfer.py` — Host-side ZIP bundle creation/validation for export/import.
 - `mcp_client.py` — stdio MCP client session and error wrapping.

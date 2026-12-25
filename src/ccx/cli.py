@@ -16,7 +16,7 @@ from ccx.config import Settings, resolve_home
 from ccx.errors import CcxError
 from ccx.generated import PLUGIN
 from ccx.inspection import describe, inspect_config
-from ccx.service import Application, EmbeddingDecision
+from ccx.service import Application, ContextSize, EmbeddingDecision, OutputLimit
 
 
 def emit(value: Any) -> None:
@@ -232,6 +232,41 @@ def ask_embedding_change(reason: str) -> EmbeddingDecision:
     return answer
 
 
+def ask_context_size(size: ContextSize) -> int | None:
+    try:
+        if size.stored is None or size.server is None:
+            click.echo(f"The inference server reports no context size for {size.model}.")
+            return int(
+                click.prompt("Context size in tokens", type=click.IntRange(1, 1_000_000_000))
+            )
+        click.echo(
+            f"{size.model}: the stored context size is {size.stored} tokens, but the inference "
+            f"server reports {size.server}.\n"
+            f"  server  Use {size.server}\n"
+            f"  stored  Keep {size.stored}"
+            + (" (long requests may fail)" if size.stored > size.server else "")
+            + "\n  cancel  Stop without a change"
+        )
+        answer = click.prompt("Choose", type=click.Choice(["server", "stored", "cancel"]))
+    except click.Abort:
+        click.echo()
+        return None
+    return {"server": size.server, "stored": size.stored}.get(answer)
+
+
+def ask_output_limit(limit: OutputLimit) -> int | None:
+    click.echo(
+        f"The inference server reports no output limit for {limit.model}. "
+        f"It must be below the context size of {limit.context} tokens."
+    )
+    try:
+        limits = click.IntRange(1, limit.context - 1)
+        return int(click.prompt("Output limit in tokens", type=limits, default=limit.default))
+    except click.Abort:
+        click.echo()
+        return None
+
+
 @cli.command("open")
 @click.argument("path", type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.option("--agent", type=click.Choice(agent_names()), default="opencode", show_default=True)
@@ -291,7 +326,8 @@ def open_project(
         skipped = decision == "skip"
         return decision
 
-    can_decide = reindex_on_change or (not no_interactive and has_terminal())
+    can_ask = not no_interactive and has_terminal()
+    can_decide = reindex_on_change or can_ask
     project = app.open(
         path,
         graph=graph,
@@ -299,6 +335,8 @@ def open_project(
         prepare_only=prepare_only,
         agent=harness,
         on_embedding_change=decide if can_decide else None,
+        on_context_size=ask_context_size if can_ask else None,
+        on_output_limit=ask_output_limit if can_ask else None,
     )
     click.echo(f"Project: {project.slug}")
     if skipped:
