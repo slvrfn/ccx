@@ -5,11 +5,11 @@ import pytest
 from filelock import FileLock
 
 from ccx import plugins
-from ccx.agents import Pi
 from ccx.config import Settings
 from ccx.errors import CcxError
 from ccx.generated import PLUGIN, write_project_files
 from ccx.project import Project, ProjectStore
+from tests.conftest import StubAgent
 
 
 def test_lifecycle(settings: Settings, project: Project, tmp_path: Path) -> None:
@@ -28,8 +28,7 @@ def test_lifecycle(settings: Settings, project: Project, tmp_path: Path) -> None
 
     assert status() == "pending add"
     server = {"command": ["test"], "timeout": 1000}
-    settings.values["INFERENCE_MODEL"] = "fixture"
-    write_project_files(settings, project, state, server, server, Pi())
+    write_project_files(settings, project, state, server, server, StubAgent())
     dst = state / "agent/opencode/plugins/ccx-user-demo.js"
     assert not dst.exists()
     for _ in range(2):

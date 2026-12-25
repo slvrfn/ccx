@@ -1,6 +1,6 @@
 # Code Context CLI
 
-`ccx` provides a local development environment combining OpenCode or Pi, Claude Context
+`ccx` provides a local development environment combining OpenCode, Claude Context
 semantic search, and Graphify code graphs. This README is the user guide and command
 reference for version `0.1.0`; the commands and defaults below match the supplied
 implementation, not hypothetical upstream features.
@@ -55,7 +55,6 @@ implementations by meaning, and use the graph to explore structural relationship
 | Component | Role | When it is used |
 | --- | --- | --- |
 | OpenCode | Default interactive coding assistant | `ccx open .` |
-| Pi | Alternative assistant with web search and research subagents | `ccx open . --agent pi` |
 | Claude Context | Code chunks, embeddings, and semantic search | Indexing and `ccx search` |
 | Graphify | Structural graph, communities, and reports | Enabled by default; optional per project |
 | Milvus | Stores semantic vectors | Shared by registered projects, with separate collections |
@@ -380,25 +379,10 @@ ccx deps status --check
 
 ## Opening and configuring projects
 
-Choose `ccx open . --agent pi` for Pi or leave off `--agent` for OpenCode.
-Both use the same project container, configured inference endpoint, and indexes.
-Switching agents does not require a full reindex. Stop any running ccx watcher
-before reopening the project.
-
-The image includes [Pi 1.7.0](https://www.npmjs.com/package/@earendil-works/pi-coding-agent/v/1.7.0).
-Its ccx tools expose semantic search and indexing status plus read-only graph
-tools when Graphify is enabled. Ask Pi to search the web or delegate a review;
-no extension installation is required. Web search sends the query to
-[Exa's hosted MCP service](https://docs.exa.ai/reference/exa-mcp). It
-is registered only when your egress policy allows `mcp.exa.ai` (add it in a local
-overlay), and it is subject to the public service's rate limits.
-Keep secrets and private code out of search queries. The `subagent` tool runs
-a fresh, non-persistent Pi session using the same inference endpoint and working
-directory, with research tools but no shell, edits, or further delegation.
-Use ccx commands for index mutations. Pi's main session is a coding harness
-with shell and write access, not an OpenCode-style approval sandbox.
-
-To support another harness, implement the [Agent adapter interface](docs/agents.md).
+`ccx open .` starts OpenCode, the built-in agent. To use another harness, implement the
+[Agent adapter interface](docs/agents.md) and select it with `--agent NAME`. All agents use
+the same project container, configured inference endpoint, and indexes, so switching agents
+does not require a full reindex. Stop any running ccx watcher before reopening the project.
 
 ### `ccx open PATH [OPTIONS]`
 
@@ -516,7 +500,7 @@ ccx plugin remove review
 - **`list`** shows `pending add`, `pending update`, `pending removal`, or `rendered`.
   It covers CCX-managed plugins only and does not prove that OpenCode loaded one.
 - **Trust:** ccx never runs plugin code on the host, but a plugin has the agent's
-  access to the workspace. Pi does not use OpenCode plugins.
+  access to the workspace. Other agents do not use OpenCode plugins.
 
 See [OpenCode plugins](docs/guides/opencode-plugins.md) for the full walkthrough.
 
@@ -903,7 +887,7 @@ is left out of the list.
 | Empty | Several models | OpenCode offers all models and uses its own selection |
 | Empty | Not available | `ccx open` stops before it changes any container |
 
-Pi and `GRAPHIFY_SEMANTIC_EXTRACTION=true` need one model. If `INFERENCE_MODEL` is
+`GRAPHIFY_SEMANTIC_EXTRACTION=true` needs one model. If `INFERENCE_MODEL` is
 empty and several models are listed, `ccx open` stops and asks you to set it.
 
 #### Bifrost endpoints
@@ -931,8 +915,8 @@ at `ccx open`, and OpenCode checks the selected model at startup and when you sw
 | Nothing | Nothing | Bifrost only: you enter a size |
 
 If you keep a stored size that differs, later checks only show a notice until the server's
-value changes. Without a terminal, `ccx open` prints a warning and changes nothing. Pi is
-not included in the OpenCode checks; it always uses 32,768 tokens.
+value changes. Without a terminal, `ccx open` prints a warning and changes nothing. Other
+agents are not included in these checks.
 
 The output limit is the most that a model can write in one reply. If Bifrost reports none,
 ccx asks once per model, with a default filled in: 32,000 tokens, or half the context size if

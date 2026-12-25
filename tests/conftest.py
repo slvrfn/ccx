@@ -14,7 +14,9 @@ if _SRC_ROOT in sys.path:
     sys.path.remove(_SRC_ROOT)
 sys.path.insert(0, _SRC_ROOT)
 
+from ccx.agents import AgentContext  # noqa: E402
 from ccx.config import Settings, asset_root  # noqa: E402
+from ccx.io import write_json  # noqa: E402
 from ccx.models import Catalog, Model  # noqa: E402
 from ccx.process import Result  # noqa: E402
 from ccx.project import Project  # noqa: E402
@@ -72,6 +74,19 @@ def listed_models(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         "ccx.models.fetch_models", lambda settings: Catalog(tuple(map(Model, models)))
     )
     return models
+
+
+class StubAgent:
+    """A third-party adapter, as docs/agents.md describes. OpenCode is the only built-in."""
+
+    context: AgentContext | None = None
+
+    def configure(self, context: AgentContext) -> None:
+        self.context = context
+        write_json(context.state / "stub.json", {"mcpServers": context.servers})
+
+    def command(self, settings: Settings, project: Project) -> list[str]:
+        return ["stub"]
 
 
 class FakeRunner:

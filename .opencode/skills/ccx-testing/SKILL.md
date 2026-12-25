@@ -31,7 +31,6 @@ Guidance for testing `ccx` (`code-context-cli`).
 - `test_service_cli.py` — CLI command registration/help, refresh orchestration, failure isolation (semantic failure doesn't skip graph), full-reindex approval.
 - `test_graphify_integration.py` — real Graphify extract/update/query (`CCX_TEST_GRAPHIFY=1`).
 - `test_semantic_integration.py` — real Claude Context adapter on Milvus Lite (`CCX_TEST_SEMANTIC=1`).
-- `test_pi_smoke.py` — real Pi round trip; skips without `pi` on `PATH`.
 - `test_generated_docker.py` — generated config, Docker argv, stack reuse, shared agents.
 - `test_policy.py`, `test_service_network.py` — egress policy, rendering, provisioning, `verify`, `close`. Squid/nginx parse tests skip without the binaries.
 - `test_agents.py`, `test_plugins.py`, `test_dependencies.py`, `test_check_pins.py`, `test_config_project.py` — adapters, plugins, reports, pins, settings.

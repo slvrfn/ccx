@@ -7,13 +7,9 @@ from typing import Any, Protocol, cast
 
 from ccx.config import Settings
 from ccx.errors import CcxError
-from ccx.graph.serve import READ_TOOLS
-from ccx.io import write_json
 from ccx.models import Catalog
 from ccx.policy import Policy
 from ccx.project import Project
-
-WEB_SEARCH_HOST = "mcp.exa.ai"
 
 
 @dataclass(frozen=True)
@@ -44,64 +40,7 @@ class OpenCode:
         return ["opencode", project.mount]
 
 
-class Pi:
-    def configure(self, context: AgentContext) -> None:
-        if not context.settings.get("INFERENCE_MODEL"):
-            raise CcxError(
-                "Pi needs one model, and the inference endpoint lists several. Set INFERENCE_MODEL."
-            )
-        servers: dict[str, Any] = {}
-        for name, server in context.servers.items():
-            command, *args = server["command"]
-            allowed = READ_TOOLS if name == "graphify" else ("search_code", "get_indexing_status")
-            servers[name] = {
-                "command": command,
-                "args": args,
-                "timeout": server["timeout"] / 1000,
-                "exposure": "hidden",
-                "toolExposure": dict.fromkeys(allowed, "direct"),
-                "env": {
-                    k: "${" + k + "}"
-                    for k in (
-                        "PYTHONPATH",
-                        "CCX_PROJECT_PATH",
-                        "CCX_GRAPH_OUT",
-                        "CCX_INDEX_TIMEOUT",
-                        "EMBEDDING_PROVIDER",
-                        "EMBEDDING_MODEL",
-                        "SAME_EMBEDDING_COSINE",
-                        "OPENAI_BASE_URL",
-                        "OPENAI_API_KEY",
-                        "MILVUS_ADDRESS",
-                        "HYBRID_MODE",
-                    )
-                },
-            }
-        # Web search reaches a public host through the egress proxy. Register it only
-        # when a local overlay allows that host, so a normal session has no denied request.
-        if context.allows(WEB_SEARCH_HOST):
-            servers["web"] = {
-                "url": f"https://{WEB_SEARCH_HOST}/mcp?tools=web_search_exa",
-                "exposure": "hidden",
-                "toolExposure": {"web_search_exa": "direct"},
-            }
-        write_json(context.state / "pi-servers.json", servers)
-
-    def command(self, settings: Settings, project: Project) -> list[str]:
-        return [
-            "pi",
-            "-e",
-            "/opt/ccx/ccx/runtime/pi-context.mjs",
-            "-e",
-            "/opt/ccx/ccx/runtime/pi-subagent.mjs",
-            "--model",
-            "ccx/" + settings.get("INFERENCE_MODEL"),
-            "--append-system-prompt",
-            "/ccx-config/CONTEXT.md",
-        ]
-
-
-BUILTINS: dict[str, type[Agent]] = {"opencode": OpenCode, "pi": Pi}
+BUILTINS: dict[str, type[Agent]] = {"opencode": OpenCode}
 
 
 def agent_names() -> list[str]:

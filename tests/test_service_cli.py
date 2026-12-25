@@ -8,7 +8,6 @@ import click
 import pytest
 from click.testing import CliRunner
 
-from ccx.agents import Pi
 from ccx.cli import ask_context_size, ask_output_limit, cli
 from ccx.config import Settings
 from ccx.errors import CcxError
@@ -17,7 +16,7 @@ from ccx.process import Result
 from ccx.project import Project
 from ccx.provision import Credentials
 from ccx.service import Application, ContextSize, OutputLimit
-from tests.conftest import FakeRunner
+from tests.conftest import FakeRunner, StubAgent
 
 
 def test_baseline(settings: Settings, project: Project, runner: FakeRunner) -> None:
@@ -45,8 +44,7 @@ def test_baseline(settings: Settings, project: Project, runner: FakeRunner) -> N
     native = project.path / ".opencode/plugins/own.js"
     native.parent.mkdir(parents=True)
     native.write_text("mine")
-    settings.values["INFERENCE_MODEL"] = "fixture"
-    for name, agent in [("pi", Pi()), ("opencode", None)]:
+    for name, agent in [("stub", StubAgent()), ("opencode", None)]:
         state = settings.home / name
         server = {"command": ["demo"], "timeout": 1000}
         write_project_files(settings, project, state, server, server, agent)
@@ -711,7 +709,7 @@ def test_gateway_config_does_not_depend_on_agent_or_detection(
     """A different config would recreate the containers and end a running session."""
     settings.values["INFERENCE_MODEL"] = "m"
     configs = set()
-    for agent in (None, Pi()):
+    for agent in (None, StubAgent()):
         for bifrost in (True, False):
             catalog = Catalog((Model("m"),), bifrost)
             monkeypatch.setattr("ccx.models.fetch_models", lambda settings, c=catalog: c)

@@ -35,7 +35,6 @@ Guidance for reviewing changes to `ccx` (`code-context-cli`). Use this alongside
 ## Version-pinning discipline
 
 - Pinned versions in `.env.example` / config: `CLAUDE_CONTEXT_VERSION` (0.1.15), `GRAPHIFY_VERSION` (0.9.83), `OPENCODE_IMAGE`, Milvus/etcd/MinIO/Attu images, and the digest-pinned proxy and gateway images. `scripts/check-pins.py` checks the first three.
-- The Pi version is pinned in the Dockerfile only.
 - Changing package versions alone fails the image build; update adapter, locks, image guards, contracts, and tests together.
 - `scripts/check-upstream.mjs` verifies expected exports of the pinned Node adapter.
 - `scripts/lock.sh` regenerates host/runtime/npm dependency locks.
@@ -50,7 +49,7 @@ Guidance for reviewing changes to `ccx` (`code-context-cli`). Use this alongside
 
 - `tests/conftest.py`: `FakeRunner` captures `docker` command argv + environments; `settings` and `project` fixtures.
 - `test_service_cli.py` mocks `app.semantic.build` / `app.graph.build`; verifies orchestration without Docker.
-- Integration tests (`test_graphify_integration.py`, `test_semantic_integration.py`) are opt-in. `test_pi_smoke.py` and the proxy parser tests skip when their binaries are missing.
+- Integration tests (`test_graphify_integration.py`, `test_semantic_integration.py`) are opt-in. The proxy parser tests skip when their binaries are missing.
 - Run unit suite: `uv run pytest`. Full verification: `./scripts/test.sh`.
 
 ## Review questions for each PR

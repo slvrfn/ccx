@@ -144,7 +144,6 @@ http_hosts:
   - host: registry.npmjs.org     # npm install, and the OpenCode upgrade check
   - host: github.com             # git clone and fetch over HTTPS
   - host: codeload.github.com
-  - host: mcp.exa.ai             # Pi web search (registered only if allowed)
   - host: artifacts.example.corp
     ports: [443, 8443]
 tcp_services:

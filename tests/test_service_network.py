@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
-from ccx.agents import Pi
+from ccx.agents import AgentContext
 from ccx.cli import cli
 from ccx.config import Settings
 from ccx.errors import CcxError
@@ -14,7 +14,13 @@ from ccx.project import Project
 from ccx.provision import Credentials
 from ccx.runtime import netcheck
 from ccx.service import Application
-from tests.conftest import FakeRunner
+from tests.conftest import FakeRunner, StubAgent
+
+
+class NeedsModel(StubAgent):
+    def configure(self, context: AgentContext) -> None:
+        if not context.settings.get("INFERENCE_MODEL"):
+            raise CcxError("Set INFERENCE_MODEL.")
 
 
 class FakeProvisioner:
@@ -112,14 +118,16 @@ def test_open_offers_listed_models(
 
 def test_open_uses_the_only_listed_model(settings: Settings, project: Project) -> None:
     app = app_for(settings, ScriptedRunner(GOOD))
-    app.open(project.path, prepare_only=True, graph=False, agent=Pi())
+    app.open(project.path, prepare_only=True, graph=False)
     state = app.store.directory(project)
     assert "CCX_INFERENCE_MODEL=listed-model\n" in (state / "runtime.env").read_text()
+    config = json.loads((state / "agent/opencode.json").read_text())
+    assert config["model"] == "ccx/listed-model"
     # The CLI builds the launch command from app.settings.
-    assert "ccx/listed-model" in Pi().command(app.settings, project)
+    assert app.settings.get("INFERENCE_MODEL") == "listed-model"
 
 
-@pytest.mark.parametrize("case", ["pi", "graphify", "empty"])
+@pytest.mark.parametrize("case", ["adapter", "graphify", "empty"])
 def test_missing_model_stops_before_docker(
     settings: Settings,
     project: Project,
@@ -137,7 +145,7 @@ def test_missing_model_stops_before_docker(
             project.path,
             prepare_only=True,
             graph=case == "graphify",
-            agent=Pi() if case == "pi" else None,
+            agent=NeedsModel() if case == "adapter" else None,
         )
     assert runner.calls == []
 

@@ -41,8 +41,7 @@ trusted code on the host; only install adapters you trust. Built-in names are re
 `--no-interactive`. It must be idempotent. `context.state`
 (`projects/<slug>/agent/` on the host) is mounted read-only at `/ccx-config`; write namespaced config there, not into user-owned
 harness files. `context.allows(host, port)` reports whether the project's egress
-policy permits a host; use it before registering a remote server, as the Pi
-adapter does for web search. Only enabled servers are supplied. Their command arrays use
+policy permits a host; use it before registering a remote server. Only enabled servers are supplied. Their command arrays use
 container paths and timeouts are milliseconds. Translate units, forward the
 required runtime environment for stdio children, and restrict or gate mutations
 according to the harness's permissions model. The example shows configuration
@@ -51,7 +50,7 @@ shape only, not a permission policy.
 `context.catalog.models` holds the models that the inference endpoint lists. The default model is
 `context.settings.get("INFERENCE_MODEL")`. It is empty if the user set none and the
 endpoint lists several; then `CCX_INFERENCE_MODEL` is empty too. Raise `CcxError` in
-`configure` if the harness needs a default, as the Pi adapter does.
+`configure` if the harness needs a default.
 
 `command` runs only for interactive opening. Return arguments, not shell text;
 Docker sets the working directory to `project.mount`. Point the harness at
@@ -59,4 +58,5 @@ Docker sets the working directory to `project.mount`. Point the harness at
 `CCX_INFERENCE_MODEL`, and `CCX_INFERENCE_API_KEY`. The key is a placeholder: the
 service gateway adds the real credential, which never enters the container. When the
 command returns successfully, ccx stops the watcher and removes the project containers
-unless `--keep-alive` was given. See `src/ccx/agents.py` for both built-ins.
+unless `--keep-alive` was given. See `src/ccx/agents.py` for the built-in
+OpenCode adapter.

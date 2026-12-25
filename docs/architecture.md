@@ -187,7 +187,7 @@ interactive session unless `--keep-alive` is given.
 | `ccx-<slug>-int` | Docker `--internal` network | No default route, no external DNS |
 | `ccx-<slug>-proxy` (Squid) | int (alias `egress-proxy`), `ccx-egress` | HTTPS `CONNECT` to listed hosts only |
 | `ccx-<slug>-gw` (nginx) | int (one alias per route), `ccx-egress`, and `context-net` in local mode | Model endpoints, Milvus, `tcp_services` |
-| `ccx-<slug>` (agent) | int only | OpenCode or Pi, MCP servers, project tools |
+| `ccx-<slug>` (agent) | int only | OpenCode, MCP servers, project tools |
 
 The agent runs with `--dns 127.0.0.1`, so public names do not resolve. Docker's
 embedded DNS still resolves the aliases on the internal network. The agent has
@@ -376,7 +376,7 @@ stubs in `src/ccx/provision.py`. A remote owner supplies a package with the
 entry point group `ccx.provisioners`, name `remote`. Until then, remote mode
 stops with a clear error.
 
-### OpenCode and Pi outbound calls
+### OpenCode outbound calls
 
 For OpenCode, ccx sets `autoupdate: false` and `share: "disabled"` in
 `opencode.json`, and `OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_SHARE`,
@@ -388,10 +388,6 @@ own state there. Each open replaces it with a copy of the read-only
 `/ccx-config/opencode`, then `ccx.runtime.prepare_home` adds a `package.json` that
 pins `@opencode/plugin` to the image's OpenCode version and an empty `node_modules`,
 so that OpenCode skips the install.
-
-For Pi 1.7.0, `PI_OFFLINE=1` stops version checks and model catalog refreshes,
-and `PI_SKIP_VERSION_CHECK=1` is also set. Pi honors `HTTP_PROXY`. The Exa web
-search server is registered only if the policy allows `mcp.exa.ai:443`.
 
 Node tools use the proxy through `NODE_USE_ENV_PROXY=1`. `NO_PROXY` lists the
 gateway aliases, `egress-proxy`, and localhost.

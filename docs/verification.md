@@ -23,7 +23,6 @@ endpoint. Use disposable, non-sensitive code.
 | --- | --- |
 | `tests/test_graphify_integration.py` | `CCX_TEST_GRAPHIFY=1`; set by `test-integrations.sh` |
 | `tests/test_semantic_integration.py` | `CCX_TEST_SEMANTIC=1`; set by `test-integrations.sh` |
-| `tests/test_pi_smoke.py` | `pi` is on `PATH` |
 | `tests/test_gitlab_ci.py` | `.gitlab-ci.yml` exists |
 | `test_squid_parses_rendered_config`, `test_nginx_parses_rendered_config` | `squid` or `nginx` is on `PATH`; `CCX_REQUIRE_PROXY_PARSERS=1` makes a missing parser fail instead of skip |
 
@@ -84,7 +83,7 @@ host before relying on a build:
   architecture.
 - Milvus access control, the `dbname` header, and the first root password change.
 - Import into standalone Milvus through the project gateway.
-- The interactive OpenCode and Pi sessions, tool approvals, and plugin loading; see
+- The interactive OpenCode session, tool approvals, and plugin loading; see
   [OpenCode plugins](guides/opencode-plugins.md).
 - `uv sync`, tests, and `git commit` inside the read-only agent container.
 - Your inference and embedding endpoints, and retrieval quality. Switch

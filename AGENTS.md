@@ -7,7 +7,7 @@ user guide is `README.md` and operational details live in `docs/`.
 ## Project
 
 `ccx` is a local development tool (Python 3.12, Click, hatchling) that combines
-a coding agent (OpenCode by default, or Pi), Claude Context semantic search, and
+a coding agent (OpenCode, or an installed adapter), Claude Context semantic search, and
 Graphify code graphs. It is
 installed as an isolated `uv` tool (`scripts/install.sh`) and exposes the
 `ccx = "ccx.cli:main"` console script. Version: `0.1.0`, set in
@@ -104,7 +104,7 @@ The default pytest suite does not require Docker or model services.
 ## Generated files
 
 Do not expect hand edits to survive `ccx open` for: `opencode.json`,
-`pi-servers.json`, `runtime.env`, `CONTEXT.md`, `proxy/`, and `graphify-out/`, or for
+`runtime.env`, `CONTEXT.md`, `proxy/`, and `graphify-out/`, or for
 the `ccx-context` skill and plugin. All except `graphify-out/` are in the ccx app
 home, not the repository. Review generated changes like any other
 project file.

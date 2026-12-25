@@ -27,9 +27,7 @@ COPY src/ccx/assets/package.json src/ccx/assets/package-lock.json ./
 RUN test "$CLAUDE_CONTEXT_VERSION" = "0.1.15" \
  && npm ci --omit=dev \
  && npm install -g "@opencode/cli@$(cat /tmp/opencode-version)" \
- && test "$(opencode --version)" = "opencode v$(cat /tmp/opencode-version)" \
- && npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.7.0 \
- && test "$(pi --version)" = "1.7.0"
+ && test "$(opencode --version)" = "opencode v$(cat /tmp/opencode-version)"
 COPY src/ccx/assets/requirements-container.txt ./
 RUN test "$GRAPHIFY_VERSION" = "0.9.83" \
  && uv venv /opt/venv \

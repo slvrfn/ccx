@@ -251,7 +251,6 @@ def test_proxy_and_outbound_settings(settings: Settings, project: Project, tmp_p
     assert values["OPENCODE_DISABLE_SHARE"] == "true"
     assert values["OPENCODE_DISABLE_MODELS_FETCH"] == "true"
     assert values["OPENCODE_CONFIG_DIR"] == "/home/ccx/.config/ccx-opencode"
-    assert values["PI_OFFLINE"] == "1"
     config = json.loads((state / "agent/opencode.json").read_text())
     assert config["autoupdate"] is False
     assert config["share"] == "disabled"

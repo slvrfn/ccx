@@ -106,7 +106,7 @@ def test_repository_has_no_other_policy_files() -> None:
         if ".venv" in path.parts or not path.is_file() or path.suffix not in (".yaml", ".yml"):
             continue
         text = path.read_text()
-        assert "registry.npmjs.org" not in text and "mcp.exa.ai" not in text, path
+        assert "registry.npmjs.org" not in text, path
 
 
 def test_merge_order_and_first_source_wins(settings: Settings, project: Project) -> None:

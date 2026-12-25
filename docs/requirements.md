@@ -8,7 +8,7 @@ What ccx must do, where it is implemented, and how it is checked. See
 | Shared Milvus, MinIO, etcd; optional Attu | `src/ccx/assets/compose.yaml`, `Docker.platform_up` | Compose shape tests; live smoke required |
 | Stable per-project isolation | `Project`, `ProjectStore`, Docker binds/volumes | Identity and command-contract tests |
 | OpenCode as the default agent | Official version stage + matching npm release | Image version assertion; Docker build required |
-| Other agents | `agents.py` adapter protocol; built-in Pi; `ccx.agents` entry points | Adapter tests; Pi round trip when `pi` is installed |
+| Other agents | `agents.py` adapter protocol; `ccx.agents` entry points | Adapter tests |
 | Separate inference and embedding services | `Settings`, `generated.py` | Config tests |
 | Required CLI commands | `cli.py` | CLI registration/help tests |
 | First semantic index and incremental refresh | Python MCP facade and pinned JS seam | Facade tests; live Milvus smoke required |

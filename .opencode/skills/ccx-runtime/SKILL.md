@@ -1,6 +1,6 @@
 ---
 name: ccx-runtime
-description: Load when working with ccx's container-side runtime in src/ccx/runtime/: the FastMCP server, graph build, Milvus export/import, network checks, Pi extensions, or project state and locks.
+description: Load when working with ccx's container-side runtime in src/ccx/runtime/: the FastMCP server, graph build, Milvus export/import, network checks, or project state and locks.
 ---
 # ccx-runtime skill
 
@@ -30,7 +30,6 @@ Guidance for working with ccx's container-side runtime in `src/ccx/runtime/`. Th
 - `src/ccx/runtime/prepare_home.py` — run after each open; pins `@opencode/plugin` in `OPENCODE_CONFIG_DIR` so OpenCode skips its start-up install.
 - `src/ccx/runtime/netcheck.py` — isolation checks for `ccx verify`; prints one JSON object, never a credential.
 - `src/ccx/runtime/context-sizes/` — OpenCode plugin: `sizes.mjs` (store and comparison, also run by `ccx open`), `server.mjs` (applies limits), `tui.mjs` (dialogs, `/limits`), `rpc.mjs`.
-- `src/ccx/runtime/pi-context.mjs` / `pi-subagent.mjs` — Pi provider and MCP registration, and the read-only research `subagent` tool.
 - `src/ccx/mcp_client.py` — stdio MCP session with `result_text`, `session()`, `call()`; timeout and `ExceptionGroup`/timeout wrapping.
 
 ## Key behaviors
