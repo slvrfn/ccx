@@ -3,8 +3,9 @@ import stat
 from pathlib import Path
 
 import pytest
+from dotenv import dotenv_values
 
-from ccx.config import Settings
+from ccx.config import PROJECT_PINS, Settings
 from ccx.errors import CcxError
 from ccx.io import atomic_write, read_json, safe_child, write_json
 from ccx.project import Project, ProjectStore
@@ -45,7 +46,6 @@ def test_environment_precedence(settings: Settings, monkeypatch: pytest.MonkeyPa
         ("UV_HTTP_TIMEOUT", "0"),
         ("UV_HTTP_TIMEOUT", "nan"),
         ("UV_CONCURRENT_DOWNLOADS", "-1"),
-        ("OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS", "1.5"),
         ("UV_PROJECT_ENVIRONMENT", "/opt/venv"),
         ("UV_PROJECT_ENVIRONMENT", "/workspace/project/.venv"),
         ("UV_PROJECT_ENVIRONMENT", "/home/ccx/../outside"),
@@ -65,6 +65,7 @@ def test_environment_precedence(settings: Settings, monkeypatch: pytest.MonkeyPa
         ("CCX_CPUS", "0"),
         ("CCX_PROTECT_GIT_HOOKS", "sometimes"),
         ("CCX_AGENT_PERMISSIONS", "bogus"),
+        ("CCX_AGENT_DELEGATION", "bogus"),
         ("CCX_PROXY_IMAGE", "ubuntu/squid:latest"),
         ("CCX_GATEWAY_IMAGE", "nginx:alpine"),
         ("INFERENCE_API_KEY", 'key"; include /etc/passwd'),
@@ -102,6 +103,13 @@ def test_agent_permissions_must_be_permissive_or_strict(
     for value in ("permissive", "strict"):
         monkeypatch.setenv("CCX_AGENT_PERMISSIONS", value)
         assert Settings.load(tmp_path).get("CCX_AGENT_PERMISSIONS") == value
+
+
+def test_env_file_from_before_opencode_2_6_loads(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text("OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS=1800000\n")
+    settings = Settings.load(tmp_path)
+    assert settings.get("CCX_AGENT_DELEGATION") == "limited"
+    assert "OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS" in settings.check()["unknown_or_stale"]
 
 
 def test_base_url_override(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -169,6 +177,19 @@ def test_init_idempotent_preserves_secret(settings: Settings) -> None:
     assert (settings.home / ".env").read_text() == content
     assert settings.check() == {"missing": [], "unknown_or_stale": []}
     assert (settings.home / "src/ccx/runtime/upstream.mjs").exists()
+
+
+def test_init_leaves_project_pins_to_the_release(settings: Settings) -> None:
+    settings.initialize()
+    env = settings.home / ".env"
+    active = dotenv_values(env)
+    assert not set(PROJECT_PINS) & set(active)
+    assert "MILVUS_IMAGE" in active  # Shared services are upgraded separately.
+    for key in PROJECT_PINS:
+        assert f"\n# {key}={settings.get(key)}\n" in env.read_text()
+    assert Settings.load(settings.home).get("OPENCODE_IMAGE") == settings.get("OPENCODE_IMAGE")
+    env.write_text(env.read_text().replace("# OPENCODE_IMAGE=", "OPENCODE_IMAGE=my-"))
+    assert Settings.load(settings.home).get("OPENCODE_IMAGE").startswith("my-")
 
 
 def test_init_generates_distinct_secrets(settings: Settings) -> None:

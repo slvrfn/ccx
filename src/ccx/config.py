@@ -1,5 +1,6 @@
 """Configuration with explicit precedence: environment > .env > shipped defaults."""
 
+import hashlib
 import math
 import os
 import re
@@ -13,14 +14,61 @@ from dotenv import dotenv_values
 from dotenv.parser import parse_stream
 
 from ccx.errors import CcxError
-from ccx.io import atomic_write, safe_child
+from ccx.io import atomic_write, read_json, safe_child, write_json
 
 HEADER_SAFE = re.compile(r'[^\s"\\$;{}]*')
 GENERATED = "CHANGE_ME_GENERATED_ON_INIT"
+# Commented out in a new .env, so that projects follow the installed ccx release. The shared
+# service images stay active there: they hold data and are upgraded separately.
+PROJECT_PINS = (
+    "CLAUDE_CONTEXT_VERSION",
+    "GRAPHIFY_VERSION",
+    "OPENCODE_IMAGE",
+    "CCX_PROXY_IMAGE",
+    "CCX_GATEWAY_IMAGE",
+)
+TEMPLATE_RECORD = "templates.json"
 
 
 def asset_root() -> Path:
     return Path(str(files("ccx").joinpath("assets")))
+
+
+def templates() -> dict[str, Path]:
+    """Files that users may edit in the ccx home, with the shipped copy of each."""
+    root = asset_root()
+    names = ["compose.yaml", "Dockerfile", ".dockerignore", "milvus-user.yaml"]
+    names += [f"agents/{path.name}" for path in sorted((root / "agents").glob("*.md"))]
+    return {name: root / name for name in names}
+
+
+def _digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _template_record(home: Path) -> dict[str, str]:
+    """Digest of the shipped version that each home template is based on."""
+    try:
+        record = read_json(home / TEMPLATE_RECORD)
+    except CcxError:
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def template_changes(home: Path) -> tuple[list[str], list[str]]:
+    """Templates whose shipped version changed: unedited copies, and copies the user edited."""
+    record = _template_record(home)
+    replaceable: list[str] = []
+    edited: list[str] = []
+    for name, source in templates().items():
+        path = home / name
+        if not path.is_file():
+            continue
+        current, shipped = _digest(path), _digest(source)
+        if shipped in (current, record.get(name)):
+            continue
+        (replaceable if current == record.get(name) else edited).append(name)
+    return replaceable, edited
 
 
 def safe_home_root() -> Path:
@@ -107,11 +155,7 @@ class Settings:
         for key in ("MILVUS_PORT", "MINIO_CONSOLE_PORT", "ATTU_PORT"):
             if not valid_integer(result.get(key), 65535):
                 raise CcxError(f"{key} must be a port in 1..65535.")
-        for key in (
-            "UV_HTTP_TIMEOUT",
-            "UV_CONCURRENT_DOWNLOADS",
-            "OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS",
-        ):
+        for key in ("UV_HTTP_TIMEOUT", "UV_CONCURRENT_DOWNLOADS"):
             if not valid_integer(result.get(key)):
                 raise CcxError(f"{key} must be a positive integer.")
         if result.get("UV_LINK_MODE") not in ("copy", "hardlink", "clone"):
@@ -120,6 +164,8 @@ class Settings:
             )
         if result.get("CCX_AGENT_PERMISSIONS") not in ("permissive", "strict"):
             raise CcxError("CCX_AGENT_PERMISSIONS must be permissive or strict.")
+        if result.get("CCX_AGENT_DELEGATION") not in ("limited", "full"):
+            raise CcxError("CCX_AGENT_DELEGATION must be limited or full.")
         root = safe_home_root()
         for key in ("UV_CACHE_DIR", "UV_PROJECT_ENVIRONMENT"):
             path = Path(result.get(key))
@@ -233,32 +279,32 @@ class Settings:
             raise CcxError(f"Invalid {prefix}_API_BASE_URL; port must be in 1..65535.")
         return override.rstrip("/")
 
-    def initialize(self, force: bool = False) -> None:
-        self.home.mkdir(parents=True, exist_ok=True, mode=0o700)
-        for name in ("compose.yaml", "Dockerfile", ".dockerignore", "milvus-user.yaml"):
+    def install_templates(self, force: bool, update: bool) -> None:
+        """Create missing templates. update also replaces unedited old copies; force, all."""
+        record = _template_record(self.home)
+        replaceable, edited = template_changes(self.home)
+        for name, source in templates().items():
             dest = self.home / name
-            if force or not dest.exists():
-                file_src = asset_root() / name
-                shutil.copyfile(file_src, dest)
-                print(f"Copied {file_src} -> {dest}")
-        asset_agents_dir = asset_root() / "agents"
-        home_agents_dir = self.home / "agents"
+            if force or not dest.exists() or (update and name in replaceable):
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, dest)
+                print(f"Copied {source} -> {dest}")
+            elif update and name in edited:
+                print(f"Kept your edited {dest}; merge changes from {source} by hand.")
+            # Once reported, an edited copy counts as based on the shipped version.
+            if update or _digest(dest) == _digest(source):
+                record[name] = _digest(source)
+        write_json(self.home / TEMPLATE_RECORD, record)
 
-        if not home_agents_dir.exists():
-            home_agents_dir.mkdir(parents=True, exist_ok=True)
-            print(f"Created {home_agents_dir}")
-
-        for agent_file in asset_agents_dir.glob("*.md"):
-            dest = home_agents_dir / agent_file.name
-            if force or not dest.exists():
-                shutil.copyfile(agent_file, dest)
-                print(f"Copied {agent_file} -> {dest}")
-
+    def initialize(self, force: bool = False, update: bool = False) -> None:
+        self.home.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.install_templates(force, update)
         shutil.copyfile(asset_root() / ".env.example", self.home / ".env.example")
         template = (asset_root() / ".env.example").read_text()
         if not (self.home / ".env").exists():
             # One independent secret per generated key.
             text = re.sub(GENERATED, lambda _: generate_secret(), template)
+            text = re.sub(rf"^(?=(?:{'|'.join(PROJECT_PINS)})=)", "# ", text, flags=re.M)
             atomic_write(self.home / ".env", text)
         else:
             # Upgrades: add newly introduced generated secrets; never rewrite existing ones.
@@ -291,7 +337,8 @@ class Settings:
     def check(self) -> dict[str, list[str]]:
         defaults = set(dotenv_values(asset_root() / ".env.example"))
         active = set(dotenv_values(self.home / ".env"))
-        return {"missing": sorted(defaults - active), "unknown_or_stale": sorted(active - defaults)}
+        missing = defaults - active - set(PROJECT_PINS)
+        return {"missing": sorted(missing), "unknown_or_stale": sorted(active - defaults)}
 
 
 def valid_integer(value: str, maximum: int | None = None) -> bool:

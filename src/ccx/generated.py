@@ -24,11 +24,11 @@ OPENCODE_CONFIG_DIR = "/home/ccx/.config/ccx-opencode"
 # Outbound calls that ccx does not need. See docs/architecture.md.
 OPENCODE_FLAGS = {
     "OPENCODE_DISABLE_AUTOUPDATE": "true",
-    "OPENCODE_DISABLE_SHARE": "true",
     "OPENCODE_DISABLE_MODELS_FETCH": "true",
-    "OPENCODE_DISABLE_LSP_DOWNLOAD": "true",
-    "OPENCODE_DISABLE_DEFAULT_PLUGINS": "true",
 }
+# Built-in plugin with the tools that create and prompt other sessions. They never request a
+# permission, so an "ask" rule has no effect on them.
+CROSS_SESSION_PLUGIN = "opencode.tool.cross-session"
 LEGACY_FILES = ("opencode.json", "CONTEXT.md")
 
 GUIDANCE = """THIS CODEBASE HAS TWO PRE-BUILT MCP TOOLS THAT ARE ALREADY CONNECTED AND COST NO EXTRA MODEL COMPUTE: USE THEM BEFORE GREPPING OR READING MANY FILES TO UNDERSTAND THE CODEBASE. The claude-context MCP server exposes a pre-built semantic index (tools search_code, get_indexing_status, index_codebase). The graphify MCP server exposes a pre-built code graph (tools query_graph, get_node, get_neighbors, get_community, god_nodes, graph_stats, shortest_path). Consult them first.
@@ -179,6 +179,22 @@ def opencode_config(
     }
 
 
+def managed_config(settings: Settings) -> dict[str, Any]:
+    """OpenCode's managed settings, mounted at /etc/opencode.
+
+    OpenCode loads them after the repository's own config, so a repository cannot undo them.
+    """
+    config: dict[str, Any] = {"$schema": "https://opencode.ai/config.json"}
+    # Anything but an explicit "full" stays limited.
+    if settings.values.get("CCX_AGENT_DELEGATION") != "full":
+        config |= {
+            "automations": False,
+            "experimental": {"subagent_depth": 1},
+            "plugins": [f"-{CROSS_SESSION_PLUGIN}"],
+        }
+    return config
+
+
 def write_project_files(
     settings: Settings,
     project: Project,
@@ -252,7 +268,6 @@ def write_project_files(
         "UV_HTTP_TIMEOUT",
         "UV_CONCURRENT_DOWNLOADS",
         "UV_LINK_MODE",
-        "OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS",
     ):
         values[key] = settings.get(key)
     # Cache and project paths were validated by settings.load(); forward them
@@ -279,6 +294,7 @@ def write_opencode_files(context: AgentContext) -> None:
             context.catalog if context.catalog.models else None,
         ),
     )
+    write_json(context.state / "managed/opencode.json", managed_config(context.settings))
     # OPENCODE_CONFIG_DIR is read-only in the container, so OpenCode skips its
     # dependency install there. Nothing is written to the repository's .opencode.
     base = context.state / "opencode"

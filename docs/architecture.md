@@ -129,10 +129,40 @@ mutation tools, and subagents that are not listed; it denies `rm -rf`, `rm -fr`,
 piping `curl` or `wget`, `webfetch`, and `websearch`. With `strict`, every tool that
 is not listed requires approval, and permissions use fully qualified OpenCode MCP
 names, not a blanket allow.
+`CCX_AGENT_DELEGATION=limited` (the default) sets `experimental.subagent_depth` to 1
+and `automations` to `false`, and turns off OpenCode's built-in
+`opencode.tool.cross-session` plugin. That plugin's tools create and prompt sessions
+without requesting a permission, so an `ask` rule would not cover them. `full` keeps
+OpenCode's defaults.
+
+OpenCode loads the file in `OPENCODE_CONFIG` first, then the repository's
+`opencode.json` and `.opencode/`, then the managed settings in `/etc/opencode`; later
+files win. The `limited` settings are therefore in `agent/managed/`, mounted read-only at
+`/etc/opencode`. The permission policy is in `opencode.json`, so a repository's config
+can still change it. Neither is a security boundary: an agent with shell access can start
+OpenCode with other settings. OpenCode's server can outlive the TUI in a container that
+is kept alive, so `CCX_AGENT_DELEGATION` and `CCX_AGENT_PERMISSIONS` are part of the
+stack hash, and a change recreates the containers.
+
 Configuration and plugin files use the documented OpenCode formats
 ([MCP configuration](https://opencode.ai/docs/mcp-servers/),
 [plugin API](https://opencode.ai/docs/plugins/)).
 `index_codebase` is auto-approved in both modes, including its `force` parameter.
+
+## Projects from an older ccx
+
+Each open writes `projects/<slug>/generated.json`: the ccx version, a digest of the
+installed package, and the shipped default settings. It holds no user values. On the next
+open, `updates.py` compares it with the installed ccx before anything is written, and
+`ccx open` asks before it continues. The digest is needed because two builds can have the
+same version. Generated files without a readable record count as older.
+
+`templates.json` in the ccx home holds the digest of the shipped version behind each
+editable template. A copy that still matches it was not edited and can be replaced; other
+copies are kept and reported once.
+
+Running an old project without an update is not supported: the host commands and the
+runtime in the image must come from the same ccx build.
 
 ## Docker runtime decision
 
@@ -379,15 +409,20 @@ stops with a clear error.
 ### OpenCode outbound calls
 
 For OpenCode, ccx sets `autoupdate: false` and `share: "disabled"` in
-`opencode.json`, and `OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_SHARE`,
-`OPENCODE_DISABLE_MODELS_FETCH`, `OPENCODE_DISABLE_LSP_DOWNLOAD`, and
-`OPENCODE_DISABLE_DEFAULT_PLUGINS` in `runtime.env`. OpenCode runs `bun install`
-in writable config directories. `OPENCODE_CONFIG_DIR` is
+`opencode.json`, and `OPENCODE_DISABLE_AUTOUPDATE` and
+`OPENCODE_DISABLE_MODELS_FETCH` in `runtime.env`. `OPENCODE_CONFIG_DIR` is
 `/home/ccx/.config/ccx-opencode`, which must be writable because OpenCode stores its
 own state there. Each open replaces it with a copy of the read-only
 `/ccx-config/opencode`, then `ccx.runtime.prepare_home` adds a `package.json` that
-pins `@opencode/plugin` to the image's OpenCode version and an empty `node_modules`,
-so that OpenCode skips the install.
+pins `@opencode/plugin` to the image's OpenCode version and an empty `node_modules`.
+This is a precaution against a dependency install at startup: OpenCode 2.6.7 also loads
+the ccx plugins without these files.
+
+ccx does not set `OPENCODE_DISABLE_SHARE`, `OPENCODE_DISABLE_LSP_DOWNLOAD`, or
+`OPENCODE_DISABLE_DEFAULT_PLUGINS`: OpenCode 2.6.7 does not read them. That version
+accepts an `lsp` setting but has no code that starts or downloads a language server. Its
+built-in plugins include the read, edit, and shell tools, so they cannot be turned off as
+a group.
 
 Node tools use the proxy through `NODE_USE_ENV_PROXY=1`. `NO_PROXY` lists the
 gateway aliases, `egress-proxy`, and localhost.

@@ -14,6 +14,7 @@ from ccx.generated import (
     DUMMY_KEY,
     GUIDANCE,
     link_shared_agents,
+    managed_config,
     opencode_config,
     unlink_shared_agents,
     write_project_files,
@@ -24,7 +25,7 @@ from ccx.models import Catalog, Model
 from ccx.process import Result
 from ccx.project import Project
 from ccx.semantic import ClaudeContext
-from tests.conftest import FakeRunner
+from tests.conftest import FakeRunner, StubAgent
 
 
 def test_guidance_promotes_mcp_tools_and_keeps_safety_rules() -> None:
@@ -196,6 +197,51 @@ def test_only_the_local_plugin_is_configured(
     }
 
 
+def test_delegation_is_limited_unless_full(settings: Settings, project: Project) -> None:
+    assert settings.get("CCX_AGENT_DELEGATION") == "limited"
+    limited = managed_config(settings)
+    assert limited["experimental"] == {"subagent_depth": 1}
+    assert limited["automations"] is False
+    # These tools never request a permission, so only removing their plugin stops them.
+    assert limited["plugins"] == ["-opencode.tool.cross-session"]
+    full = Settings(settings.home, {**settings.values, "CCX_AGENT_DELEGATION": "full"})
+    assert set(managed_config(full)) == {"$schema"}
+    # A repository's config overrides opencode.json, so the limits must not live only there.
+    assert not {"automations", "experimental"} & set(opencode_config(settings, project, {}, {}))
+
+
+def test_managed_settings_are_mounted_for_opencode_only(
+    settings: Settings, project: Project, runner: FakeRunner
+) -> None:
+    docker = Docker(settings, runner)
+    for name, agent in (("opencode", None), ("stub", StubAgent())):
+        state = settings.home / name
+        write_project_files(settings, project, state, {}, {}, agent)
+        managed = state / "agent/managed"
+        expected = ["--mount", f"type=bind,src={managed},dst=/etc/opencode,readonly"]
+        assert docker.managed_mounts(state) == (expected if name == "opencode" else [])
+        docker.ensure(project, state)
+        created = [c for c in runner.calls if c[:3] == ["docker", "run", "-d"]][-1]
+        assert (expected[1] in created) == (name == "opencode")
+
+
+@pytest.mark.parametrize(
+    "change", [{"CCX_AGENT_DELEGATION": "full"}, {"CCX_AGENT_PERMISSIONS": "strict"}]
+)
+def test_agent_rules_change_the_stack_hash(
+    settings: Settings, project: Project, runner: FakeRunner, change: dict[str, str]
+) -> None:
+    state = settings.home / "state"
+    hashes = []
+    for values in ({}, change):
+        current = Settings(settings.home, {**settings.values, **values})
+        write_project_files(current, project, state, {}, {})
+        hashes.append(
+            Docker(current, runner).stack_hash(project, state, state, state, (), log_dir=None)
+        )
+    assert hashes[0] != hashes[1]
+
+
 def test_no_graph_means_no_server(settings: Settings, project: Project) -> None:
     disabled = Project(project.path, project.slug, False)
     config = opencode_config(settings, disabled, {}, {})
@@ -248,7 +294,6 @@ def test_proxy_and_outbound_settings(settings: Settings, project: Project, tmp_p
     assert values["no_proxy"] == values["NO_PROXY"]
     assert values["NODE_USE_ENV_PROXY"] == "1"
     assert values["OPENCODE_DISABLE_AUTOUPDATE"] == "true"
-    assert values["OPENCODE_DISABLE_SHARE"] == "true"
     assert values["OPENCODE_DISABLE_MODELS_FETCH"] == "true"
     assert values["OPENCODE_CONFIG_DIR"] == "/home/ccx/.config/ccx-opencode"
     config = json.loads((state / "agent/opencode.json").read_text())
@@ -333,7 +378,6 @@ def test_uv_settings_forwarded_to_container(
             **settings.values,
             "UV_HTTP_TIMEOUT": "600",
             "UV_CONCURRENT_DOWNLOADS": "1",
-            "OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS": "3600000",
         },
     )
     state = tmp_path / "state"
@@ -341,7 +385,6 @@ def test_uv_settings_forwarded_to_container(
     values = dict(line.split("=", 1) for line in (state / "runtime.env").read_text().splitlines())
     assert values["UV_HTTP_TIMEOUT"] == "600"
     assert values["UV_CONCURRENT_DOWNLOADS"] == "1"
-    assert values["OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS"] == "3600000"
     assert values["UV_CACHE_DIR"] == os.environ.get("UV_CACHE_DIR", "/home/ccx/.cache/uv")
     assert values["UV_PROJECT_ENVIRONMENT"] == os.environ.get(
         "UV_PROJECT_ENVIRONMENT", "/home/ccx/.venvs/project"

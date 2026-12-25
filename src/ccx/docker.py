@@ -337,6 +337,13 @@ class Docker:
                 ]
         return args
 
+    def managed_mounts(self, state: Path) -> list[str]:
+        """OpenCode's managed settings. Other agents do not generate any."""
+        managed = state / "agent" / "managed"
+        if not managed.is_dir():
+            return []
+        return ["--mount", f"type=bind,src={managed},dst=/etc/opencode,readonly"]
+
     def stack_hash(
         self,
         project: Project,
@@ -349,9 +356,9 @@ class Docker:
         """Digest of everything that shapes the project's running stack.
 
         Pure function of its inputs: no docker calls. The image, runtime env,
-        proxy and gateway configs, aliases, resource limits, git mounts, shared
-        agents, log directory and project identity all feed the hash, so any
-        change forces a full rebuild on the next ensure().
+        proxy and gateway configs, aliases, resource limits, agent rules, mounts,
+        shared agents, log directory and project identity all feed the hash, so
+        any change forces a full rebuild on the next ensure().
         """
         parts = [self.image_tag(), _file_digest(state / "runtime.env")]
         if squid.is_dir():
@@ -371,9 +378,13 @@ class Docker:
                 "CCX_PROXY_LOG",
                 "CCX_PROXY_IMAGE",
                 "CCX_GATEWAY_IMAGE",
+                # An OpenCode server in a reused container could keep the old rules.
+                "CCX_AGENT_PERMISSIONS",
+                "CCX_AGENT_DELEGATION",
             )
         )
         parts.extend(self.git_mounts(project))
+        parts.extend(self.managed_mounts(state))
         agents = self.settings.home / "agents"
         if agents.is_dir():
             for path in sorted(agents.rglob("*")):
@@ -461,6 +472,7 @@ class Docker:
             *self.git_mounts(project),
             "--mount",
             f"type=bind,src={state / 'agent'},dst=/ccx-config,readonly",
+            *self.managed_mounts(state),
             "--mount",
             f"type=volume,src={project.volume},dst=/home/ccx",
         ]

@@ -39,21 +39,34 @@ ccx deps status
 ccx init
 ccx env check
 ccx deps status --check
-ccx open . --rebuild --prepare-only --no-interactive
+ccx open . --update --prepare-only --no-interactive
 ccx verify .
 ```
 
-`ccx init` refreshes the runtime copy and build manifests and appends new generated
-secrets to `.env`. It does not change existing values or replace customized
-templates or agents. For rows marked `different/review`, compare your copy with the
+`ccx open --update` lists what is out of date in a project that an older ccx generated,
+then updates it. Without `--update`, `ccx open .` asks first, and changes nothing if you
+decline. Repeat this for each project.
+
+`ccx init` refreshes the runtime copy and build manifests, replaces old templates and
+agents that you did not edit, and appends new generated secrets to `.env`. It does not
+change existing values or edited templates. For rows marked `different/review`, compare your copy with the
 one in the installed package's `ccx/assets` directory and merge by hand. Use
 `ccx init --force` only when you want to discard your changes to the templates and
 the shipped agent files. Changing the embedding model requires a full semantic
 rebuild; `ccx open .` detects this and asks.
 
+Project versions such as `OPENCODE_IMAGE` follow the installed ccx, unless `.env` or the
+environment sets them. An update reports such an override and keeps it. The shared
+service images (`MILVUS_IMAGE`, `ETCD_IMAGE`, `MINIO_IMAGE`, `ATTU_IMAGE`) are set in
+`.env` and never change by themselves; upgrade them separately.
+
 To roll back, install the previous source tree or wheel the same way, restore the
 backed-up templates, and repeat the steps from `ccx init`. Do not restore old
 credentials, project records, or database files over current ones.
+
+OpenCode upgrades its session database in the project's HOME volume the first time a
+new version opens it, and cannot downgrade it. Before you update OpenCode, back up the
+volume of each project whose sessions you may need with the old version.
 
 ## Common failures
 
@@ -101,11 +114,10 @@ project's HOME volume, so they persist across opens and stay separate from the
 repository's host `.venv` and from ccx's own `/opt/venv`. Both settings must be
 non-overlapping absolute paths below `/home/ccx`.
 
-Two deadlines can interrupt a large first sync: uv's HTTP read timeout
-(`UV_HTTP_TIMEOUT`) and OpenCode's shell-tool deadline
-(`OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS`). `COMMAND_TIMEOUT_SECONDS` changes
-neither. To avoid the shell-tool deadline, run the first sync from a host terminal,
-with the slug from `ccx status`:
+uv's HTTP read timeout (`UV_HTTP_TIMEOUT`) can interrupt a large first sync.
+OpenCode's shell tool does not stop it, but moves it to the background after 2 to 10
+minutes. `COMMAND_TIMEOUT_SECONDS` changes neither. To watch the first sync, run it
+from a host terminal, with the slug from `ccx status`:
 
 ```bash
 ccx open . --prepare-only --no-interactive

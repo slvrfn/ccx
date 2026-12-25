@@ -2,7 +2,7 @@
 # The official image is the authoritative OpenCode version. Its Alpine/musl
 # runtime cannot use all Graphify/PyMilvus binary wheels, so use the same official
 # npm release in a glibc runtime. See docs/architecture.md for this explicit deviation.
-ARG OPENCODE_IMAGE=ghcr.io/anomalyco/opencode:2.1.2
+ARG OPENCODE_IMAGE=ghcr.io/anomalyco/opencode:2.6.7
 FROM ${OPENCODE_IMAGE} AS opencode-release
 RUN opencode --version | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' > /opencode-version
 

@@ -12,6 +12,7 @@ from typing import Any, Literal
 from filelock import FileLock
 
 from ccx import policy as policies
+from ccx import updates
 from ccx.agents import Agent, OpenCode
 from ccx.config import Settings
 from ccx.docker import Docker
@@ -67,8 +68,8 @@ class Application:
         self.graph = Graphify(self.docker)
         self.transfers = Transfers(self.docker)
 
-    def initialize(self, force: bool = False) -> None:
-        self.settings.initialize(force)
+    def initialize(self, force: bool = False, update: bool = False) -> None:
+        self.settings.initialize(force, update)
         self.settings = Settings.load(self.settings.home)
         self.docker.settings = self.settings
         self.semantic.settings = self.settings
@@ -96,6 +97,7 @@ class Application:
         on_embedding_change: Callable[[str], EmbeddingDecision] | None = None,
         on_context_size: Callable[[ContextSize], int | None] | None = None,
         on_output_limit: Callable[[OutputLimit], int | None] | None = None,
+        on_update: Callable[[updates.Updates], bool] | None = None,
     ) -> Project:
         """Register, configure and start a project, then refresh its context.
 
@@ -103,16 +105,28 @@ class Application:
         embedding endpoint. Without it, a mismatch is an error. on_context_size returns the
         size to use for the default model, or None to cancel. Without it, ccx only warns.
         on_output_limit does the same for an unknown output limit; without it, a default applies.
+        on_update approves updating a project or home from an older ccx. Without it, that is an
+        error; declining changes nothing.
         """
-        self.initialize()
         enabled = self.settings.boolean("GRAPHIFY_ENABLED") if graph is None else graph
         project = Project.from_path(path, enabled, self.settings.get("GRAPHIFY_OUT_DIR"))
         graph_directory = safe_child(project.path, project.graph_out)
         if enabled and graph_directory.exists() and any(graph_directory.iterdir()):
             require_owned(graph_directory)
-        state = self.store.directory(project)
+        state = self.store.location(project)
         if is_running(state):
             raise CcxError("Stop the watcher before reopening or changing project configuration.")
+        changes = updates.pending(self.settings, project, state)
+        if changes is not None:
+            if on_update is None:
+                raise CcxError(f"{changes.describe()}\nTo update, run ccx open with --update.")
+            if not on_update(changes):
+                raise CcxError(
+                    "Cancelled; nothing was changed. To use the project as it is, install the ccx "
+                    "version that generated it."
+                )
+        self.initialize(update=changes is not None)
+        self.store.directory(project)
         with FileLock(state / "operation.lock", timeout=30):
             if is_running(state):
                 raise CcxError("Stop the watcher before reopening.")
@@ -140,6 +154,7 @@ class Application:
                 policy,
                 catalog,
             )
+            updates.record(state)
             if self.settings.get("SIDECAR_MODE") == "local":
                 self.docker.platform_up()
             credentials = (self.provisioner or get_provisioner(self.settings)).provision(project)

@@ -22,7 +22,7 @@ Guidance for testing `ccx` (`code-context-cli`).
 - Initial setup: `uv sync --locked --group dev` (and `--group integration` only when integration tests are explicitly needed).
 - Repeated commands while dependencies unchanged: `uv run --no-sync <cmd>`.
 - Never clean the uv cache as a routine response to an interrupted sync.
-- Do not repeat a failing large sync without inspecting whether the HTTP read timeout or shell-tool deadline ended it; set an explicit suitable bash timeout for initial setup.
+- Do not repeat a failing large sync without inspecting whether the HTTP read timeout ended it. The shell tool moves a command that is still running after its timeout (default 2 minutes, at most 10) to the background; wait for its report instead of starting it again.
 
 ## Test conventions (`tests/`)
 

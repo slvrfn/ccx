@@ -17,6 +17,7 @@ from ccx.errors import CcxError
 from ccx.generated import PLUGIN
 from ccx.inspection import describe, inspect_config
 from ccx.service import Application, ContextSize, EmbeddingDecision, OutputLimit
+from ccx.updates import Updates
 
 
 def emit(value: Any) -> None:
@@ -88,11 +89,13 @@ def config_show(home: Path, target: str, machine: bool) -> None:
 
 
 @cli.command()
-@click.option("--force", is_flag=True, help="Refresh shipped templates, preserving .env and state.")
+@click.option(
+    "--force", is_flag=True, help="Also replace templates you edited. Keeps .env and state."
+)
 @pass_app
 def init(app: Application, force: bool) -> None:
     """Install local templates and create a private .env file. Does not contact endpoints."""
-    app.initialize(force)
+    app.initialize(force, update=True)
     click.echo(
         f"Initialized {app.settings.home}. Edit {app.settings.home / '.env'}, then run ccx config show . and ccx env check. Check builds with ccx deps status."
     )
@@ -232,6 +235,21 @@ def ask_embedding_change(reason: str) -> EmbeddingDecision:
     return answer
 
 
+def ask_update(changes: Updates) -> bool:
+    click.echo(changes.describe())
+    try:
+        # No default: an update cannot be undone from here.
+        return click.confirm("Update now?", default=None)
+    except click.Abort:
+        click.echo()
+        return False
+
+
+def announce_update(changes: Updates) -> bool:
+    click.echo(f"{changes.describe()}\nUpdating (--update).")
+    return True
+
+
 def ask_context_size(size: ContextSize) -> int | None:
     try:
         if size.stored is None or size.server is None:
@@ -291,6 +309,11 @@ def ask_output_limit(limit: OutputLimit) -> int | None:
     is_flag=True,
     help="Rebuild the semantic index without asking if the embedding model changed.",
 )
+@click.option(
+    "--update",
+    is_flag=True,
+    help="Update a project from an older ccx without asking.",
+)
 @pass_app
 def open_project(
     app: Application,
@@ -304,6 +327,7 @@ def open_project(
     rebuild: bool,
     keep_alive: bool,
     reindex_on_change: bool,
+    update: bool,
 ) -> None:
     if not prepare_only:
         click.echo("Setting up project and indexing (semantic search + knowledge graph)...")
@@ -337,6 +361,7 @@ def open_project(
         on_embedding_change=decide if can_decide else None,
         on_context_size=ask_context_size if can_ask else None,
         on_output_limit=ask_output_limit if can_ask else None,
+        on_update=announce_update if update else ask_update if can_ask else None,
     )
     click.echo(f"Project: {project.slug}")
     if skipped:

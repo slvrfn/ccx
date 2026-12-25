@@ -194,7 +194,7 @@ requirements, especially for watcher startup and destructive operations.
 | `ccx platform up` | Start shared services and wait for health checks | `--ui` |
 | `ccx platform status` | Show Compose service status | No command-specific options |
 | `ccx platform down` | Stop shared platform services; retain volumes | `--yes` |
-| `ccx open PATH` | Register/configure/start a project and normally refresh it | `--agent`, `--graph`, `--no-graph`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild`, `--keep-alive`, `--reindex-on-change` |
+| `ccx open PATH` | Register/configure/start a project and normally refresh it | `--agent`, `--graph`, `--no-graph`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild`, `--keep-alive`, `--reindex-on-change`, `--update` |
 | `ccx status TARGET` | Show project, container, watcher, and context status | No command-specific options |
 | `ccx search TARGET QUERY` | Search indexed code semantically | No command-specific options |
 | `ccx graph-status TARGET` | Read local graph status and counts | No command-specific options |
@@ -251,7 +251,7 @@ does not start Docker services or contact your model endpoints.
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `--force` | Off | After backup and review only: replace `compose.yaml`, `Dockerfile`, `milvus-user.yaml`, `.dockerignore`, and the shipped agent files in `agents/`. Normal init creates these only if missing, and always refreshes runtime files and build manifests. |
+| `--force` | Off | After backup and review only: replace `compose.yaml`, `Dockerfile`, `milvus-user.yaml`, `.dockerignore`, and the shipped agent files in `agents/`, even if you edited them. Normal init creates missing ones, replaces old copies that you did not edit, and always refreshes runtime files and build manifests. |
 
 ```bash
 ccx init
@@ -262,6 +262,11 @@ Existing `.env` values and project state are preserved, including when `--force`
 is used. The example environment file and packaged build inputs are refreshed on
 initialization. New generated secrets are appended to an existing `.env`, but other
 new keys are not; compare it with `.env.example` after updating.
+
+In a new `.env`, the versions that each project uses (`OPENCODE_IMAGE`,
+`GRAPHIFY_VERSION`, `CLAUDE_CONTEXT_VERSION`, `CCX_PROXY_IMAGE`, and
+`CCX_GATEWAY_IMAGE`) are commented out, so they follow the installed ccx release.
+Uncomment one only to override it.
 
 ### `ccx env check`
 
@@ -289,7 +294,8 @@ nonempty lists do not themselves cause a nonzero exit status.
 ### `ccx platform up [--ui]`
 
 Starts Milvus, MinIO, and etcd in the background and waits for service health checks.
-This command also initializes any missing application-home files.
+This command also initializes any missing application-home files. It does not replace
+existing ones.
 
 | Option | Default | Effect |
 | --- | --- | --- |
@@ -402,6 +408,7 @@ it then refreshes semantic context and the enabled graph before launching the ag
 | `--rebuild` | Off | Invoke the Docker image build even if the expected image already exists |
 | `--keep-alive` | Off | Leave the project containers and any watcher running after the interactive session ends |
 | `--reindex-on-change` | Off | If the embedding model changed, rebuild the semantic index without asking |
+| `--update` | Off | Update a project from an older ccx without asking |
 
 ```bash
 ccx open .                              # Refresh and enter OpenCode
@@ -424,6 +431,13 @@ ccx open . --rebuild --no-interactive
   `ccx close` command to run later. The watcher stops when the update finishes.
 - **Watching across exit:** to keep watching after the session, combine `--watch` with
   `--keep-alive`, or use `--no-interactive`.
+- **Projects from an older ccx:** if a different ccx build generated the project, ccx
+  lists what is out of date before it changes anything: versions, new or changed
+  settings, and the templates that all projects share. It then asks whether to update.
+  An update rebuilds the image and recreates the project's containers; sessions,
+  indexes, `.env` values, and templates you edited are kept. If you decline, ccx stops
+  and changes nothing. Without a terminal or with `--no-interactive`, it stops with an
+  error unless you pass `--update`. Each project is asked separately.
 - **Changed embedding model:** before refreshing, ccx compares the embedding endpoint
   with the one that built the index. If the vectors differ, it asks whether to
   `rebuild` the semantic index, `skip` it, or `cancel`. After `skip`, the graph is still
@@ -479,6 +493,24 @@ container and egress policy provide the isolation. Set
 tool except read, glob, grep, the read-only MCP tools, and semantic indexing
 (`claude-context_index_codebase`, auto-approved in both modes) asks before
 running.
+
+`CCX_AGENT_DELEGATION` controls how far agents may hand work on by themselves:
+
+| Value | Subagents start subagents | Agents create and prompt other sessions | Automations (timers, schedules) |
+| --- | --- | --- | --- |
+| `limited` (default) | No | No | Off |
+| `full` | Yes, one more level | Yes, without asking | On, agents can create them without asking |
+
+OpenCode does not request a permission before an agent creates or prompts a session or
+creates an automation that sends a prompt, so with `full` this also happens without a
+question in `strict` mode. The tools used in those sessions still follow the
+permission policy.
+
+A repository's own OpenCode config cannot loosen `limited`, because ccx supplies it as
+OpenCode's managed settings, which load last. For the same reason, OpenCode may ignore
+other `experimental` settings in the repository's config. With `full`, the repository's
+config decides. Like the permission policy, `limited` is a guardrail: an agent that can
+run shell commands could start another OpenCode process with other settings.
 
 ## Managing OpenCode plugins
 
@@ -1002,6 +1034,7 @@ credential rotation and service-image upgrades as coordinated platform changes.
 | `CCX_PROTECT_GIT_HOOKS` | `true` | Mount `.git/hooks` and `.git/config` read-only in the agent container |
 | `CCX_ROTATE_ON_OPEN` | `off` | `on` issues a new project Milvus password at every `ccx open`; `off` creates it once and reuses it |
 | `CCX_AGENT_PERMISSIONS` | `permissive` | Tool permission policy for the generated OpenCode config; `strict` asks by default |
+| `CCX_AGENT_DELEGATION` | `limited` | How far OpenCode agents may delegate on their own; `full` allows nested subagents, new sessions, and automations |
 
 `CCX_PROXY_IMAGE` and `CCX_GATEWAY_IMAGE` must include an `@sha256:` digest. API keys
 must not contain whitespace, quotes, backslashes, `$`, `;`, or braces, because the
@@ -1023,11 +1056,11 @@ for setup and recovery.
 | `UV_HTTP_TIMEOUT` | `300` | HTTP-read timeout in seconds |
 | `UV_CONCURRENT_DOWNLOADS` | `2` | Limit competing downloads |
 | `UV_LINK_MODE` | `copy` | Cross-filesystem-compatible package installation |
-| `OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS` | `1800000` | Default 30-minute OpenCode shell-tool deadline |
 
-`COMMAND_TIMEOUT_SECONDS` does not change OpenCode's shell-tool deadline. An
-explicit timeout supplied by the assistant can override the default; inspect
-the tool call if setup is still interrupted early.
+OpenCode's shell tool waits 2 minutes for a command by default, and at most 10
+minutes if the assistant asks for more. A command that is still running then moves
+to the background and reports back when it ends; it is not stopped. No ccx setting,
+including `COMMAND_TIMEOUT_SECONDS`, changes these limits.
 
 After a successful explicit `uv sync`, ask the assistant to use `uv run --no-sync`
 for repeated runs while dependencies remain unchanged. Never use that flag as
@@ -1038,7 +1071,7 @@ the cache or replace CUDA requirements merely to make a failing install shorter.
 
 | Variable | Shipped default |
 | --- | --- |
-| `OPENCODE_IMAGE` | `ghcr.io/anomalyco/opencode:2.1.2` |
+| `OPENCODE_IMAGE` | `ghcr.io/anomalyco/opencode:2.6.7` |
 | `CLAUDE_CONTEXT_VERSION` | `0.1.15` |
 | `GRAPHIFY_VERSION` | `0.9.83` |
 | `MILVUS_IMAGE` | `milvusdb/milvus:v2.5.6` |
@@ -1063,7 +1096,7 @@ Changing `.env` alone does not update either running process.
 | Embedding endpoint or model | Stop watcher and reopen; ccx offers a rebuild if the vectors changed |
 | Graph enablement, output directory, or extraction mode | Stop watcher and reopen; pass the intended graph flag |
 | Watcher interval | Stop/start watcher, or pass `--interval` at startup |
-| uv directories/download limits or OpenCode shell deadline | Exit OpenCode, stop watcher and reopen the container; finish initial project sync if using a new environment |
+| uv directories/download limits | Exit OpenCode, stop watcher and reopen the container; finish initial project sync if using a new environment |
 | Packaged image/runtime contents | Refresh templates as appropriate and use `open --rebuild` |
 | Shared service ports/images/credentials | Plan a shared-platform restart and check every affected project |
 | Egress policy overlays, logging, or resource limits | Exit the assistant and run `ccx open` again |
@@ -1197,14 +1230,17 @@ most often inspect. Replace the home path if using `CCX_HOME` or `--home`.
   agents/*.md                  Shared OpenCode agents; editable
   policy.d/*.yaml              Optional user egress overlays (you create them)
   milvus-user.yaml             Milvus settings; enables authentication
+  templates.json               Shipped version behind each editable template
   projects/<slug>/
     project.json               Registered source path and graph preferences
     credentials.json           Project Milvus user and password; mode 0600
     stack.json                 Content hash for container stack reuse
+    generated.json             Which ccx build generated the project
     policy.yaml                Optional project egress overlay (you create it)
     agent/                     Mounted read-only at /ccx-config in the agent
       opencode.json            Generated provider, MCP, and permission configuration
       opencode/                Skill and plugins; copied into the container on open
+      managed/                 OpenCode managed settings; mounted at /etc/opencode
     plugins/                   Imported plugin snapshots and manifests
     shared-agents.json         Agent links to remove when the session ends
     runtime.env                Generated agent environment; no real credentials
