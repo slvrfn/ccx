@@ -1,16 +1,30 @@
 """Idempotent generated configuration. Secrets live in 0600 runtime.env, not JSON."""
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
 from ccx.agents import Agent, AgentContext, OpenCode
 from ccx.config import Settings, safe_home_root
 from ccx.errors import CcxError
-from ccx.graph.serve import READ_TOOLS
 from ccx.io import atomic_write, read_json, write_json
 from ccx.models import Catalog, Model
-from ccx.overrides import legacy_rules, policies
+from ccx.overrides import (
+    PLAIN_NAME,
+    legacy_rules,
+    links_into,
+    policies,
+    quote,
+    shared_layer,
+)
+from ccx.permissions import (
+    BUILTIN_TEAM,
+    Team,
+    native,
+    permission_rules,
+    protected_policies,
+)
 from ccx.policy import GATEWAY_PORTS, PROXY_ALIAS, PROXY_PORT, Policy
 from ccx.project import Project
 
@@ -30,6 +44,8 @@ OPENCODE_FLAGS = {
 # Built-in plugin with the tools that create and prompt other sessions. They never request a
 # permission, so an "ask" rule has no effect on them.
 CROSS_SESSION_PLUGIN = "opencode.tool.cross-session"
+# Built-in plugin that applies the rules of each agent. A repository could turn it off.
+AGENT_RULES_PLUGIN = "opencode.config.agent"
 LEGACY_FILES = ("opencode.json", "CONTEXT.md")
 
 GUIDANCE = """THIS CODEBASE HAS TWO PRE-BUILT MCP TOOLS THAT ARE ALREADY CONNECTED AND COST NO EXTRA MODEL COMPUTE: USE THEM BEFORE GREPPING OR READING MANY FILES TO UNDERSTAND THE CODEBASE. The claude-context MCP server exposes a pre-built semantic index (tools search_code, get_indexing_status, index_codebase). The graphify MCP server exposes a pre-built code graph (tools query_graph, get_node, get_neighbors, get_community, god_nodes, graph_stats, shortest_path). Consult them first.
@@ -63,102 +79,19 @@ def _size_options(catalog: Catalog) -> dict[str, Any]:
     return {"ask": catalog.bifrost, "limits": limits}
 
 
-def permission_rules(settings: Settings) -> dict[str, Any]:
-    """The policy for CCX_AGENT_PERMISSIONS, in the format of OpenCode's "permission" key."""
-    # settings.get() raises on a missing key; validation in config.py guarantees
-    # CCX_AGENT_PERMISSIONS, so the fallback here is defensive only.
-    mode = settings.values.get("CCX_AGENT_PERMISSIONS") or "permissive"
-    if mode == "strict":
-        permission: dict[str, Any] = {
-            "*": "ask",
-            "read": "allow",
-            "glob": "allow",
-            "grep": "allow",
-            "claude-context_*": "ask",
-            "claude-context_search_code": "allow",
-            "claude-context_get_indexing_status": "allow",
-            "claude-context_index_codebase": "allow",
-            "claude-context_clear_index": "ask",
-            "graphify_*": "ask",
-        }
-    else:
-        # Permissive default for the contained agent environment: allow most
-        # tools and bash commands, but git state-changing commands and
-        # destructive MCP tools still require approval.
-        permission = {
-            "*": "allow",
-            "claude-context_clear_index": "ask",
-            "graphify_*": "ask",
-            "webfetch": "deny",
-            "websearch": "deny",
-            "task": {
-                "*": "ask",
-                "explore": "allow",
-                "general": "allow",
-                "builder": "allow",
-                "test-writer": "ask",
-                "code-reviewer": "allow",
-            },
-            "bash": {
-                "*": "allow",
-                "git add*": "ask",
-                "git am*": "ask",
-                "git apply*": "ask",
-                "git bisect*": "ask",
-                "git checkout*": "ask",
-                "git cherry-pick*": "ask",
-                "git clean*": "ask",
-                "git commit*": "ask",
-                "git config*": "ask",
-                "git fast-import*": "ask",
-                "git filter-branch*": "ask",
-                "git filter-repo*": "ask",
-                "git gc*": "ask",
-                "git merge*": "ask",
-                "git mv*": "ask",
-                "git notes*": "ask",
-                "git prune*": "ask",
-                "git pull*": "ask",
-                "git push*": "ask",
-                "git rebase*": "ask",
-                "git reflog*": "ask",
-                "git replace*": "ask",
-                "git restore*": "ask",
-                "git revert*": "ask",
-                "git rm*": "ask",
-                "git reset*": "ask",
-                "git stash*": "ask",
-                "git submodule*": "ask",
-                "git switch*": "ask",
-                "git symbolic-ref*": "ask",
-                "git tag*": "ask",
-                "git update-ref*": "ask",
-                "git worktree*": "ask",
-                "rm *": "ask",
-                "rm -rf*": "deny",
-                "rm -fr*": "deny",
-                "find * -delete*": "ask",
-                "dd *": "ask",
-                "curl * | *": "deny",
-                "wget * | *": "deny",
-                "eval *": "ask",
-            },
-        }
-    permission.update({f"graphify_{name}": "allow" for name in READ_TOOLS})
-    return permission
-
-
 def opencode_config(
     settings: Settings,
     project: Project,
     semantic: dict[str, Any],
     graph: dict[str, Any],
     catalog: Catalog | None = None,
+    team: Team = BUILTIN_TEAM,
 ) -> dict[str, Any]:
     mcp = {"claude-context": semantic}
     if project.graph_enabled:
         mcp["graphify"] = graph
     model = settings.get("INFERENCE_MODEL")
+    start = settings.get("CCX_START_AGENT")
     catalog = catalog or Catalog((Model(model),) if model else ())
     return {
         "$schema": "https://opencode.ai/config.json",
@@ -167,6 +100,8 @@ def opencode_config(
         "share": "disabled",
         # Without a default, OpenCode uses its own model selection.
         **({"model": f"ccx/{model}"} if model else {}),
+        # OpenCode uses its own default if there is no such agent.
+        **({"default_agent": start} if start else {}),
         "provider": {
             "ccx": {
                 "npm": "@ai-sdk/openai-compatible",
@@ -180,28 +115,43 @@ def opencode_config(
         },
         "plugins": [{"package": CONTEXT_SIZES, "options": _size_options(catalog)}],
         "mcp": mcp,
-        "permission": permission_rules(settings),
+        "permission": permission_rules(
+            settings.values.get("CCX_AGENT_PERMISSIONS", ""), team.readers
+        ),
         "instructions": ["/ccx-config/CONTEXT.md"],
     }
 
 
-def managed_config(settings: Settings, enforce: bool = False) -> dict[str, Any]:
+def managed_config(
+    settings: Settings, enforce: bool = False, team: Team = BUILTIN_TEAM
+) -> dict[str, Any]:
     """OpenCode's managed settings, mounted at /etc/opencode.
 
-    OpenCode loads them after the repository's own config, so a repository cannot undo them.
-    With enforce, that includes the permission rules. It is not the default, because OpenCode
-    then offers no "Allow always" for them.
+    OpenCode loads them after the repository's own config, so a repository cannot undo them. They
+    hold what the level denies and the limits of each agent's role. With enforce, they also hold
+    the level's questions. That is not the default, because OpenCode then offers no "Allow always".
     """
-    config: dict[str, Any] = {"$schema": "https://opencode.ai/config.json"}
+    level = settings.values.get("CCX_AGENT_PERMISSIONS", "")
     # Anything but an explicit "full" stays limited.
-    if settings.values.get("CCX_AGENT_DELEGATION") != "full":
-        config |= {
-            "automations": False,
-            "experimental": {"subagent_depth": 1},
-            "plugins": [f"-{CROSS_SESSION_PLUGIN}"],
-        }
-    if enforce:
-        config["policies"] = policies(legacy_rules(permission_rules(settings)))
+    limited = settings.values.get("CCX_AGENT_DELEGATION") != "full"
+    statements = policies(legacy_rules(permission_rules(level, team.readers)))
+    if not enforce:
+        statements = [item for item in statements if item["action"] == "tool.use"]
+    config: dict[str, Any] = {
+        "$schema": "https://opencode.ai/config.json",
+        "plugins": [AGENT_RULES_PLUGIN],
+        "policies": [*statements, *protected_policies(level)],
+        "agents": {
+            name: {"permissions": native(rules)}
+            for name, rules in team.rules(level, limited).items()
+        },
+    }
+    if limited:
+        config["plugins"].append(f"-{CROSS_SESSION_PLUGIN}")
+        config["automations"] = False
+        # Two levels; roles let only read-only agents start on the second. OpenCode uses only this
+        # "experimental" block, except for all_flags, which would turn on the other experiments.
+        config["experimental"] = {"subagent_depth": 2, "all_flags": False}
     return config
 
 
@@ -215,6 +165,7 @@ def write_project_files(
     policy: Policy | None = None,
     catalog: Catalog | None = None,
     enforce_permissions: bool = False,
+    team: Team = BUILTIN_TEAM,
 ) -> None:
     """Write agent files to state/agent (mounted read-only) and runtime.env to state.
 
@@ -230,7 +181,14 @@ def write_project_files(
         (state / name).unlink(missing_ok=True)
     (agent or OpenCode()).configure(
         AgentContext(
-            settings, project, config, servers, policy, catalog or Catalog(), enforce_permissions
+            settings,
+            project,
+            config,
+            servers,
+            policy,
+            catalog or Catalog(),
+            enforce_permissions,
+            team,
         )
     )
     atomic_write(config / "CONTEXT.md", GUIDANCE, 0o644)
@@ -305,11 +263,12 @@ def write_opencode_files(context: AgentContext) -> None:
             context.servers["claude-context"],
             context.servers.get("graphify", {}),
             context.catalog if context.catalog.models else None,
+            context.team,
         ),
     )
     write_json(
         context.state / "managed/opencode.json",
-        managed_config(context.settings, context.enforce_permissions),
+        managed_config(context.settings, context.enforce_permissions, context.team),
     )
     # OPENCODE_CONFIG_DIR is read-only in the container, so OpenCode skips its
     # dependency install there. Nothing is written to the repository's .opencode.
@@ -384,9 +343,10 @@ def link_shared_agents(settings: Settings, project: Project, state: Path) -> lis
 
     Reads custom agents from ``settings.home / "agents"`` and symlinks each
     ``*.md`` file into ``project.path / ".opencode" / "agents"``. Any agent name
-    that already exists in the project is skipped. Returns the created targets
-    and records their names in ``state / "shared-agents.json"`` so
-    :func:`unlink_shared_agents` can remove exactly those symlinks later.
+    that already exists in the project is skipped, and so is one that ccx could
+    not write rules for. Returns the created targets and records them in
+    ``state / "shared-agents.json"``, together with links that an earlier session
+    left behind, for :func:`unlink_shared_agents`.
     """
     source_dir = settings.home / "agents"
     if not source_dir.is_dir():
@@ -396,21 +356,32 @@ def link_shared_agents(settings: Settings, project: Project, state: Path) -> lis
         raise CcxError(f"Refusing to symlink agents through symlink: {target_dir}")
     target_dir.mkdir(parents=True, exist_ok=True)
     created: list[Path] = []
+    left: list[Path] = []
     for source in sorted(source_dir.glob("*.md")):
         target = target_dir / source.name
         if target.exists() or target.is_symlink():
+            if links_into(target, source_dir):
+                left.append(target)
             continue  # conflicting agent name; never overwrite user-owned agent
+        name = shared_layer(source).agent or ""
+        if not PLAIN_NAME.fullmatch(name):
+            print(
+                f"Note: {source} was not linked, because ccx cannot limit an agent named "
+                f"{quote(name)}. Use only unaccented letters, digits, and . _ - in its name.",
+                file=sys.stderr,
+            )
+            continue
         target.symlink_to(source)
         created.append(target)
-    write_json(state / "shared-agents.json", [p.name for p in created])
+    write_json(state / "shared-agents.json", sorted(p.name for p in (*created, *left)))
     return created
 
 
-def unlink_shared_agents(state: Path, project: Project) -> None:
+def unlink_shared_agents(settings: Settings, project: Project, state: Path) -> None:
     """Remove the shared agent symlinks recorded in state, then drop the record.
 
-    Only symlinks are removed; regular files owned by the project are left alone.
-    Safe to call when no record exists.
+    Only links to the shared agents are removed; the project's own files and links
+    are left alone. Safe to call when no record exists.
     """
     record_path = state / "shared-agents.json"
     if not record_path.exists():
@@ -419,6 +390,6 @@ def unlink_shared_agents(state: Path, project: Project) -> None:
     target_dir = project.path / ".opencode" / "agents"
     for name in names:
         target = target_dir / name
-        if target.is_symlink():
+        if links_into(target, settings.home / "agents"):
             target.unlink()
     record_path.unlink(missing_ok=True)

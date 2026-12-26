@@ -24,6 +24,13 @@ Guidance for reviewing changes to `ccx` (`code-context-cli`). Use this alongside
 - Repository code is never removed by a ccx command.
 - `GRAPHIFY_OUT_DIR` must stay inside repo, not root/traversal/`.git`/`.opencode`/symlink.
 
+## OpenCode permissions
+
+- Level rules go in the table in `permissions.py`, with effects that never get stricter from `strict` to `open`.
+- Limits that a repository must not change belong in the managed settings, not in `opencode.json`. Role rules load last, so they must repeat stricter rules of the agent and the repository.
+- Write managed rules only for agents that exist, and only with checked names and patterns: OpenCode replaces `{env:}` and `{file:}` there.
+- Unattended opens use remembered choices or ccx's suggestions, print what is unconfirmed, and store only an explicit `--permissions` level.
+
 ## Isolation and credentials
 
 - The agent container joins only `ccx-<slug>-int`; no `context-net`, public DNS, or `host.docker.internal`.

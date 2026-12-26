@@ -122,47 +122,81 @@ cache-aware `extract --backend openai` on each refresh. Code-only is the default
 and does not require an inference call.
 
 The read allowlist is explicit: query, nodes, neighbors, communities, hub nodes,
-statistics, and shortest path. `CCX_AGENT_PERMISSIONS=permissive` (the default)
-allows other tools and bash commands by default. It asks for state-changing git
-commands, `rm`, `find -delete`, `dd`, `eval`, `claude-context_clear_index`, Graphify
-mutation tools, and subagents that are not listed; it denies `rm -rf`, `rm -fr`,
-piping `curl` or `wget`, `webfetch`, and `websearch`. With `strict`, every tool that
-is not listed requires approval, and permissions use fully qualified OpenCode MCP
-names, not a blanket allow.
-`CCX_AGENT_DELEGATION=limited` (the default) sets `experimental.subagent_depth` to 1
-and `automations` to `false`, and turns off OpenCode's built-in
-`opencode.tool.cross-session` plugin. That plugin's tools create and prompt sessions
-without requesting a permission, so an `ask` rule would not cover them. `full` keeps
-OpenCode's defaults.
+statistics, and shortest path. Other Graphify tools and `clear_index` ask at every
+permission level. `index_codebase` is always allowed, including its `force` parameter.
+
+## OpenCode permissions
+
+The [README](../README.md#agent-permissions) describes levels and roles. This section
+explains how ccx makes them hold. It follows OpenCode 2.6.7 and must be checked again on an
+upgrade; `tests/test_opencode_permissions.py` does that with the real OpenCode.
 
 OpenCode loads the file in `OPENCODE_CONFIG` first, then the repository's
-`opencode.json` and `.opencode/`, then the managed settings in `/etc/opencode`; later
-files win. The `limited` settings are therefore in `agent/managed/`, mounted read-only at
-`/etc/opencode`. The permission policy is in `opencode.json`, so a repository's config
-can loosen it: its rules come later, and an agent's own rules come last.
+`opencode.json` and `.opencode/`, then the managed settings in `/etc/opencode`. For each
+agent, it uses the last rule that matches, in this order: its own defaults, the rules for all
+agents, and the agent's own rules, each in load order. A subagent does not inherit limits from
+the agent that started it, and "Allow always" is saved for the project, not the agent.
 
-`overrides.py` detects this before `ccx open` writes anything. It reads the repository's
-config in OpenCode's order and compares results, not text: for each pair of a ccx limit and
+| What | Where ccx writes it | Can a repository loosen it? |
+| --- | --- | --- |
+| Level | `permission` in `agent/opencode.json` | Only what ccx asks about, after a question at `ccx open` |
+| The level's denials | Managed policies, `tool.use` | No |
+| Limits of a role | Managed `agents.<name>.permissions`, which load last | No |
+| Edits to OpenCode's config, agents, and plugins | Managed policies, `experimental.tool.auto`: always asks and is never saved | No |
+| The level's questions, with `enforce` | Managed policies, `experimental.tool.auto` | No |
+| Delegation limits | Managed `experimental`, `automations`, and `plugins` | No |
+
+The managed settings are in `agent/managed/`, mounted read-only at `/etc/opencode`.
+
+- **Levels** (`permissions.py`) come from one table with a column per level, so no level can be
+  looser than a stricter one.
+- **Roles** (`permissions.py`) deny first and then list exceptions. Because these rules load
+  last, they would undo stricter rules of the repository or the agent. Each exception therefore
+  gets the strictest of the level and those rules, and narrower rules inside it are repeated. Only
+  the commands of the read-only shell do not take the level's questions.
+  Where ccx cannot express what two patterns share, it chooses the stricter result.
+  Rules for nested subagents depend on the agent's `mode`, because OpenCode's rules belong to an
+  agent and not to its depth.
+- **Assignment** (`assignments.py`) lists the agents on the host, without running code from the
+  repository, and suggests a role from the name and description. An agent's own rules can only make
+  the suggestion stricter. ccx writes rules only for agents that exist: OpenCode would create the
+  others. The shared agents therefore count only if they are linked, or will be. They are read at
+  the place of their link, because the order of the files decides which rules apply.
+- **OpenCode's plugin `opencode.config.agent`** applies the agents' rules. A repository can switch
+  it off, so the managed settings always switch it on.
+- **Tools that never ask:** moving a session needs no permission in OpenCode, and edit rules are
+  relative to the session's folder, so `limited` denies that tool to every agent. The tool that
+  creates a git worktree does not ask either; read-only roles and `strict` deny it.
+- **Redirections:** the read-only shell relies on OpenCode to include them in the text it checks,
+  also after a pipe or a group. `test_read_only_shell` tries over 20 forms.
+
+`CCX_AGENT_DELEGATION=limited` (the default) sets `experimental.subagent_depth` to 2 and
+`automations` to `false`, and turns off OpenCode's built-in `opencode.tool.cross-session` plugin.
+That plugin's tools create and prompt sessions without requesting a permission, so an `ask` rule
+would not cover them. `full` keeps OpenCode's defaults.
+
+`overrides.py` finds looser rules before `ccx open` writes anything. It reads the repository's
+config in OpenCode's order and compares results, not text: for each pair of a ccx question and
 a looser repository rule it builds commands that both match, and evaluates them with and
 without the repository. It runs on the host, so the repository's plugins do not run before
-the user has decided. It follows OpenCode 2.6.7 and must be checked again on an upgrade.
+the user has decided.
 
-`enforce` writes the policy as OpenCode *policies* into the managed settings: `deny` becomes
-a denied `tool.use`, and `ask` a denied `experimental.tool.auto`. Managed policies outrank
-all others, apply after agent rules and permission plugins, and can only tighten, so a
-repository's stricter rules survive. Loading ccx's rules last would undo those. OpenCode does
-not save approvals for `experimental.tool.auto`, so enforcing is a choice and not the default.
-The choice and a digest of the looser rules are in `projects/<slug>/repo-permissions.json`.
+`enforce` writes the level's questions as OpenCode *policies* into the managed settings. Managed
+policies outrank all others, apply after agent rules and permission plugins, and can only tighten,
+so a repository's stricter rules survive. Loading ccx's rules last would undo those. OpenCode does
+not save approvals for `experimental.tool.auto`, and its policies cannot distinguish agents, so
+enforcing is a choice and not the default. The choice and a digest of the looser rules are in
+`projects/<slug>/repo-permissions.json`. The confirmed level, roles, and test files are in
+`projects/<slug>/permissions.json`.
 
 None of this is a security boundary: an agent with shell access can start OpenCode with
 other settings. OpenCode's server can outlive the TUI in a container that is kept alive, so
-`CCX_AGENT_DELEGATION`, `CCX_AGENT_PERMISSIONS` and the managed settings are part of the
-stack hash, and a change recreates the containers.
+these settings and the managed files are part of the stack hash, and a change recreates the
+containers.
 
 Configuration and plugin files use the documented OpenCode formats
 ([MCP configuration](https://opencode.ai/docs/mcp-servers/),
 [plugin API](https://opencode.ai/docs/plugins/)).
-`index_codebase` is auto-approved in both modes, including its `force` parameter.
 
 ## Projects from an older ccx
 
@@ -274,7 +308,9 @@ refresh still runs. The full stack is recreated as before when any hashed input
 changes, when any of the three containers is not running, or when `stack.json` is
 missing. Both `ccx close` and the end of an interactive session remove the
 containers but keep `stack.json`, so reuse applies after `--keep-alive` or
-`--no-interactive`.
+`--no-interactive`. An interactive open after an unattended one, or the reverse, still
+recreates them: the managed settings have rules for the shared agents only when these are
+linked, and a running OpenCode server would keep the earlier settings.
 With `CCX_ROTATE_ON_OPEN=on` the password changes on every open, the rendered
 gateway configuration changes with it, and the stack is recreated each time.
 

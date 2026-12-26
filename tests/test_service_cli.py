@@ -258,7 +258,7 @@ def test_unlink_shared_agents_delegates_to_generated(
     expected_state = app.store.directory(project)
     with patch("ccx.service.unlink_shared_agents") as mock_unlink:
         app.unlink_shared_agents(project)
-    mock_unlink.assert_called_once_with(expected_state, project)
+    mock_unlink.assert_called_once_with(settings, project, expected_state)
 
 
 def _invoke_open(

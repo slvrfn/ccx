@@ -10,9 +10,9 @@ import pytest
 from click.testing import CliRunner
 
 from ccx.cli import ask_repo_permissions, cli
-from ccx.config import Settings
+from ccx.config import LEVELS, Settings
 from ccx.errors import CcxError
-from ccx.generated import managed_config, permission_rules
+from ccx.generated import managed_config
 from ccx.io import read_json
 from ccx.overrides import (
     RANK,
@@ -20,13 +20,16 @@ from ccx.overrides import (
     Overrides,
     Rule,
     _common,
+    covers,
     decide,
     find,
     legacy_rules,
     matches,
+    overlap,
     policies,
     shared_samples,
 )
+from ccx.permissions import permission_rules, protected_policies
 from ccx.project import Project
 from ccx.service import Application
 from tests.conftest import StubAgent
@@ -41,19 +44,19 @@ def with_mode(settings: Settings, mode: str) -> Settings:
     return Settings(settings.home, {**settings.values, "CCX_AGENT_PERMISSIONS": mode})
 
 
-def write(root: Path, name: str, content: Any) -> None:
+def write(root: Path, name: str, content: Any) -> Path:
     path = root / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content if isinstance(content, str) else json.dumps(content))
+    return path
 
 
 @pytest.fixture
 def check(settings: Settings, project: Project) -> Check:
-    def run(files: dict[str, Any], mode: str = "permissive") -> Overrides | None:
+    def run(files: dict[str, Any], mode: str = "standard") -> Overrides | None:
         for name, content in files.items():
             write(project.path, name, content)
-        rules = permission_rules(with_mode(settings, mode))
-        return find(project.path, settings.home / "agents", rules, mode)
+        return find(project.path, settings.home / "agents", permission_rules(mode), mode)
 
     return run
 
@@ -95,9 +98,11 @@ def test_both_config_formats(check: Check, name: str, config: dict[str, Any]) ->
 
 def test_allow_everything(check: Check) -> None:
     text = lines(check({"opencode.json": {"permission": "allow"}}))
-    assert re.search(r"every tool: allow \(ccx: deny for webfetch and \d+ more\)", text)
+    # ccx's denials are locked, so only questions can be lost.
+    assert re.search(r"every tool: allow \(ccx: ask for [^)]* and \d+ more\)", text)
+    assert "deny" not in text
     text = lines(check({"opencode.json": {"tools": {"bash": True}}}, "strict"))
-    assert text == "opencode.json: shell: allow (ccx: ask for every tool)"
+    assert re.fullmatch(r"opencode.json: shell: allow \(ccx: ask for shell and \d+ more\)", text)
 
 
 @pytest.mark.parametrize(
@@ -117,14 +122,16 @@ def test_stricter_config_is_no_override(check: Check) -> None:
     strict = {"bash": {"git push*": "deny", "make*": "ask"}, "edit": "ask", "webfetch": "deny"}
     assert check({"opencode.json": {"permission": strict}}) is None
     assert check({"opencode.json": {"permission": "deny"}}, "strict") is None
-    # ccx denies this command, so asking is looser.
-    assert check({"opencode.json": {"permission": {"bash": {"rm -rf*": "ask"}}}}) is not None
+    # ccx locks its denials, so these change nothing.
+    for effect in ("ask", "allow"):
+        rules = {"bash": {"rm -rf*": effect}, "webfetch": effect}
+        assert check({"opencode.json": {"permission": rules}}) is None
 
 
-def test_only_the_final_result_counts(check: Check, settings: Settings) -> None:
+def test_only_the_final_result_counts(check: Check) -> None:
     limits = {
         rule.resource: rule.effect
-        for rule in legacy_rules(permission_rules(settings))
+        for rule in legacy_rules(permission_rules("standard"))
         if rule.action == "shell"
     }
     # Allows everything, then restores every limit of ccx.
@@ -140,7 +147,7 @@ def test_only_the_final_result_counts(check: Check, settings: Settings) -> None:
 
 
 def test_exception_for_the_bare_command_does_not_hide_the_rest(check: Check) -> None:
-    bash = {"git push*": "allow", "git push": "ask"}
+    bash = {"git push*": "allow", "git push": "ask", "git push x": "ask"}
     assert check({"opencode.json": {"permission": {"bash": bash}}}) is not None
 
 
@@ -173,6 +180,13 @@ def test_unclear_files_are_reported(check: Check, name: str, content: Any) -> No
     found = check({name: content})
     assert f"{name}: cannot be checked, because" in lines(found)
     assert found is not None and "may loosen" in found.describe()
+
+
+def test_odd_rules_are_ignored(check: Check) -> None:
+    rules = [
+        {"action": "shell", "resource": "*", "effect": effect} for effect in ({}, ["allow"], 1)
+    ]
+    assert check({"opencode.json": {"permissions": rules}}) is None
 
 
 def test_harmless_variables_and_headers(check: Check) -> None:
@@ -228,6 +242,27 @@ def test_common_finds_a_match_when_there_is_one() -> None:
                 assert matches(found, first) and matches(found, second)
 
 
+def test_overlap_and_covers_agree_with_matching() -> None:
+    texts = ["".join(chars) for size in range(6) for chars in product("a ", repeat=size)]
+    texts += ["b" + text for text in texts] + [text + "b" for text in texts]
+    patterns = ["".join(chars) for size in range(1, 5) for chars in product("a *?", repeat=size)]
+    patterns = patterns[::3]  # About 110, so 12,000 pairs.
+    matched = {p: frozenset(t for t in texts if matches(t, p)) for p in patterns}
+    unknown = 0
+    for first, second in product(patterns, repeat=2):
+        both = matched[first] & matched[second]
+        assert not covers(first, second) or matched[second] <= matched[first], (first, second)
+        shared = overlap(first, second)
+        if shared is None:
+            unknown += 1
+            continue
+        found = frozenset(t for t in texts for p in shared if matches(t, p))
+        assert found == both, (first, second, shared)
+    assert unknown < len(patterns) ** 2 / 2
+    assert overlap("tests/*", "*/data/*") == ("tests/*/data/*", "tests/data/*")
+    assert overlap("tests/*", "docs/*") == () and overlap("*/a/*", "*/b/*") is None
+
+
 def tool_policy(statements: list[dict[str, str]], action: str, resource: str) -> str:
     """ManagedPolicy.toolPolicy in OpenCode 2.6.7."""
 
@@ -242,17 +277,21 @@ def tool_policy(statements: list[dict[str, str]], action: str, resource: str) ->
     return "ask" if denied("experimental.tool.auto") else "allow"
 
 
-@pytest.mark.parametrize("mode", ["permissive", "strict"])
-def test_enforced_policies_equal_the_rules(settings: Settings, mode: str) -> None:
-    current = with_mode(settings, mode)
-    assert "policies" not in managed_config(current)
-    statements = managed_config(current, enforce=True)["policies"]
-    rules = legacy_rules(permission_rules(current))
+@pytest.mark.parametrize("enforce", [False, True])
+@pytest.mark.parametrize("mode", LEVELS)
+def test_policies_equal_the_rules(settings: Settings, mode: str, enforce: bool) -> None:
+    statements = managed_config(with_mode(settings, mode), enforce)["policies"]
+    rules = legacy_rules(permission_rules(mode))
     samples = {sample for a in rules for b in rules for sample in shared_samples(a, b)}
     samples |= {("shell", "git status"), ("edit", "a.py"), ("read", ".env")}
     assert len(samples) > 20
     for action, resource in samples:
-        assert tool_policy(statements, action, resource) == decide(rules, action, resource).effect
+        effect = decide(rules, action, resource).effect
+        if effect == "ask" and not enforce:
+            effect = "allow"  # Only denials are locked; the rules themselves still ask.
+        always = tool_policy(protected_policies(mode), action, resource)
+        expected = max(effect, always, key=RANK.__getitem__)
+        assert tool_policy(statements, action, resource) == expected, (action, resource)
 
 
 def test_policies_undo_earlier_broader_ones() -> None:
@@ -289,7 +328,8 @@ def app(settings: Settings, project: Project) -> Application:
 
 def enforced(app: Application, project: Project) -> bool:
     state = app.store.location(project)
-    return "policies" in read_json(state / "agent/managed/opencode.json")
+    statements = read_json(state / "agent/managed/opencode.json")["policies"]
+    return tool_policy(statements, "shell", "git push") == "ask"
 
 
 @pytest.mark.parametrize("choice", ["enforce", "allow"])
@@ -364,6 +404,12 @@ def test_setting_decides_without_asking(app: Application, project: Project) -> N
             open_project(app, project, on_repo_permissions=ask)
         assert enforced(app, project) == (setting == "enforce")
     ask.assert_not_called()
+
+
+def test_enforce_applies_without_a_looser_rule(app: Application, project: Project) -> None:
+    (project.path / "opencode.json").unlink()  # A plugin could still answer the questions.
+    open_project(app, project, repo_permissions="enforce")
+    assert enforced(app, project)
 
 
 def test_other_agents_are_not_checked(app: Application, project: Project) -> None:

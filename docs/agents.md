@@ -47,6 +47,11 @@ required runtime environment for stdio children, and restrict or gate mutations
 according to the harness's permissions model. The example shows configuration
 shape only, not a permission policy.
 
+ccx's permission levels and roles are for OpenCode. For other harnesses, ccx asks no
+permission questions, `--permissions` is an error, and `context.team` holds only OpenCode's
+built-in agents. `context.settings.get("CCX_AGENT_PERMISSIONS")` is the user's default level, if
+the harness has something similar.
+
 `context.catalog.models` holds the models that the inference endpoint lists. The default model is
 `context.settings.get("INFERENCE_MODEL")`. It is empty if the user set none and the
 endpoint lists several; then `CCX_INFERENCE_MODEL` is empty too. Raise `CcxError` in

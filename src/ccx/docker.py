@@ -381,6 +381,7 @@ class Docker:
                 # An OpenCode server in a reused container could keep the old rules.
                 "CCX_AGENT_PERMISSIONS",
                 "CCX_AGENT_DELEGATION",
+                "CCX_START_AGENT",
             )
         )
         parts.extend(self.git_mounts(project))

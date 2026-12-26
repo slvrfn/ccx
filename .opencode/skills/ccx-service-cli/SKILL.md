@@ -15,10 +15,11 @@ Guidance for working with ccx's CLI layer (`cli.py`) and orchestration layer (`s
 | `config show [TARGET]` | Settings, sources, and paths (read-only) | `--json` |
 | `deps status` | Local pins and templates vs installed release (read-only) | `--json`, `--check` |
 | `plugin list` / `add FILE` / `remove NAME` | CCX-managed OpenCode plugins | `--project`, `--json`, `--replace` |
+| `agents list` / `set NAME ROLE` / `tests PATTERN...` | Permission level, agent roles, and test files of a project | `--project`, `--json` |
 | `platform up [--ui]` | Start shared Milvus/etcd/MinIO (+Attu) | `--ui` |
 | `platform down [--yes]` | Stop shared platform (retains volumes) | `--yes` |
 | `platform status` | Compose service status | — |
-| `open PATH` | Register/start project, refresh, launch the agent; stop watcher and remove containers on normal exit | `--agent`, `--graph/--no-graph`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild`, `--keep-alive`, `--reindex-on-change`, `--update`, `--repo-permissions` |
+| `open PATH` | Register/start project, refresh, launch the agent; stop watcher and remove containers on normal exit | `--agent`, `--graph/--no-graph`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild`, `--keep-alive`, `--reindex-on-change`, `--update`, `--permissions`, `--repo-permissions` |
 | `reindex TARGET [--full] [--yes]` | Refresh semantic + graph | `--full`, `--yes` |
 | `build-graph TARGET [--full]` | Graph-only refresh | `--full` |
 | `status TARGET` | Project/container/watcher/context status | — |
@@ -40,7 +41,8 @@ Hidden: `_watch-run TARGET --interval SECONDS --token TOKEN` (internal watcher l
 
 - `initialize(force, update)` — installs home files, reloads settings, rewrites docker/semantic settings. `update` replaces old templates the user did not edit; `force` replaces all.
 - `require_running(project)` — raises `CcxError` if container not running.
-- `open(path, graph, rebuild, prepare_only, agent)` — validates graph dir ownership, asks `on_update` if an older ccx generated the project (before any write; without a callback it raises), saves project, loads the policy, resolves the inference models (`models.py`; may update `self.settings`), writes generated agent files and `runtime.env`, `platform_up` (local mode), provisions Milvus access, renders proxy/gateway configs, `ensure`, then `refresh` unless `prepare_only`.
+- `open(path, graph, rebuild, prepare_only, agent)` — validates graph dir ownership, asks `on_update` if an older ccx generated the project (before any write; without a callback it raises), confirms the level, agent roles and test files (`on_permissions`; without a callback it uses suggestions and prints a note), asks about looser repository rules (`on_repo_permissions`), saves project, loads the policy, resolves the inference models (`models.py`; may update `self.settings`), writes generated agent files and `runtime.env`, `platform_up` (local mode), provisions Milvus access, renders proxy/gateway configs, `ensure`, then `refresh` unless `prepare_only`.
+- `_use(settings, level)` — replaces the settings of `Application`, `docker` and `semantic` together, so that all three have the project's level. Reloading settings without it would reuse a container with other rules. `open` later adds the resolved model to `Application.settings` only.
 - `link_shared_agents` / `unlink_shared_agents` — called by the CLI around an interactive session.
 - `refresh_on_open(project, decide)` — called by `open` unless `prepare_only`: runs the embedding check, then refreshes. On a mismatch `decide(reason)` returns `rebuild`, `skip`, or `cancel`; without a callback it raises. Prompts stay in `cli.py`.
 - `end_session(project)` — called by the CLI after a normal interactive exit without `--keep-alive`: stops the watcher, then `docker.remove`; returns `False` and keeps the containers if the watcher is still indexing after 10 s.

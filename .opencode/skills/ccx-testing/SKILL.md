@@ -32,6 +32,8 @@ Guidance for testing `ccx` (`code-context-cli`).
 - `test_graphify_integration.py` — real Graphify extract/update/query (`CCX_TEST_GRAPHIFY=1`).
 - `test_semantic_integration.py` — real Claude Context adapter on Milvus Lite (`CCX_TEST_SEMANTIC=1`).
 - `test_generated_docker.py` — generated config, Docker argv, stack reuse, shared agents.
+- `test_permissions.py` — what each level and role decides, computed from the generated files as OpenCode does; assignment, the open flow, and `ccx agents`. `test_overrides.py` — looser repository rules and policies.
+- `test_opencode_permissions.py` — the same rules in the real OpenCode, with a scripted model and no network (`CCX_RUN_DOCKER_TESTS=1`; needs the pinned OpenCode image).
 - `test_policy.py`, `test_service_network.py` — egress policy, rendering, provisioning, `verify`, `close`. Squid/nginx parse tests skip without the binaries.
 - `test_agents.py`, `test_plugins.py`, `test_dependencies.py`, `test_check_pins.py`, `test_config_project.py` — adapters, plugins, reports, pins, settings.
 - `test_guides.py` — commands and links in `docs/guides/`; update it when guides change.

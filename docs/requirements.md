@@ -17,6 +17,7 @@ What ccx must do, where it is implemented, and how it is checked. See
 | Graph extraction and configurable output | `graph/`, `runtime/graph_build.py` | Command tests and optional real extraction |
 | Graphify default-on / per-project off | Persisted project flag | Config and orchestration tests |
 | Read-only Graphify tools auto-approved | Explicit permission allowlist | Permission tests |
+| Agents stay within their purpose | Levels and roles in `permissions.py`, held by OpenCode's managed settings | `test_permissions.py`; optional `test_opencode_permissions.py` |
 | Agent has no direct network route | Internal network, egress proxy, service gateway | Command and config tests; `ccx verify` |
 | Egress limited to an allowlist | `policy.py`, `render.py`, baseline plus overlays | Policy tests; optional Squid/nginx parsing; `ccx verify` |
 | Agent holds no real credentials | Gateway injection; placeholder keys in `runtime.env` | Config tests; `ccx verify` |

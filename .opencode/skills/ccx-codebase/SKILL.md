@@ -15,14 +15,15 @@ description: Load when you need to understand the ccx codebase: its source layou
 - `process.py` — `Runner` protocol + `SubprocessRunner`. Boundary for launching external commands; never `shell=True`. (`watch.py` starts its own detached process.)
 - `docker.py` — `Docker` adapter: compose platform, image build/tag, networks, proxy/gateway/agent containers, stack reuse (`stack.json`), `remove`, `exec`, interactive launch.
 - `agents.py` — `Agent` protocol, `AgentContext`, built-in `OpenCode`, and the `ccx.agents` entry point group.
-- `generated.py` — generated agent files, `runtime.env`, permission policy, managed OpenCode settings (`managed_config`), `GUIDANCE`, shared agent links.
+- `generated.py` — generated agent files, `runtime.env`, managed OpenCode settings (`managed_config`), `GUIDANCE`, shared agent links.
 - `policy.py` — egress policy loading, validation, and merging; adds the `INFERENCE_API_BASE_URL` host. `render.py` — Squid and nginx configuration from the policy.
 - `models.py` — loads the inference model list on the host and resolves the default model; reads Bifrost's model details (`Catalog`, `Model`).
 - `provision.py` — per-project Milvus database, role, user, and stored credential.
 - `plugins.py` — imported OpenCode plugin snapshots, digests, and rendering.
 - `inspection.py` — `config show` report. `dependencies.py` — `deps status` report and build pin guard.
 - `updates.py` — records which ccx build generated a project (`generated.json`) and lists what an older one left out of date.
-- `overrides.py` — finds repository OpenCode config that loosens ccx's permission rules, and turns those rules into managed policies. Follows OpenCode's own matching; recheck it on an OpenCode upgrade.
+- `permissions.py` — permission levels (one table) and agent roles, turned into OpenCode rules. `assignments.py` — which agents a project has, their roles, its level and test files; what `ccx open` asks and remembers.
+- `overrides.py` — reads the repository's OpenCode config, finds rules that loosen ccx's questions, and turns rules into managed policies. Follows OpenCode's own matching; recheck all three on an OpenCode upgrade.
 - `semantic.py` — `ClaudeContext` host adapter: invoke MCP tools inside the container via `docker exec` + stdio MCP client.
 - `graph/` — Graphify adapter: `backend.py` (build/status/query/clear), `output.py` (ownership marker guard), `serve.py` (read-only MCP allowlist), `status.py`.
 - `runtime/` — Container-side entry points: `mcp_server.py` (FastMCP facade), `graph_build.py`, `clear_graph.py`, `transfer.py` (Milvus export/import), `state.py` (locks, paths, embedding identity), `prepare_home.py` (OpenCode config seeding), `netcheck.py` (`ccx verify` checks), `*.mjs` (Claude Context adapter), `context-sizes/` (OpenCode plugin and store for model context sizes).

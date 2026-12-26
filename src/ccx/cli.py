@@ -1,22 +1,27 @@
 """Click presentation layer. All operations delegate to independently testable services."""
 
 import json
+import re
+import shlex
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from functools import wraps
 from pathlib import Path
 from typing import Any
 
 import click
 
-from ccx import __version__, dependencies, plugins, watch
+from ccx import __version__, assignments, dependencies, plugins, watch
 from ccx import policy as policies
 from ccx.agents import agent_names, get_agent
-from ccx.config import Settings, resolve_home
+from ccx.assignments import Proposal
+from ccx.config import LEVELS, Settings, resolve_home
 from ccx.errors import CcxError
 from ccx.generated import PLUGIN
 from ccx.inspection import describe, inspect_config
-from ccx.overrides import Overrides, RepoPermissions
+from ccx.overrides import Overrides, RepoPermissions, quote
+from ccx.permissions import check_pattern
 from ccx.service import Application, ContextSize, EmbeddingDecision, OutputLimit
 from ccx.updates import Updates
 
@@ -30,7 +35,7 @@ class Commands(click.Group):
         try:
             return super().invoke(ctx)
         except CcxError as exc:
-            if ctx.invoked_subcommand not in {"config", "deps", "plugin"}:
+            if ctx.invoked_subcommand not in {"agents", "config", "deps", "plugin"}:
                 raise
             raise click.ClickException(str(exc)) from None
         except OSError:
@@ -49,7 +54,7 @@ def cli(ctx: click.Context, home: Path | None) -> None:
     \b
     Start: ccx init; ccx open .
     Configure: ccx config show .; ccx env check
-    Extend: ccx plugin add ./review.js
+    Extend: ccx plugin add ./review.js; ccx agents list
     Troubleshoot: ccx deps status; ccx verify .
     Maintain: ccx watch . --stop; ccx close .
     """
@@ -148,6 +153,51 @@ def plugin_add(home: Path, file: Path, project: Path, replace: bool) -> None:
 def plugin_remove(home: Path, name: str, project: Path) -> None:
     """Remove an imported OpenCode plugin by name, without launching it."""
     click.echo(plugins.modify(home, project, name=name))
+
+
+@cli.group("agents")
+def agent_roles() -> None:
+    """Show and set what each OpenCode agent of a project may do."""
+
+
+@agent_roles.command("list")
+@project_option
+@click.option("--json", "machine", is_flag=True)
+@click.pass_obj
+def agents_list(home: Path, project: Path, machine: bool) -> None:
+    """List the permission level, the agents with their roles, and the test files."""
+    data = assignments.listing(home, project)
+    if machine:
+        emit(data)
+        return
+    click.echo(f"{data['project']}  level {data['level']} from {data['source']}")
+    for row in data["agents"]:
+        unconfirmed = "" if row["confirmed"] else "  (suggested; ccx open asks)"
+        mode, source = (quote(row[key])[1:-1] for key in ("mode", "source"))
+        click.echo(f"{row['name']}  {row['role']}  {mode}  {source}{unconfirmed}")
+    click.echo(f"Test files: {'  '.join(data['tests'])}\nRoles:")
+    for name, limits in data["roles"].items():
+        click.echo(f"  {name}: {limits}")
+    click.echo(data["next"])
+
+
+@agent_roles.command("set")
+@click.argument("name")
+@click.argument("role")
+@project_option
+@click.pass_obj
+def agents_set(home: Path, name: str, role: str, project: Path) -> None:
+    """Give the agent NAME a built-in ROLE, or one from roles.yaml."""
+    click.echo(assignments.set_role(home, project, name, role))
+
+
+@agent_roles.command("tests")
+@click.argument("patterns", nargs=-1, required=True)
+@project_option
+@click.pass_obj
+def agents_tests(home: Path, patterns: tuple[str, ...], project: Path) -> None:
+    """Set the files that testers may edit, such as "tests/*" "*.spec.ts"."""
+    click.echo(assignments.set_tests(home, project, patterns))
 
 
 @cli.group()
@@ -251,12 +301,71 @@ def announce_update(changes: Updates) -> bool:
     return True
 
 
+def ask_permissions(proposal: Proposal) -> Proposal | None:
+    try:
+        while True:
+            click.echo(
+                f"OpenCode permissions for this project:\n\n{proposal.describe()}\n\n"
+                "  accept  Use and remember this\n"
+                "  change  Choose something else\n"
+                "  cancel  Stop without a change"
+            )
+            # No default: pressing Enter must not grant anything.
+            answer = click.prompt("Choose", type=click.Choice(["accept", "change", "cancel"]))
+            if answer != "change":
+                return proposal if answer == "accept" else None
+            proposal = change_permissions(proposal)
+    except click.Abort:
+        click.echo()
+        return None
+
+
+def change_permissions(proposal: Proposal) -> Proposal:
+    if proposal.ask_level:
+        for name in LEVELS:
+            click.echo(f"  {name}: {assignments.LEVEL_SUMMARY[name]}")
+        level = click.prompt("Level", type=click.Choice(LEVELS), default=proposal.level)
+        proposal = replace(proposal, level=level)
+    if proposal.new:
+        for role in proposal.roles.values():
+            click.echo(f"  {role.name}: {role.describe()}")
+        chosen = dict(proposal.agents)
+        for agent in proposal.new:
+            chosen[agent] = click.prompt(
+                f"Role of {agent.name}",
+                type=click.Choice(list(proposal.roles)),
+                default=chosen[agent],
+            )
+        proposal = replace(proposal, agents=chosen)
+    if proposal.ask_tests:
+        text = click.prompt(
+            "Test files, separated by spaces",
+            default=" ".join(
+                shlex.quote(test) if re.search(r"[\s'\"]", test) else test
+                for test in proposal.tests
+            ),
+            value_proc=parse_patterns,
+        )
+        proposal = replace(proposal, tests=text)
+    return proposal
+
+
+def parse_patterns(text: str) -> tuple[str, ...]:
+    try:
+        patterns = tuple(dict.fromkeys(check_pattern(pattern) for pattern in shlex.split(text)))
+    except (CcxError, ValueError) as exc:
+        raise click.UsageError(str(exc)) from None
+    if not patterns:
+        raise click.UsageError("Enter at least one pattern.")
+    return patterns
+
+
 def ask_repo_permissions(found: Overrides) -> RepoPermissions:
     click.echo(
         f"{found.describe()}\n"
-        "  enforce  Keep ccx's rules as the minimum; stricter repository rules still apply.\n"
+        "  enforce  Keep ccx's questions; stricter repository rules still apply.\n"
         '           OpenCode offers no "Allow always" for commands that ccx asks about\n'
-        "  allow    Use the repository's rules\n"
+        "  allow    Use the repository's rules. Whatever ccx denies stays denied\n"
         "  cancel   Stop without a change"
     )
     try:
@@ -340,6 +449,12 @@ def ask_output_limit(limit: OutputLimit) -> int | None:
     default=None,
     help="Decide without asking if the repository's OpenCode config loosens ccx's rules.",
 )
+@click.option(
+    "--permissions",
+    type=click.Choice(LEVELS),
+    default=None,
+    help="Set and remember how much OpenCode agents ask in this project.",
+)
 @pass_app
 def open_project(
     app: Application,
@@ -355,6 +470,7 @@ def open_project(
     reindex_on_change: bool,
     update: bool,
     repo_permissions: RepoPermissions | None,
+    permissions: str | None,
 ) -> None:
     if not prepare_only:
         click.echo("Setting up project and indexing (semantic search + knowledge graph)...")
@@ -391,6 +507,9 @@ def open_project(
         on_update=announce_update if update else ask_update if can_ask else None,
         on_repo_permissions=ask_repo_permissions if can_ask else None,
         repo_permissions=repo_permissions,
+        on_permissions=ask_permissions if can_ask else None,
+        permissions=permissions,
+        shared_agents=not no_interactive,
     )
     click.echo(f"Project: {project.slug}")
     if skipped:

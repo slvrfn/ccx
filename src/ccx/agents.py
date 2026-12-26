@@ -8,6 +8,7 @@ from typing import Any, Protocol, cast
 from ccx.config import Settings
 from ccx.errors import CcxError
 from ccx.models import Catalog
+from ccx.permissions import BUILTIN_TEAM, Team
 from ccx.policy import Policy
 from ccx.project import Project
 
@@ -21,6 +22,7 @@ class AgentContext:
     policy: Policy | None = None  # merged egress policy; None means the baseline only
     catalog: Catalog = Catalog()  # selectable models; empty means INFERENCE_MODEL only
     enforce_permissions: bool = False  # hold the repository's own config to ccx's rules
+    team: Team = BUILTIN_TEAM  # OpenCode's agents and their roles; other adapters ignore it
 
     def allows(self, host: str, port: int = 443) -> bool:
         return self.policy is not None and self.policy.allows(host, port)

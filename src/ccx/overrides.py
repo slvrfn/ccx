@@ -1,17 +1,19 @@
-"""Find where a repository's OpenCode config loosens ccx's permission rules. Reads only.
+"""Read a repository's OpenCode config, and find where it loosens ccx's rules. Reads only.
 
 OpenCode adds the repository's rules after ccx's rules and uses the last match, then does the
 same for each agent's own rules. Its managed policies can only tighten that result, so they are
-how ccx enforces its rules. Checked against OpenCode 2.6.7; see docs/architecture.md.
+how ccx locks its denials and, on request, its questions. Checked against OpenCode 2.6.7; see
+docs/architecture.md.
 """
 
 import hashlib
 import json
 import os
 import re
-from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
-from functools import lru_cache
+import secrets
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
+from functools import cache
 from pathlib import Path
 from typing import Any, Literal
 
@@ -23,6 +25,8 @@ RANK = {"allow": 0, "ask": 1, "deny": 2}
 CONFIG_NAMES = ("opencode.json", "opencode.jsonc")
 AGENT_FOLDERS = ("agent", "agents", "mode", "modes")
 MAX_SIZE = 1024 * 1024
+# Stands for any text in examples. Random, so that a repository cannot make an exception for it.
+FILLER = f" {secrets.token_hex(4)}"
 STRING = r'"(?:\\.|[^"\\])*"'
 # OpenCode renames these in its older config format only.
 RENAMED = {
@@ -35,10 +39,18 @@ RENAMED = {
 # A file that uses any of these is read in the newer format, whatever else it contains.
 NATIVE_KEYS = {"permissions", "request", "system", "disabled"}
 RULE_KEYS = ("permission", "permissions", "tools", "disable", "disabled")
+# An agent entry without any of these, such as one that only sets a model, changes no behavior.
+BEHAVIOR_KEYS = {*RULE_KEYS, "prompt", "system", "mode", "description"}
+# Other names could act as a pattern or variable in OpenCode's managed settings.
+PLAIN_NAME = re.compile(r"[\w-][\w.-]*(/[\w-][\w.-]*)*", re.ASCII)
 
 
 class Unreadable(Exception):
     """The file may contain rules, but ccx cannot tell what OpenCode makes of them."""
+
+    def __init__(self, reason: str, layers: Sequence["Layer"] = ()) -> None:
+        super().__init__(reason)
+        self.layers = layers  # What is certain nevertheless.
 
 
 @dataclass(frozen=True)
@@ -56,6 +68,12 @@ class Layer:
     agent: str | None
     rules: tuple[Rule, ...] = ()
     disabled: bool = False
+    mode: str | None = None
+    description: str = ""
+    source: str = ""
+    redefines: bool = True  # Changes what the agent does, not only its model.
+    clear: bool = True  # False if the file could not be understood.
+    mine: bool = False  # The user's own shared agent, not the repository's.
 
 
 @dataclass(frozen=True)
@@ -106,8 +124,10 @@ def _native_rules(permissions: Any, source: str) -> list[Rule]:
         if not isinstance(item, dict):
             continue
         action, resource, effect = (item.get(key) for key in ("action", "resource", "effect"))
-        if isinstance(action, str) and isinstance(resource, str) and effect in RANK:
-            rules.append(Rule(action, resource, str(effect), source))
+        if not all(isinstance(value, str) for value in (action, resource, effect)):
+            continue
+        if effect in RANK:
+            rules.append(Rule(str(action), str(resource), str(effect), source))
     return rules
 
 
@@ -124,7 +144,7 @@ def _tools(tools: Any) -> dict[str, str]:
 # --- Matching, as in OpenCode's util/wildcard.ts and permission/policy.ts ---
 
 
-@lru_cache(maxsize=4096)
+@cache
 def _regex(pattern: str) -> re.Pattern[str]:
     escaped = re.escape(pattern.replace("\\", "/")).replace(r"\*", ".*").replace(r"\?", ".")
     if pattern.endswith(" *"):  # "git push *" also matches "git push".
@@ -170,14 +190,75 @@ def _common(first: str, second: str, filler: str) -> str | None:
     return None
 
 
-@lru_cache(maxsize=4096)
-def _samples(first: str, second: str, filler: str) -> frozenset[str]:
-    def forms(pattern: str) -> list[str]:
-        pattern = pattern.replace("\\", "/")
-        return [pattern, pattern[:-2]] if pattern.endswith(" *") else [pattern]
+def _exact(pattern: str) -> str:
+    """The pattern without the special meaning of " *" at its end."""
+    return f"{pattern}*" if pattern.endswith(" *") else pattern
 
+
+def _forms(pattern: str) -> list[str]:
+    """A pattern that ends with " *" as two: with an argument and without."""
+    pattern = pattern.replace("\\", "/")
+    return [_exact(pattern), _exact(pattern[:-2])] if pattern.endswith(" *") else [pattern]
+
+
+@cache
+def covers(outer: str, inner: str) -> bool:
+    """Whether outer matches everything that inner matches."""
+    # If outer matches these with nothing and with something unusual for "*", it has a "*" there.
+    texts = [form.replace("*", filler) for form in _forms(inner) for filler in ("", "\0\0\0")]
+    return all(matches(text, outer) for text in texts)
+
+
+def _after(start: str, pattern: str) -> list[str]:
+    """What is left of pattern after a text that begins with start, for each way to match it."""
+    rests = {pattern}
+    for char in start:
+        reached = set()
+        for rest in rests:
+            while rest.startswith("*"):
+                reached.add(rest)
+                rest = rest[1:]
+            if rest and rest[0] in (char, "?"):
+                reached.add(rest[1:])
+        rests = reached
+    return sorted(rests)
+
+
+@cache
+def overlap(first: str, second: str) -> tuple[str, ...] | None:
+    """Patterns for what both match, or None if ccx cannot express that.
+
+    For example "tests/*" and "*/data/*" share "tests/*/data/*" and "tests/data/*".
+    """
+    if covers(second, first):
+        return (first,)
+    if covers(first, second):
+        return (second,)
+    found: list[str] = []
+    for a, b in ((a, b) for a in _forms(first) for b in _forms(second)):
+        if covers(b, a) or covers(a, b):
+            found.append(a if covers(b, a) else b)
+            continue
+        if not all(re.search(r"[*?]", pattern) for pattern in (a, b)):
+            continue  # A fixed text that the other one does not match.
+        for simple, other in ((a, b), (b, a)):
+            if parts := re.fullmatch(r"([^*?]*)\*+([^*?]*)", simple):
+                start, end = parts.groups()
+                found += [
+                    _exact(start + middle[::-1] + end)
+                    for rest in _after(start, other)
+                    for middle in _after(end[::-1], rest[::-1])
+                ]
+                break
+        else:
+            return None
+    return tuple(dict.fromkeys(found))
+
+
+@cache
+def _samples(first: str, second: str, filler: str) -> frozenset[str]:
     found = (
-        _common(a, b, fill) for a in forms(first) for b in forms(second) for fill in ("", filler)
+        _common(a, b, fill) for a in _forms(first) for b in _forms(second) for fill in ("", filler)
     )
     return frozenset(text for text in found if text is not None)
 
@@ -185,7 +266,7 @@ def _samples(first: str, second: str, filler: str) -> frozenset[str]:
 def shared_samples(first: Rule, second: Rule) -> Iterator[tuple[str, str]]:
     """Example (action, resource) pairs that both rules match; none if they never overlap."""
     for action in _samples(first.action, second.action, "x"):
-        for resource in _samples(first.resource, second.resource, " x"):
+        for resource in _samples(first.resource, second.resource, FILLER):
             yield action, resource
 
 
@@ -229,10 +310,30 @@ def _strip_comments(text: str) -> str:
     return re.sub(rf"{STRING}|,(?=\s*[}}\]])", keep_strings, text, flags=re.DOTALL)
 
 
-def _reject_variables(*values: Any) -> None:
-    # OpenCode replaces {env:NAME} and {file:path} in the container before it reads the config.
-    if re.search(r"\{(env|file):", json.dumps(values, default=str)):
-        raise Unreadable("its rules use {env:} or {file:}")
+def _uses_variables(data: dict[str, Any]) -> bool:
+    """Whether OpenCode replaces {env:NAME} or {file:path} in names or rules before it reads them."""
+    parts = [*data, *(data.get(key) for key in RULE_KEYS)]
+    for group in (data.get(key) for key in ("agent", "mode", "agents")):
+        if not isinstance(group, dict):
+            parts.append(group)
+            continue
+        for name, agent in group.items():
+            fields = [agent.get(key) for key in RULE_KEYS] if isinstance(agent, dict) else agent
+            parts += [name, fields]
+    return re.search(r"\{(env|file):", json.dumps(parts, default=str)) is not None
+
+
+def _layer(name: str, data: dict[str, Any], source: str, rules: list[Rule], off: str) -> Layer:
+    mode, description = data.get("mode"), data.get("description")
+    return Layer(
+        name,
+        tuple(rules),
+        data.get(off) is True,
+        mode if isinstance(mode, str) else None,
+        description if isinstance(description, str) else "",
+        source,
+        bool(BEHAVIOR_KEYS & data.keys()),
+    )
 
 
 def _legacy_agent(name: str, data: dict[str, Any], source: str) -> Layer:
@@ -240,12 +341,11 @@ def _legacy_agent(name: str, data: dict[str, Any], source: str) -> Layer:
     if isinstance(permission, str):
         permission = {"*": permission}
     combined = _tools(data.get("tools")) | (permission if isinstance(permission, dict) else {})
-    return Layer(name, tuple(legacy_rules(combined, source)), data.get("disable") is True)
+    return _layer(name, data, source, legacy_rules(combined, source), "disable")
 
 
 def _native_agent(name: str, data: dict[str, Any], source: str) -> Layer:
-    rules = _native_rules(data.get("permissions"), source)
-    return Layer(name, tuple(rules), data.get("disabled") is True)
+    return _layer(name, data, source, _native_rules(data.get("permissions"), source), "disabled")
 
 
 def _json_layers(text: str, source: str) -> list[Layer]:
@@ -255,7 +355,14 @@ def _json_layers(text: str, source: str) -> list[Layer]:
         raise Unreadable("it is not valid JSON") from None
     if not isinstance(data, dict):
         return []
-    _reject_variables(*data, *(data.get(key) for key in ("permission", "permissions", "tools")))
+    layers = _config_layers(data, source)
+    if _uses_variables(data):
+        layers = [replace(layer, clear=not layer.redefines) for layer in layers]
+        raise Unreadable("its rules use {env:} or {file:}", layers)
+    return layers
+
+
+def _config_layers(data: dict[str, Any], source: str) -> list[Layer]:
     layers = [
         Layer(
             None,
@@ -268,41 +375,79 @@ def _json_layers(text: str, source: str) -> list[Layer]:
     ]
     for key, read in (("agent", _legacy_agent), ("mode", _legacy_agent), ("agents", _native_agent)):
         agents = data.get(key)
-        if isinstance(agents, str):
-            _reject_variables(agents)
-        if isinstance(agents, dict):
-            for name, agent in agents.items():
-                if isinstance(agent, dict):
-                    _reject_variables(name, *(agent.get(field) for field in RULE_KEYS))
-                    layers.append(read(name, agent, f"{source} (agent {name})"))
-                else:
-                    _reject_variables(agent)
+        for name, agent in agents.items() if isinstance(agents, dict) else ():
+            if isinstance(agent, dict):
+                layer = read(name, agent, f"{source} (agent {name})")
+                # OpenCode's older "mode" key and folder define primary agents.
+                layers.append(replace(layer, mode="primary") if key == "mode" else layer)
     return layers
 
 
-def _markdown_layers(text: str, source: str, default_name: str) -> list[Layer]:
+def _header(text: str) -> Any:
+    """The data in a Markdown header. OpenCode accepts an unquoted colon in a value."""
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError:
+        value = r"^([A-Za-z_]\w*)[ \t]*:[ \t]*(?![\"'\s])([^\n]*:[^\n]*)$"
+        data = yaml.safe_load(re.sub(value, r"\1: |-\n  \2", text, flags=re.MULTILINE))
+        # This also turns rules such as "{edit: deny}" into text.
+        rules = [data.get(key) for key in RULE_KEYS] if isinstance(data, dict) else []
+        if any(isinstance(rule, str) and rule not in RANK for rule in rules):
+            raise
+        return data
+
+
+def _stated_mode(text: str) -> str | None:
+    """The mode in a file that ccx cannot read, so that it is not taken for a primary agent."""
+    found = re.search(r"^mode:[ \t]*(\w+)", text, re.MULTILINE)
+    return found[1] if found else None
+
+
+def markdown_layer(text: str, source: str, default_name: str) -> Layer:
+    """The agent that a Markdown file defines. Any such file defines one."""
+    unclear = Layer(default_name, source=source, clear=False)
     head, _, rest = text.partition("\n")
     if not head.startswith("---"):
-        return []
+        return unclear
     if head.strip() != "---":
         raise Unreadable("its header is not YAML")
     header = re.split(r"^---", rest, maxsplit=1, flags=re.MULTILINE)[0]
     try:
-        data = yaml.safe_load(header)
+        data = _header(header)
     except (yaml.YAMLError, ValueError, RecursionError):
-        # OpenCode accepts some invalid YAML, such as an unquoted colon in a description.
         if re.search("permission|tools|disable", header):
             raise Unreadable("its header is not valid YAML") from None
-        return []
+        return replace(unclear, mode=_stated_mode(header))
     if not isinstance(data, dict):
-        return []
+        return unclear
     name = data["name"] if isinstance(data.get("name"), str) else default_name
     read = _native_agent if NATIVE_KEYS & data.keys() else _legacy_agent
     # Unlike in JSON, OpenCode does not replace variables here.
-    return [read(name, data, source)]
+    return replace(read(name, data, source), redefines=True)
 
 
-def _markdown_files(folder: Path) -> Iterator[Path]:
+def shared_layer(path: Path) -> Layer:
+    """One of the user's own agents, from the ccx home."""
+    text = ""
+    try:
+        text = path.read_text("utf-8-sig")
+        layer = markdown_layer(text, "yours", path.stem)
+    except (OSError, UnicodeError, Unreadable):
+        layer = Layer(path.stem, mode=_stated_mode(text), source="yours", clear=False)
+    return replace(layer, mine=True)
+
+
+def links_into(path: Path, folder: Path) -> bool:
+    """Whether path is a link to a file directly in folder, as ccx makes for shared agents."""
+    if not path.is_symlink():
+        return False
+    try:
+        return (path.parent / path.readlink()).parent.resolve() == folder.resolve()
+    except (OSError, RuntimeError):  # A loop.
+        return False
+
+
+def _markdown_files(folder: Path, nested: bool) -> Iterator[Path]:
     seen = set()
     for directory, folders, files in os.walk(folder, followlinks=True):
         real = Path(directory).resolve()
@@ -310,11 +455,20 @@ def _markdown_files(folder: Path) -> Iterator[Path]:
             folders.clear()
             continue
         seen.add(real)
+        if not nested:
+            folders.clear()
         yield from (Path(directory) / name for name in files if name.endswith(".md"))
 
 
-def _load(root: Path, shared: Path) -> tuple[list[Layer], dict[str, tuple[str, str]]]:
-    """The repository's layers, and the files that cannot be checked: reason and digest."""
+def load(
+    root: Path, shared: Path, linked: Sequence[Path] = ()
+) -> tuple[list[Layer], dict[str, tuple[str, str]]]:
+    """The repository's layers, and the files that cannot be checked: reason and digest.
+
+    linked are the user's agents in the folder shared that have a link in the repository, or will
+    have one. They count at the place of that link.
+    """
+    root, shared = root.resolve(), shared.resolve()
     layers: list[Layer] = []
     unchecked: dict[str, tuple[str, str]] = {}
 
@@ -336,64 +490,85 @@ def _load(root: Path, shared: Path) -> tuple[list[Layer], dict[str, tuple[str, s
             )
         return False
 
-    def read(path: Path, agent: str | None = None) -> None:
+    def read(path: Path, agent: str | None = None, mode: str | None = None) -> None:
         if not usable(path) or not path.is_file():
             return
         source = str(path.relative_to(root))
-        content = b""
+        content, text = b"", ""
         try:
             if path.stat().st_size > MAX_SIZE:
                 raise Unreadable("it is too large")
             content = path.read_bytes()
             text = content.decode("utf-8-sig")
-            layers.extend(
-                _json_layers(text, source)
-                if agent is None
-                else _markdown_layers(text, source, agent)
-            )
+            if agent is None:
+                layers.extend(_json_layers(text, source))
+            else:
+                layer = markdown_layer(text, source, agent)
+                layers.append(replace(layer, mode=mode or layer.mode))
         except (OSError, UnicodeError):
             unchecked[source] = ("it cannot be read", "")
         except Unreadable as exc:
             unchecked[source] = (str(exc), hashlib.sha256(content).hexdigest())
+            if agent is None:
+                layers.extend(exc.layers)
+            else:
+                stated = mode or _stated_mode(text)
+                layers.append(Layer(agent, mode=stated, source=source, clear=False))
 
     for name in CONFIG_NAMES:
         read(root / name)
     base = root / ".opencode"
-    if not usable(base):
-        return layers, unchecked
-    for name in CONFIG_NAMES:
+    inside = usable(base)
+    for name in CONFIG_NAMES if inside else ():
         read(base / name)
-    for folders in (AGENT_FOLDERS[:2], AGENT_FOLDERS[2:]):
-        files = [
-            path for name in folders if usable(base / name) for path in _markdown_files(base / name)
-        ]
+    for folders, nested, mode in (
+        (AGENT_FOLDERS[:2], True, None),
+        (AGENT_FOLDERS[2:], False, "primary"),
+    ):
+        files: dict[Path, Path | None] = {
+            path: None
+            for name in folders
+            if inside and usable(base / name)
+            for path in _markdown_files(base / name, nested)
+        }
+        if "agents" in folders:
+            files |= {base / "agents" / path.name: path for path in linked}
         for path in sorted(files):
+            if own := files[path]:
+                layers.append(shared_layer(own))
+                continue
             relative = path.relative_to(base).as_posix()
-            read(path, relative.split("/", 1)[1].removesuffix(".md"))
+            read(path, relative.split("/", 1)[1].removesuffix(".md"), mode)
     return layers, unchecked
 
 
-def _quote(text: str) -> str:
+def quote(text: str) -> str:
     """Repository text for the terminal: escaped, so it cannot contain control sequences."""
     quoted = json.dumps(text)
     return quoted if len(quoted) <= 60 else f'{quoted[:56]}..."'
 
 
 def _label(rule: Rule) -> str:
-    action = "every tool" if rule.action == "*" else _quote(rule.action)[1:-1]
-    return action if rule.resource == "*" else f"{action} {_quote(rule.resource)}"
+    action = "every tool" if rule.action == "*" else quote(rule.action)[1:-1]
+    return action if rule.resource == "*" else f"{action} {quote(rule.resource)}"
 
 
-def find(root: Path, shared: Path, permission: dict[str, Any], mode: str) -> Overrides | None:
-    """Compare the outcome with and without the repository's rules, or None if none is looser.
+def find(
+    root: Path,
+    shared: Path,
+    permission: dict[str, Any],
+    mode: str,
+    roles: Mapping[str, Sequence[Rule]] | None = None,
+) -> Overrides | None:
+    """Questions of ccx that the repository's rules answer with allow, or None if there are none.
 
-    permission holds ccx's rules; shared is the folder with ccx's shared agents, which are the
-    user's own and not reported.
+    permission holds the level's rules and roles what each agent's role adds, which the repository
+    cannot change. Denials are not reported, because ccx locks them. shared is the folder with
+    ccx's shared agents, which are the user's own.
     """
-    root = root.resolve()
-    layers, unchecked = _load(root, shared.resolve())
+    layers, unchecked = load(root, shared)
     ours = legacy_rules(permission)
-    limits = [rule for rule in ours if rule.effect != "allow"]
+    limits = [rule for rule in ours if rule.effect == "ask"]
     common = [rule for layer in layers if layer.agent is None for rule in layer.rules]
     agents: dict[str | None, list[Rule]] = {None: []}
     for layer in layers:
@@ -401,32 +576,43 @@ def find(root: Path, shared: Path, permission: dict[str, Any], mode: str) -> Ove
             agents.pop(layer.agent, None)
         elif layer.agent is not None:
             agents.setdefault(layer.agent, []).extend(layer.rules)
+            if not PLAIN_NAME.fullmatch(layer.agent):
+                unchecked[f"{layer.source} "] = (
+                    f"ccx cannot limit an agent named {quote(layer.agent)}",
+                    layer.agent,
+                )
 
     looser: dict[Rule, dict[str, None]] = {}  # Repository rule -> ccx rules, in ccx's order.
-    for own in agents.values():
+    # Many agents can have the same rules.
+    for own, fixed in dict.fromkeys(
+        (tuple(own), tuple((roles or {}).get(name or "", ()))) for name, own in agents.items()
+    ):
         theirs = [*common, *own]
-        combined = [*ours, *theirs]
-        for limit in limits:
-            for rule in dict.fromkeys(theirs):
-                if RANK[rule.effect] >= RANK[limit.effect]:
-                    continue
-                for action, resource in shared_samples(limit, rule):
-                    before = decide(ours, action, resource)
-                    after = decide(combined, action, resource)
-                    if RANK[after.effect] < RANK[before.effect]:
-                        text = f"{before.effect} for {_label(before)}"
-                        looser.setdefault(after, {})[text] = None
+        examples = dict.fromkeys(
+            example
+            for limit in limits
+            for rule in dict.fromkeys(theirs)
+            if rule.effect == "allow"
+            for example in shared_samples(limit, rule)
+        )
+        for action, resource in examples:
+            after = decide(theirs, action, resource)
+            before = decide(ours, action, resource)
+            if (before.effect, after.effect) != ("ask", "allow"):
+                continue
+            # A role can have thousands of rules, so they come last.
+            if not any(matches(action, r.action) and matches(resource, r.resource) for r in fixed):
+                looser.setdefault(after, {})[f"ask for {_label(before)}"] = None
     if not looser and not unchecked:
         return None
 
     rows = []
     for rule, reasons in looser.items():
-        first, *others = sorted(reasons, key=lambda text: not text.startswith("deny"))
+        first, *others = reasons
         more = f" and {len(others)} more" if others else ""
-        change = f"{_label(rule)}: {rule.effect}"
-        rows.append(f"{_quote(rule.source)[1:-1]}: {change} (ccx: {first}{more})")
+        rows.append(f"{quote(rule.source)[1:-1]}: {_label(rule)}: allow (ccx: {first}{more})")
     for source, (reason, _) in sorted(unchecked.items()):
-        rows.append(f"{_quote(source)[1:-1]}: cannot be checked, because {reason}")
+        rows.append(f"{quote(source.strip())[1:-1]}: cannot be checked, because {reason}")
     identity = [
         mode,
         sorted((str(k), sorted(v)) for k, v in looser.items()),

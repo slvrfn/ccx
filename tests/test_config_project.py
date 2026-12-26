@@ -93,17 +93,27 @@ def test_rotate_on_open_must_be_on_or_off(tmp_path: Path, monkeypatch: pytest.Mo
         assert Settings.load(tmp_path).get("CCX_ROTATE_ON_OPEN") == value
 
 
-def test_agent_permissions_must_be_permissive_or_strict(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The shipped default is permissive: strict is an explicit opt-in.
-    assert Settings.load(tmp_path).get("CCX_AGENT_PERMISSIONS") == "permissive"
+def test_agent_permissions_must_be_a_level(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert Settings.load(tmp_path).get("CCX_AGENT_PERMISSIONS") == "standard"
     monkeypatch.setenv("CCX_AGENT_PERMISSIONS", "bogus")
-    with pytest.raises(CcxError, match="must be permissive or strict"):
+    with pytest.raises(CcxError, match="must be strict, standard or open"):
         Settings.load(tmp_path)
-    for value in ("permissive", "strict"):
+    for value in ("strict", "standard", "open"):
         monkeypatch.setenv("CCX_AGENT_PERMISSIONS", value)
         assert Settings.load(tmp_path).get("CCX_AGENT_PERMISSIONS") == value
+    monkeypatch.delenv("CCX_AGENT_PERMISSIONS")
+    # The name of standard in an older .env file.
+    (tmp_path / ".env").write_text("CCX_AGENT_PERMISSIONS=permissive\n")
+    assert Settings.load(tmp_path).get("CCX_AGENT_PERMISSIONS") == "standard"
+
+
+def test_start_agent_must_be_a_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert Settings.load(tmp_path).get("CCX_START_AGENT") == "orchestrator"
+    monkeypatch.setenv("CCX_START_AGENT", "team/lead")
+    assert Settings.load(tmp_path).get("CCX_START_AGENT") == "team/lead"
+    monkeypatch.setenv("CCX_START_AGENT", "{env:HOME}")
+    with pytest.raises(CcxError, match="CCX_START_AGENT"):
+        Settings.load(tmp_path)
 
 
 def test_env_file_from_before_opencode_2_6_loads(tmp_path: Path) -> None:

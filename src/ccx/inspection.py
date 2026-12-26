@@ -6,7 +6,8 @@ from typing import Any
 
 from dotenv import dotenv_values
 
-from ccx.config import Settings, asset_root, inputs, valid_directory
+from ccx.assignments import LEVEL, level_for
+from ccx.config import LEVELS, Settings, asset_root, inputs, valid_directory
 from ccx.errors import CcxError
 from ccx.project import ProjectStore
 
@@ -21,6 +22,8 @@ def display(key: str, value: str) -> str:
     if key in ("GRAPHIFY_VERSION", "CLAUDE_CONTEXT_VERSION") and re.fullmatch(
         r"[0-9]+\.[0-9]+\.[0-9]+", value
     ):
+        return value
+    if key == "CCX_AGENT_PERMISSIONS" and value in LEVELS:
         return value
     if key == "OPENCODE_IMAGE" and re.fullmatch(r"ghcr.io/anomalyco/opencode:[0-9.]+", value):
         return value
@@ -52,6 +55,7 @@ def inspect_config(home: Path, target: str) -> dict[str, Any]:
     locations.extend(
         [
             ("OpenCode plugins", p / "plugins/opencode", "ccx plugin add ./review.js"),
+            ("agent roles", home / "roles.yaml", "optional; ccx agents list"),
             ("generated", p / "agent", "do not edit; replaced on open"),
         ]
     )
@@ -67,6 +71,12 @@ def inspect_config(home: Path, target: str) -> dict[str, Any]:
             "source": sources[key],
             "action": action,
         }
+    level, source = level_for(home, p)
+    settings[LEVEL] = {
+        "value": display(LEVEL, level),
+        "source": source,
+        "action": "ccx open --permissions strict, standard or open",
+    }
     return {
         "home": str(home),
         "project": project.slug,
@@ -75,7 +85,7 @@ def inspect_config(home: Path, target: str) -> dict[str, Any]:
         "stored": {"graph_enabled": project.graph_enabled, "graph_out": "[hidden]"}
         if registered
         else None,
-        "precedence": "open --graph/--no-graph > environment > .env > shipped defaults; stored preferences describe the last open",
+        "precedence": "open --graph/--no-graph > environment > .env > shipped defaults; stored preferences describe the last open. Permission level: open --permissions > environment > this project > .env",
         "paths": [
             {"owner": owner, "path": str(path), "exists": path.exists(), "action": action}
             for owner, path, action in locations

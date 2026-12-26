@@ -28,6 +28,7 @@ PROJECT_PINS = (
     "CCX_GATEWAY_IMAGE",
 )
 TEMPLATE_RECORD = "templates.json"
+LEVELS = ("strict", "standard", "open")  # Values of CCX_AGENT_PERMISSIONS, strictest first.
 
 
 def asset_root() -> Path:
@@ -113,6 +114,8 @@ def inputs(home: Path) -> tuple[dict[str, str], dict[str, str], str]:
         if key in os.environ:
             values[key] = os.environ[key]
             sources[key] = "environment"
+    if values.get("CCX_AGENT_PERMISSIONS") == "permissive":  # Its name before there were three.
+        values["CCX_AGENT_PERMISSIONS"] = "standard"
     return values, sources, error
 
 
@@ -162,8 +165,10 @@ class Settings:
             raise CcxError(
                 "UV_LINK_MODE must be copy, hardlink or clone (symlinks are not supported)."
             )
-        if result.get("CCX_AGENT_PERMISSIONS") not in ("permissive", "strict"):
-            raise CcxError("CCX_AGENT_PERMISSIONS must be permissive or strict.")
+        if result.get("CCX_AGENT_PERMISSIONS") not in LEVELS:
+            raise CcxError("CCX_AGENT_PERMISSIONS must be strict, standard or open.")
+        if not re.fullmatch(r"[\w./-]*", result.get("CCX_START_AGENT"), re.ASCII):
+            raise CcxError("CCX_START_AGENT must be the name of an OpenCode agent, or empty.")
         if result.get("CCX_AGENT_DELEGATION") not in ("limited", "full"):
             raise CcxError("CCX_AGENT_DELEGATION must be limited or full.")
         if result.get("CCX_REPO_PERMISSIONS") not in ("ask", "enforce", "allow"):

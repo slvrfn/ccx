@@ -2,6 +2,8 @@
 
 import hashlib
 import re
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -148,6 +150,26 @@ def render(state: Path) -> None:
         dst.change(name, desired.get(name))
 
 
+@contextmanager
+def editing(home: Path, project: Project, subject: str) -> Generator[Path]:
+    """The project's state directory, locked for a change between sessions."""
+    state = ProjectStore(home).location(project)
+    checked(state, "operation.lock")
+    checked(state, "watch.lock")
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = FileLock(state / "operation.lock", timeout=0)
+    try:
+        lock.acquire()
+    except Timeout:
+        raise CcxError("Project operation in progress; retry later.") from None
+    try:
+        if is_running(state):
+            raise CcxError(f"Stop the watcher before changing {subject}.")
+        yield state
+    finally:
+        lock.release()
+
+
 def modify(
     home: Path, path: Path, source: Path | None = None, name: str = "", replace: bool = False
 ) -> str:
@@ -166,31 +188,22 @@ def modify(
         ):
             raise CcxError("Possible external dependency. " + GUIDE)
     check(name)
-    state = ProjectStore(home).location(project)
-    checked(state, "operation.lock")
-    checked(state, "watch.lock")
-    state.mkdir(mode=0o700, parents=True, exist_ok=True)
-    try:
-        with FileLock(state / "operation.lock", timeout=0):
-            if is_running(state):
-                raise CcxError("Stop the watcher before changing plugins.")
-            src = Inventory(state)
-            src.recover()
-            src.verify(name)
-            old = src.records.get(name)
-            if text is None and not old:
-                raise CcxError("Plugin is not imported.")
-            if text is not None:
-                dst = Inventory(state, True)
-                dst.recover()
-                dst.verify(name)
-                if old and old["digest"] != digest(text) and not replace:
-                    raise CcxError("Changed plugin; review and use --replace.")
-            src.change(name, text)
-            sha = (src.records.get(name) or old or {})["digest"]
-            return f"{project.slug} {name} sha256:{sha} {'removed' if text is None else 'configured'}. {NEXT}"
-    except Timeout:
-        raise CcxError("Project operation in progress; retry later.") from None
+    with editing(home, project, "plugins") as state:
+        src = Inventory(state)
+        src.recover()
+        src.verify(name)
+        old = src.records.get(name)
+        if text is None and not old:
+            raise CcxError("Plugin is not imported.")
+        if text is not None:
+            dst = Inventory(state, True)
+            dst.recover()
+            dst.verify(name)
+            if old and old["digest"] != digest(text) and not replace:
+                raise CcxError("Changed plugin; review and use --replace.")
+        src.change(name, text)
+        sha = (src.records.get(name) or old or {})["digest"]
+        return f"{project.slug} {name} sha256:{sha} {'removed' if text is None else 'configured'}. {NEXT}"
 
 
 def listing(home: Path, path: Path, builtin: str) -> dict[str, Any]:

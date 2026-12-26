@@ -11,15 +11,15 @@ from typing import Any, Literal, cast
 
 from filelock import FileLock
 
-from ccx import overrides, updates
+from ccx import assignments, overrides, updates
 from ccx import policy as policies
 from ccx.agents import Agent, OpenCode
+from ccx.assignments import Proposal
 from ccx.config import Settings
 from ccx.docker import Docker
 from ccx.errors import CcxError
 from ccx.generated import (
     link_shared_agents,
-    permission_rules,
     unlink_shared_agents,
     write_project_files,
 )
@@ -28,6 +28,7 @@ from ccx.graph.output import require_owned
 from ccx.io import read_json, safe_child, write_json
 from ccx.models import resolve_models
 from ccx.overrides import Overrides, RepoPermissions
+from ccx.permissions import BUILTIN_TEAM, permission_rules
 from ccx.process import Runner, SubprocessRunner
 from ccx.project import Project, ProjectStore
 from ccx.provision import Provisioner, get_provisioner, milvus_route
@@ -76,9 +77,13 @@ class Application:
 
     def initialize(self, force: bool = False, update: bool = False) -> None:
         self.settings.initialize(force, update)
-        self.settings = Settings.load(self.settings.home)
-        self.docker.settings = self.settings
-        self.semantic.settings = self.settings
+        self._use(Settings.load(self.settings.home))
+
+    def _use(self, settings: Settings, level: str | None = None) -> None:
+        """Apply settings everywhere, with the project's permission level if there is one."""
+        if level is not None:
+            settings = Settings(settings.home, {**settings.values, assignments.LEVEL: level})
+        self.settings = self.docker.settings = self.semantic.settings = settings
 
     def require_running(self, project: Project) -> None:
         if not self.docker.inspect_running(project):
@@ -90,7 +95,7 @@ class Application:
         link_shared_agents(self.settings, project, self.store.directory(project))
 
     def unlink_shared_agents(self, project: Project) -> None:
-        unlink_shared_agents(self.store.directory(project), project)
+        unlink_shared_agents(self.settings, project, self.store.directory(project))
 
     def open(
         self,
@@ -106,6 +111,9 @@ class Application:
         on_update: Callable[[updates.Updates], bool] | None = None,
         on_repo_permissions: Callable[[Overrides], RepoPermissions] | None = None,
         repo_permissions: RepoPermissions | None = None,
+        on_permissions: Callable[[Proposal], Proposal | None] | None = None,
+        permissions: str | None = None,
+        shared_agents: bool = False,
     ) -> Project:
         """Register, configure and start a project, then refresh its context.
 
@@ -118,6 +126,9 @@ class Application:
         on_repo_permissions decides about a repository whose OpenCode config loosens ccx's
         permission rules, unless repo_permissions or an earlier choice does. Without any of
         them, that is an error; cancelling changes nothing.
+        permissions sets the project's permission level. on_permissions confirms what is new about
+        the level, agent roles and test files, or returns None to cancel. Without it, ccx uses its
+        suggestions and prints a note. shared_agents tells whether the caller will link them.
         """
         enabled = self.settings.boolean("GRAPHIFY_ENABLED") if graph is None else graph
         project = Project.from_path(path, enabled, self.settings.get("GRAPHIFY_OUT_DIR"))
@@ -136,17 +147,33 @@ class Application:
                     "Cancelled; nothing was changed. To use the project as it is, install the ccx "
                     "version that generated it."
                 )
-        enforce, choice = False, None
+        enforce, choice, proposal, team = False, None, None, BUILTIN_TEAM
         if agent is None or isinstance(agent, OpenCode):
-            enforce, choice = self.check_repo_permissions(
-                project, state, repo_permissions, on_repo_permissions
+            proposal = self.check_permissions(
+                project, state, permissions, shared_agents, on_permissions
             )
+            self._use(self.settings, proposal.level)
+            enforce, choice = self.check_repo_permissions(
+                project, state, proposal, repo_permissions, on_repo_permissions
+            )
+        elif permissions:
+            raise CcxError("--permissions applies to OpenCode only.")
         self.initialize(update=changes is not None)
+        if proposal is not None:
+            self._use(self.settings, proposal.level)
+            # An update may just have replaced the shared agents, and with them their own rules.
+            team = proposal.refreshed(self.settings.home, project, shared_agents).team()
         self.store.directory(project)
         with FileLock(state / "operation.lock", timeout=30):
             if is_running(state):
                 raise CcxError("Stop the watcher before reopening.")
             self.store.save(project)
+            # Save the answers first, so that a later error does not cause the same questions.
+            if proposal is not None:
+                confirmed = proposal.pending and on_permissions is not None
+                assignments.remember(self.settings.home, state, proposal, confirmed)
+            if choice:
+                write_json(state / overrides.RECORD, choice)
             # An invalid overlay stops here, before any container changes.
             policy = policies.load(self.settings, project.slug)
             policies.print_warnings(policy)
@@ -170,10 +197,9 @@ class Application:
                 policy,
                 catalog,
                 enforce,
+                team,
             )
             updates.record(state)
-            if choice:
-                write_json(state / overrides.RECORD, choice)
             if self.settings.get("SIDECAR_MODE") == "local":
                 self.docker.platform_up()
             credentials = (self.provisioner or get_provisioner(self.settings)).provision(project)
@@ -202,25 +228,55 @@ class Application:
             self.refresh_on_open(project, on_embedding_change, was_running=was_running)
         return project
 
+    def check_permissions(
+        self,
+        project: Project,
+        state: Path,
+        level: str | None,
+        shared_agents: bool,
+        confirm: Callable[[Proposal], Proposal | None] | None,
+    ) -> Proposal:
+        """The project's level, roles and test files, confirmed if anything about them is new."""
+        proposal = assignments.propose(
+            self.settings.home,
+            project,
+            state,
+            option=level,
+            linking=shared_agents,
+            attended=confirm is not None,
+        )
+        if not proposal.pending:
+            return proposal
+        if confirm is None:
+            print(assignments.notice(proposal), file=sys.stderr)
+            return proposal
+        confirmed = confirm(proposal)
+        if confirmed is None:
+            raise CcxError("Cancelled; nothing was changed.")
+        return confirmed
+
     def check_repo_permissions(
         self,
         project: Project,
         state: Path,
+        proposal: Proposal,
         answer: RepoPermissions | None,
         decide: Callable[[Overrides], RepoPermissions] | None,
     ) -> tuple[bool, dict[str, str] | None]:
-        """Whether to enforce ccx's permission rules, and a new choice to remember."""
+        """Whether to enforce ccx's questions as well, and a new choice to remember."""
         setting = self.settings.get("CCX_REPO_PERMISSIONS")
         if answer is None and setting != "ask":
             return setting == "enforce", None
+        team = proposal.team()
         found = overrides.find(
             project.path,
             self.settings.home / "agents",
-            permission_rules(self.settings),
-            self.settings.get("CCX_AGENT_PERMISSIONS"),
+            permission_rules(proposal.level, team.readers),
+            proposal.level,
+            team.rules(proposal.level, proposal.limited),
         )
         if found is None:
-            return setting == "enforce", None
+            return (answer or setting) == "enforce", None
         if answer is None:
             answer = self._remembered(state, found)
             if answer is not None:

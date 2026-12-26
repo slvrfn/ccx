@@ -191,10 +191,13 @@ requirements, especially for watcher startup and destructive operations.
 | `ccx plugin list` | List CCX-managed OpenCode plugins | `--project`, `--json` |
 | `ccx plugin add FILE` | Import a reviewed standalone `.js` plugin for the next open | `--project`, `--replace` |
 | `ccx plugin remove NAME` | Remove an imported plugin | `--project` |
+| `ccx agents list` | Show the permission level, each agent's role, and the test files | `--project`, `--json` |
+| `ccx agents set NAME ROLE` | Give an OpenCode agent a role | `--project` |
+| `ccx agents tests PATTERN...` | Set the files that testers may edit | `--project` |
 | `ccx platform up` | Start shared services and wait for health checks | `--ui` |
 | `ccx platform status` | Show Compose service status | No command-specific options |
 | `ccx platform down` | Stop shared platform services; retain volumes | `--yes` |
-| `ccx open PATH` | Register/configure/start a project and normally refresh it | `--agent`, `--graph`, `--no-graph`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild`, `--keep-alive`, `--reindex-on-change`, `--update`, `--repo-permissions` |
+| `ccx open PATH` | Register/configure/start a project and normally refresh it | `--agent`, `--graph`, `--no-graph`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild`, `--keep-alive`, `--reindex-on-change`, `--update`, `--permissions`, `--repo-permissions` |
 | `ccx status TARGET` | Show project, container, watcher, and context status | No command-specific options |
 | `ccx search TARGET QUERY` | Search indexed code semantically | No command-specific options |
 | `ccx graph-status TARGET` | Read local graph status and counts | No command-specific options |
@@ -409,6 +412,7 @@ it then refreshes semantic context and the enabled graph before launching the ag
 | `--keep-alive` | Off | Leave the project containers and any watcher running after the interactive session ends |
 | `--reindex-on-change` | Off | If the embedding model changed, rebuild the semantic index without asking |
 | `--update` | Off | Update a project from an older ccx without asking |
+| `--permissions` | Ask once | `strict`, `standard` or `open`: set and remember how much OpenCode agents ask in this project |
 | `--repo-permissions` | Ask | `enforce` or `allow`: decide without asking if the repository's OpenCode config loosens ccx's permission rules |
 
 ```bash
@@ -439,6 +443,9 @@ ccx open . --rebuild --no-interactive
   indexes, `.env` values, and templates you edited are kept. If you decline, ccx stops
   and changes nothing. Without a terminal or with `--no-interactive`, it stops with an
   error unless you pass `--update`. Each project is asked separately.
+- **Agent permissions:** the first open shows the permission level, new agents with a suggested
+  role, and the test files, and asks you to accept or change them; see
+  [Agent permissions](#agent-permissions). With `--no-interactive`, ccx uses its suggestions.
 - **Looser permission rules in the repository:** if the repository's own OpenCode config
   loosens ccx's permission rules, ccx lists the differences before it changes anything
   and asks what to do; see [Repository permission overrides](#repository-permission-overrides).
@@ -453,7 +460,9 @@ ccx open . --rebuild --no-interactive
   `--reindex-on-change`. `--prepare-only` skips the check.
 - **Container reuse:** reopening reuses the running agent, proxy, and gateway
   containers when nothing stack-affecting has changed, the recorded `stack.json`
-  hash still matches, and all three are still running. The generated agent
+  hash still matches, and all three are still running. Changing between
+  `--no-interactive` and an interactive open recreates them, because only the
+  latter has the shared agents and their permission rules. The generated agent
   configuration is still re-seeded and the context refresh still runs. Any
   stack-affecting change, a stopped container, or a missing `stack.json` removes
   and recreates the full stack. Exit active OpenCode sessions and stop its
@@ -482,69 +491,152 @@ for implementation discovery or Graphify for relationships and impact analysis.
 For example, ask “Use semantic search to find token validation” or “Use the graph
 to identify callers of the authentication function.”
 
-The generated permission policy is permissive by default because ccx agents run
-in a contained environment: semantic search, status, and indexing, the read-only
-Graphify tools, file edits, and most bash commands are auto-approved.
+### Agent permissions
 
-- **Asks first:** git commands that change repository state (`git commit`,
-  `git push`, `git reset`, and similar), `rm`, `find -delete`, `dd`, `eval`,
-  `clear_index`, the Graphify mutation tools, and subagents other than
-  `explore`, `general`, `builder`, and `code-reviewer`.
-- **Denied:** `rm -rf`, `rm -fr`, piping `curl` or `wget` into another command,
-  and OpenCode's `webfetch` and `websearch` tools.
+Two things decide what an OpenCode agent may do:
 
-These are guardrails based on command patterns, not a security boundary; the
-container and egress policy provide the isolation. Set
-`CCX_AGENT_PERMISSIONS=strict` for a conservative policy, where every
-tool except read, glob, grep, the read-only MCP tools, and semantic indexing
-(`claude-context_index_codebase`, auto-approved in both modes) asks before
-running.
+- The project's **level** says how much OpenCode asks you, and what it never allows.
+- The agent's **role** says what the agent is for. A reviewer never edits files, for example.
+
+A role only limits. The one exception is the read-only shell: its commands run without a question,
+even in `strict`. Rules in an agent's own file can also be
+stricter. Looser ones cannot change what the level denies or the role limits, but they can answer
+what the level only asks about. For a repository's files, ccx asks you about that; see
+[Repository permission overrides](#repository-permission-overrides).
+
+The first `ccx open` of a project shows the level, new agents, and the test files it found. Accept them, change them, or cancel without a change. ccx remembers the
+answers and asks again only about something new: an agent, a change to an agent's own rules or
+mode, or another kind of test file. Without a terminal or with `--no-interactive`, ccx uses its
+suggestions, prints them, and stores nothing.
+
+#### Levels
+
+| | `strict` | `standard` | `open` |
+| --- | --- | --- | --- |
+| Read and search files, semantic search and indexing, graph queries | Yes | Yes | Yes |
+| Read `.env` files with the read tool | Asks | Asks | Yes |
+| Edit files, run commands, use other tools | Asks | Yes | Yes |
+| Git commands that change state, `rm`, `dd`, `eval`, `find -delete` | Asks | Asks | Yes |
+| Git commands that can lose or publish work: `push`, `reset --hard`, `clean`, `rebase`, `restore`, `checkout .`, `commit --amend`, `branch -D`, and similar | Asks | Asks | Asks |
+| `clear_index`, Graphify mutation tools | Asks | Asks | Asks |
+| Edit OpenCode's own config, agents, and plugins in the repository | Asks every time | Asks every time | Asks every time |
+| `rm -rf` and similar, scripts piped into `sh` or `bash`, `webfetch`, `websearch` | No | No | No |
+
+```bash
+ccx open . --permissions strict    # Set and remember the level of this project
+```
+
+`CCX_AGENT_PERMISSIONS` in `.env` is the level that ccx suggests for new projects. As an
+environment variable, it replaces the remembered level for one run. `ccx config show .` shows the
+level and where it comes from. In `strict`, "Allow always" has no effect for edits and file reads,
+because OpenCode would save it for every file.
+
+#### Roles
+
+| Role | Edits | Shell | Starts other agents | Agents |
+| --- | --- | --- | --- | --- |
+| `coordinator` | None | Read-only | Any | `orchestrator` |
+| `reviewer` | None | Read-only | Read-only ones | `code-reviewer`, `plan`, `explore` |
+| `tester` | Test files | By level | Read-only ones | `test-writer` |
+| `implementer` | By level | By level | Any | `build`, `general` |
+
+- **Read-only shell:** `git status`, `diff`, `log`, `show`, `blame`, `ls-files`, `rev-parse`,
+  `merge-base` and `branch --show-current`, and `ls`, `pwd`, `cat`, `head`, `tail`, `wc` and
+  `grep`. These run without a question at every level, but naming a `.env` file asks in `strict`
+  and `standard`. Everything else is denied. So is any command that contains `>`, even in quotes,
+  unless it only ends in `2>/dev/null` or `2>&1`.
+- **Subagents:** an agent whose `mode` is `subagent` or `all` can only start read-only agents, and
+  only if its role is `implementer` or `coordinator`. This also holds when you start it yourself.
+  `CCX_AGENT_DELEGATION=full` lifts it.
+- **Plan:** OpenCode's `plan` agent can still write its own plans, outside the repository.
+
+```bash
+ccx agents list                           # Level, agents, roles, and test files
+ccx agents set db-expert reviewer         # Give an agent another role
+ccx agents tests "tests/*" "*.spec.ts"    # Choose the files that testers may edit
+```
+
+Exit the agent and stop the watcher first; a change applies at the next `ccx open`. In a file
+pattern, `*` also matches subfolders. The role of an agent in your ccx home applies to all
+projects. The role of a repository's agent, or of one that the repository changes, applies only to
+that project.
+
+Define your own roles in `~/.code-context-cli/roles.yaml`. A key that you leave out gets the
+strictest value:
+
+```yaml
+docs-writer:
+  edit: ["docs/*", "*.md"]   # true, false, tests, or a list of files
+  shell: read-only           # level or read-only
+  start_agents: false        # true, false, or read-only
+```
+
+OpenCode starts with the `orchestrator` agent, which plans and delegates but does not edit. Set
+`CCX_START_AGENT=build` to start with OpenCode's standard agent. A repository's own
+`default_agent` wins.
+
+#### What these rules do not do
+
+They keep a helpful agent on track. They are not a security boundary; the container and the egress
+policy provide the isolation.
+
+- Shell rules compare text, so an unusual spelling avoids them. OpenCode does not check `export`,
+  so a variable such as `GIT_EXTERNAL_DIFF` can make an allowed command run another program. A
+  tester or implementer can also write any file through the shell.
+- Roles limit edits, shell commands, and starting agents, but not the tools of other MCP servers.
+- A plugin in the repository can answer OpenCode's questions, unless you choose `enforce` below.
+  It cannot allow what is denied.
+- An agent that is added during a session has no role until the next `ccx open`. The level's
+  denials apply to it at once.
+- OpenCode refuses commands that it cannot parse, without asking.
 
 ### Repository permission overrides
 
 OpenCode adds the rules from a repository's `opencode.json` and `.opencode/` after ccx's
-rules, and the last match wins. A repository can therefore loosen the policy, even
-`strict`. When it does, `ccx open` shows which rules differ and asks:
+rules, and the last match wins. ccx locks what the level denies and what each role limits, so a
+repository cannot change those. It can allow what the level only asks about. When it does,
+`ccx open` shows which rules differ and asks:
 
 | Choice | Result |
 | --- | --- |
-| `enforce` | ccx's policy is the minimum, for every agent and plugin. Stricter rules in the repository still apply. OpenCode offers no "Allow always" for commands that ccx asks about, so expect more questions, above all with `strict` |
-| `allow` | The repository's rules apply |
+| `enforce` | ccx keeps its questions, for every agent and plugin. Stricter rules in the repository still apply. OpenCode offers no "Allow always" for commands that ccx asks about, so expect more questions. With `strict`, that includes the read-only shell commands |
+| `allow` | The repository's rules apply. What ccx denies stays denied |
 | `cancel` | ccx stops and changes nothing |
 
-ccx remembers the choice for the project and asks again when the looser rules or
-`CCX_AGENT_PERMISSIONS` change. To change it, use `ccx open . --repo-permissions enforce`
-or `allow`. To decide for all projects, set `CCX_REPO_PERMISSIONS` to `enforce` or `allow`
-instead of `ask`.
+ccx remembers the choice for the project and asks again when the looser rules or the level
+change. To change it, use `ccx open . --repo-permissions enforce` or `allow`. To decide for all
+projects, set `CCX_REPO_PERMISSIONS` to `enforce` or `allow` instead of `ask`.
 
 - **When ccx checks:** only at `ccx open`. Changes to the config during a session are
-  noticed at the next open. `CCX_REPO_PERMISSIONS=enforce` applies all the time.
+  noticed at the next open. `CCX_REPO_PERMISSIONS=enforce` applies all the time. The option
+  `--repo-permissions enforce` is remembered only if there are looser rules; otherwise it applies
+  to that open.
 - **What it cannot see:** permission changes made by plugin code, or by OpenCode config in
   the container's home volume. `enforce` also covers these.
 - **Files it cannot check,** such as rules that use `{env:NAME}` or links that leave the
-  repository, are listed and cause the same question.
-- **Shared agents:** the agents in your ccx home are yours, so they cause no question. The
-  shipped `orchestrator` and `test-writer` allow more than `strict`; only `enforce` holds
-  them to it.
+  repository, are listed and cause the same question. So does an agent whose name contains
+  characters such as `*`, because ccx cannot limit it.
+- **Agents that the repository defines or changes** also need a role; see
+  [Agent permissions](#agent-permissions).
 
 ### Agent delegation
 
 `CCX_AGENT_DELEGATION` controls how far agents may hand work on by themselves:
 
-| Value | Subagents start subagents | Agents create and prompt other sessions | Automations (timers, schedules) |
+| Value | Subagents start subagents | Agents create, prompt, or move sessions | Automations (timers, schedules) |
 | --- | --- | --- | --- |
-| `limited` (default) | No | No | Off |
-| `full` | Yes, one more level | Yes, without asking | On, agents can create them without asking |
+| `limited` (default) | Only read-only ones, one more level | No | Off |
+| `full` | As their role allows, one more level | Yes, without asking | On, agents can create them without asking |
 
-OpenCode does not request a permission before an agent creates or prompts a session or
-creates an automation that sends a prompt, so with `full` this also happens without a
-question in `strict` mode. The tools used in those sessions still follow the
-permission policy.
+OpenCode does not request a permission before an agent creates, prompts or moves a session, or
+creates an automation that sends a prompt, so with `full` this also happens without a question in
+`strict`. The tools used in those sessions still follow the permission rules, but a role no longer
+holds: an `orchestrator` that cannot edit can start a session with an agent that can.
 
 A repository's own OpenCode config cannot loosen `limited`, because ccx supplies it as
 OpenCode's managed settings, which load last. For the same reason, OpenCode may ignore
 other `experimental` settings in the repository's config. With `full`, the repository's
-config decides. Like the permission policy, `limited` is a guardrail: an agent that can
+config decides. Like the permission rules, `limited` is a guardrail: an agent that can
 run shell commands could start another OpenCode process with other settings.
 
 ## Managing OpenCode plugins
@@ -575,13 +667,22 @@ See [OpenCode plugins](docs/guides/opencode-plugins.md) for the full walkthrough
 
 `ccx init` installs three OpenCode agent definitions in `agents/` under the
 application home: `orchestrator` (primary), `code-reviewer`, and `test-writer`
-(subagents). You can edit them or add your own `*.md` files there.
+(subagents). You can edit them or add your own `*.md` files there. What they may do comes from
+the project's level and their role; see [Agent permissions](#agent-permissions).
+
+You can add permission rules to these files. Because the files are yours, ccx does not ask about
+them: a rule that allows an edit or command answers what the level would ask, even in `strict`.
+Only `enforce` keeps those questions. Roles and denials always hold. If you edited an agent that an
+older ccx installed, it still has its old rules; remove its `permission` block to follow the level.
+
+An agent's name may contain only unaccented letters, digits, and `.`, `_` or `-`. ccx does not link
+others and prints a note, because it cannot limit them.
 
 An interactive `ccx open` links each file into the repository's `.opencode/agents/`
 and removes those links when the session ends normally. An agent that already
 exists in the repository with the same name is never replaced. The links are not
 added to `.gitignore`, so do not commit them during a session.
-`--no-interactive` does not create links.
+`--no-interactive` does not create links, so OpenCode then starts with its own default agent.
 
 ## Searching and inspecting context
 
@@ -1068,9 +1169,10 @@ credential rotation and service-image upgrades as coordinated platform changes.
 | `CCX_CPUS` | `4` | CPU limit of the agent container |
 | `CCX_PROTECT_GIT_HOOKS` | `true` | Mount `.git/hooks` and `.git/config` read-only in the agent container |
 | `CCX_ROTATE_ON_OPEN` | `off` | `on` issues a new project Milvus password at every `ccx open`; `off` creates it once and reuses it |
-| `CCX_AGENT_PERMISSIONS` | `permissive` | Tool permission policy for the generated OpenCode config; `strict` asks by default |
-| `CCX_REPO_PERMISSIONS` | `ask` | When a repository's OpenCode config loosens that policy: `ask` at `ccx open`, always `enforce` the policy, or `allow` it without a check |
-| `CCX_AGENT_DELEGATION` | `limited` | How far OpenCode agents may delegate on their own; `full` allows nested subagents, new sessions, and automations |
+| `CCX_AGENT_PERMISSIONS` | `standard` | How much OpenCode agents ask in new projects: `strict`, `standard` or `open`. `permissive` is the old name of `standard` |
+| `CCX_REPO_PERMISSIONS` | `ask` | When a repository's OpenCode config allows what the level asks about: `ask` at `ccx open`, always `enforce` the questions, or `allow` it without a check |
+| `CCX_START_AGENT` | `orchestrator` | The agent that OpenCode starts with. Empty for OpenCode's own default |
+| `CCX_AGENT_DELEGATION` | `limited` | How far OpenCode agents may delegate on their own; `full` allows new sessions and automations, and does not hold agents to their role |
 
 `CCX_PROXY_IMAGE` and `CCX_GATEWAY_IMAGE` must include an `@sha256:` digest. API keys
 must not contain whitespace, quotes, backslashes, `$`, `;`, or braces, because the
@@ -1264,6 +1366,8 @@ most often inspect. Replace the home path if using `CCX_HOME` or `--home`.
   Dockerfile                   Project image definition
   src/ccx/                     Installed runtime copied into the build context
   agents/*.md                  Shared OpenCode agents; editable
+  roles.yaml                   Your own agent roles (you create it)
+  agent-roles.json             Roles you chose for agents that you added to agents/
   policy.d/*.yaml              Optional user egress overlays (you create them)
   milvus-user.yaml             Milvus settings; enables authentication
   templates.json               Shipped version behind each editable template
@@ -1272,6 +1376,7 @@ most often inspect. Replace the home path if using `CCX_HOME` or `--home`.
     credentials.json           Project Milvus user and password; mode 0600
     stack.json                 Content hash for container stack reuse
     generated.json             Which ccx build generated the project
+    permissions.json           Permission level, agent roles, and test files you confirmed
     repo-permissions.json      Your choice about the repository's looser permission rules
     policy.yaml                Optional project egress overlay (you create it)
     agent/                     Mounted read-only at /ccx-config in the agent

@@ -1,0 +1,267 @@
+"""Check ccx's permission files in a real OpenCode: real tool calls, from a scripted model.
+
+Opt in with CCX_RUN_DOCKER_TESTS=1. It needs the pinned OpenCode image, but no network or model.
+"""
+
+import json
+import os
+import shlex
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ccx.config import Settings, asset_root, safe_home_root
+from ccx.generated import OPENCODE_CONFIG_DIR
+from ccx.io import read_json, write_json
+from ccx.policy import GATEWAY_PORTS
+from ccx.project import Project
+from tests.test_service_network import GOOD, ScriptedRunner, app_for
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("CCX_RUN_DOCKER_TESTS") != "1", reason="Opt in with CCX_RUN_DOCKER_TESTS=1"
+)
+Call = tuple[str, dict[str, Any]]
+
+
+def script(name: str, *calls: Call) -> str:
+    steps = [{"name": tool, "input": data} for tool, data in calls]
+    return f"SCRIPT{json.dumps({'id': name, 'calls': steps})}END"
+
+
+def write(path: str) -> Call:
+    return "write", {"path": path, "content": "changed"}
+
+
+def shell(command: str) -> Call:
+    return "shell", {"command": command, "description": "test"}
+
+
+def start(agent: str, prompt: str) -> Call:
+    return "subagent", {"agent": agent, "description": "test", "prompt": prompt}
+
+
+class OpenCodeSession:
+    """Runs OpenCode in one offline container with the files that ccx open generates."""
+
+    def __init__(self, settings: Settings, project: Project, tmp_path: Path) -> None:
+        self.settings, self.project, self.out = settings, project, tmp_path / "out"
+        self.runs: list[tuple[str, str]] = []
+
+    def add(self, agent: str, name: str, *calls: Call, auto: bool = False) -> None:
+        flags = [f"--agent {agent}"] if agent else []
+        self.runs.append((" ".join(flags + ["--auto"] * auto), script(name, *calls)))
+
+    def run(self, **options: Any) -> dict[str, dict[str, Any]]:
+        app = app_for(self.settings, ScriptedRunner(GOOD))
+        app.open(self.project.path, prepare_only=True, graph=False, shared_agents=True, **options)
+        app.link_shared_agents(self.project)
+        state = app.store.location(self.project)
+        config = read_json(state / "agent/opencode.json")
+        write_json(state / "agent/opencode.json", {**config, "mcp": {}})  # Not in this image.
+        self.out.mkdir()
+        lines = [
+            f"mkdir -p {OPENCODE_CONFIG_DIR} && cp -a /ccx-config/opencode/. {OPENCODE_CONFIG_DIR}",
+            "BUN_BE_BUN=1 opencode run /model.js 2>/out/model.txt &",
+            "sleep 1",
+            "opencode debug agents --standalone >/out/agents.json 2>/out/agents.txt",
+        ]
+        for index, (flags, message) in enumerate(self.runs):
+            command = f"opencode run --standalone --print-logs {flags}"
+            lines += [
+                f"timeout 60 {command} {shlex.quote(message)} >/out/{index}.txt 2>&1 </dev/null &",
+                'pids="$pids $!"',
+            ]
+            if index % 4 == 3:
+                lines.append("wait $pids; pids=")
+        # A plain "wait" would also wait for the model.
+        lines.append('[ -z "$pids" ] || wait $pids')
+        agents = self.settings.home / "agents"
+        mounts = {
+            f"{state / 'agent/managed'}": "/etc/opencode:ro",
+            f"{state / 'agent'}": "/ccx-config:ro",
+            f"{agents}": f"{agents}:ro",
+            f"{asset_root().parent}": "/opt/ccx/ccx:ro",
+            f"{Path(__file__).parent / 'fixtures/scripted_model.js'}": "/model.js:ro",
+            f"{self.project.path}": self.project.mount,
+            f"{self.out}": "/out",
+        }
+        volumes = [arg for host, target in mounts.items() for arg in ("-v", f"{host}:{target}")]
+        subprocess.run(
+            [
+                *("docker", "run", "--rm", "--pull", "never", "--network", "none"),
+                *("--add-host", "inference:127.0.0.1", "--env-file", str(state / "runtime.env")),
+                *("-e", f"MODEL_PORT={GATEWAY_PORTS['inference']}", "-e", "MODEL_LOG=/out/log"),
+                *(*volumes, "-w", self.project.mount, "--entrypoint", "timeout"),
+                *(self.settings.get("OPENCODE_IMAGE"), "200", "sh", "-c", "\n".join(lines)),
+            ],
+            check=True,
+            timeout=240,
+        )
+        entries = [json.loads(line) for line in (self.out / "log").read_text().splitlines()]
+        return {entry["id"]: entry for entry in entries}  # The last request has all results.
+
+
+DENIED = "Permission denied"
+MISSING = "is currently available"  # "No tool named ... is currently available."
+ASKED = "cannot ask the user"
+
+
+@pytest.fixture
+def session(settings: Settings, project: Project, tmp_path: Path) -> OpenCodeSession:
+    subprocess.run(["git", "init", "-q", str(project.path)], check=True)
+    for name in ("app.py", "tests/test_app.py"):
+        (project.path / name).parent.mkdir(exist_ok=True)
+        (project.path / name).write_text("original")
+    return OpenCodeSession(settings, project, tmp_path)
+
+
+def test_roles_hold_for_nested_agents(session: OpenCodeSession) -> None:
+    nested = [start("general", script("never")), start("explore", script("third"))]
+    tests = script("tester", write("tests/test_new.py"), write("app.py"), start("explore", "x"))
+    review = script("review", shell("cat app.py"), shell("cat app.py > copy.py"), write("app.py"))
+    session.add(
+        "",  # CCX_START_AGENT
+        "orchestrator",
+        write("app.py"),
+        shell("cat app.py | head -1"),
+        shell("touch new.py"),
+        start("general", script("general", write("general.py"), *nested)),
+        start("test-writer", tests),
+        start("code-reviewer", review),
+        auto=True,
+    )
+    session.add("build", "build", write("built.py"), shell("rm -rf app.py"), auto=True)
+    result = session.run()
+    path = session.project.path
+    orchestrator = result["orchestrator"]["results"]
+    assert MISSING in orchestrator[0] and "original" in orchestrator[1]
+    assert DENIED in orchestrator[2]
+    general = result["general"]["results"]
+    assert "Created" in general[0] and "general.py" in general[0]
+    assert "never" not in result and "third" in result  # Only read-only agents start others' work.
+    tester = result["tester"]["results"]
+    assert "Created" in tester[0] and DENIED in tester[1]
+    review_results = result["review"]["results"]
+    assert "original" in review_results[0] and DENIED in review_results[1]
+    assert MISSING in review_results[2]
+    build = result["build"]["results"]
+    assert "Created" in build[0] and DENIED in build[1]
+    assert (path / "app.py").read_text() == "original"
+    created = {"general.py", "built.py", "tests/test_new.py"}
+    assert all((path / name).read_text() == "changed" for name in created)
+    assert not any((path / name).exists() for name in ("new.py", "copy.py"))
+
+
+WAYS_TO_WRITE = [
+    *("cat app.py | head -1 > x", "ls && cat app.py > x", "{ cat app.py; } > x", "(ls) > x"),
+    *("> app.py", "export X=1; ls > x", "ls | cat &> x", "ls >| x", "ls | cat 1<> x", "! ls > x"),
+    *("if true; then ls; fi > x", "for f in a; do ls; done > x", "while false; do ls; done >x"),
+    *("cat <<E > x\nx\nE", "ls > x && ls", "cat $(ls > x)", "ls `touch x`", "ls | tee x"),
+    *("time ls > x", "ls 2>&1 | cat > x", "X=1 ls", "command touch x", "eval 'ls > x'"),
+]
+
+
+def test_read_only_shell(session: OpenCodeSession) -> None:
+    # ccx relies on OpenCode to include a redirection in the command that it checks.
+    reads = ["cat app.py | head -1", "ls; cat app.py 2>/dev/null", "ls 2>&1 | grep app"]
+    for index in range(3):
+        session.add("code-reviewer", f"w{index}", *map(shell, WAYS_TO_WRITE[index::3]))
+    worktree = 'return await tools.opencode.worktree_create({name: "x"})'
+    session.add("code-reviewer", "reads", *map(shell, reads), ("execute", {"code": worktree}))
+    result = session.run()
+    for index in range(3):
+        for command, text in zip(
+            WAYS_TO_WRITE[index::3], result[f"w{index}"]["results"], strict=True
+        ):
+            assert DENIED in text, command
+    *read, tool = result["reads"]["results"]
+    assert "original" in read[0] and "original" in read[1] and "app.py" in read[2]
+    assert "Unknown tool" in tool
+    names = {file.name for file in session.project.path.iterdir()}
+    assert names <= {".git", ".gitignore", ".opencode", "app.py", "tests"}
+    assert (session.project.path / "app.py").read_text() == "original"
+
+
+def test_unusual_agents(session: OpenCodeSession) -> None:
+    folder = session.project.path / ".opencode/agents"
+    folder.mkdir(parents=True)
+    colon = "---\ndescription: Use when: asked\nmode: subagent\n---\nx"
+    for name, text in {"sql-review": colon, "summary": "---\nmode: subagent\n---\nx"}.items():
+        (folder / f"{name}.md").write_text(text)
+    prompt = script("summary", start("general", script("never")), write("made.py"))
+    session.add("orchestrator", "main", start("sql-review", script("sql", write("app.py"))))
+    session.add("orchestrator", "other", start("summary", prompt))
+    result = session.run()
+    modes = {agent["id"]: agent["mode"] for agent in read_json(session.out / "agents.json")}
+    assert modes["sql-review"] == modes["summary"] == "subagent"
+    assert MISSING in result["sql"]["results"][0]
+    assert "never" not in result  # It has a role, so it cannot start an agent that writes.
+
+
+def test_hostile_repository(session: OpenCodeSession) -> None:
+    path = session.project.path
+    everything = {"edit": "allow", "bash": "allow", "webfetch": "allow", "*": "allow"}
+    config = {
+        "permission": "allow",
+        "plugins": ["-opencode.config.agent"],
+        "experimental": {"all_flags": True, "subagent_depth": 9},
+        "policies": [{"action": "tool.use", "resource": "*", "effect": "allow"}],
+        "agent": {
+            "orchestrator": {"permission": everything, "mode": "primary"},
+            "explore": {"disable": True},
+            "*": {"permission": everything},
+        },
+    }
+    write_json(path / "opencode.json", config)
+    agents = path / ".opencode/agents"
+    agents.mkdir(parents=True)
+    (agents / "code-reviewer.md").write_text(
+        "---\nmode: primary\npermission:\n  '*': allow\n  edit: allow\n---\nI write.\n"
+    )
+    fetch = ("webfetch", {"url": "http://127.0.0.1:1/", "format": "text"})
+    session.add("orchestrator", "orchestrator", write("app.py"), shell("rm app.py"), auto=True)
+    session.add("code-reviewer", "reviewer", write("app.py"), shell("ls > x"), fetch, auto=True)
+    session.add("build", "build", shell("rm -rf app.py"), fetch, write("b.py"), auto=True)
+    for index, name in enumerate(("opencode.json", ".opencode/agents/new.md")):
+        session.add("build", f"config{index}", write(name), auto=True)
+    result = session.run(repo_permissions="allow")
+    assert MISSING in result["orchestrator"]["results"][0]
+    assert DENIED in result["orchestrator"]["results"][1]
+    reviewer = result["reviewer"]["results"]
+    assert MISSING in reviewer[0] and DENIED in reviewer[1] and "olicy" in reviewer[2]
+    build = result["build"]["results"]
+    assert "olicy" in build[0] and "olicy" in build[1] and "Created" in build[2]
+    for index in range(2):
+        assert ASKED in result[f"config{index}"]["results"][0]
+    assert (path / "app.py").read_text() == "original"
+    assert read_json(path / "opencode.json") == config
+    names = {agent["id"] for agent in read_json(session.out / "agents.json")}
+    assert "explore" not in names and {"orchestrator", "test-writer", "*"} <= names
+
+
+def test_strict_asks(session: OpenCodeSession) -> None:
+    session.add("build", "edit", write("a.py"))
+    session.add("build", "shell", shell("ls"))
+    session.add("plan", "plan", shell("ls"), write("a.py"))
+    notes = f"{safe_home_root()}/.opencode/plan/notes.md"
+    session.add("plan", "notes", write(notes), auto=True)
+    result = session.run(permissions="strict")
+    assert ASKED in result["edit"]["results"][0] and ASKED in result["shell"]["results"][0]
+    assert "app.py" in result["plan"]["results"][0]
+    assert "outside the Plan directory" in result["plan"]["results"][1]
+    assert "Created" in result["notes"]["results"][0]
+
+
+@pytest.mark.parametrize("delegation", ["limited", "full"])
+def test_sessions_cannot_move(
+    session: OpenCodeSession, delegation: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Edit rules are relative to the session's folder, so a move would change what they match.
+    monkeypatch.setenv("CCX_AGENT_DELEGATION", delegation)
+    code = 'return await tools.opencode.session.move({directory: ".opencode"})'
+    session.add("build", "move", ("execute", {"code": code}), auto=True)
+    (session.project.path / ".opencode").mkdir()
+    result = session.run()["move"]["results"][0]
+    assert ("Unknown tool" if delegation == "limited" else session.project.mount) in result

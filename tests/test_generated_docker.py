@@ -20,8 +20,8 @@ from ccx.generated import (
     write_project_files,
 )
 from ccx.graph import Graphify
-from ccx.graph.serve import READ_TOOLS
 from ccx.models import Catalog, Model
+from ccx.permissions import permission_rules
 from ccx.process import Result
 from ccx.project import Project
 from ccx.semantic import ClaudeContext
@@ -46,104 +46,16 @@ def test_guidance_promotes_mcp_tools_and_keeps_safety_rules() -> None:
     assert "gpu" in guidance
 
 
-def test_permissions_default_to_permissive(settings: Settings, project: Project) -> None:
-    # The shipped default is permissive: the contained agent runs unattended,
-    # except state-changing git commands, destructive shell commands (rm, find
-    # -delete, dd and eval ask; rm -rf, rm -fr and curl|sh, wget|sh style pipes
-    # are denied) and destructive MCP tools.
-    assert settings.get("CCX_AGENT_PERMISSIONS") == "permissive"
+def test_permissions_default_to_standard(settings: Settings, project: Project) -> None:
+    # tests/test_permissions.py checks what the levels decide.
+    assert settings.get("CCX_AGENT_PERMISSIONS") == "standard"
     config = opencode_config(settings, project, {"enabled": True}, {"enabled": True})
-    permission = config["permission"]
-    assert permission["*"] == "allow"
-    bash = permission["bash"]
-    assert bash["*"] == "allow"
-    ask = {
-        "git add*",
-        "git am*",
-        "git apply*",
-        "git bisect*",
-        "git checkout*",
-        "git cherry-pick*",
-        "git clean*",
-        "git commit*",
-        "git config*",
-        "git fast-import*",
-        "git filter-branch*",
-        "git filter-repo*",
-        "git gc*",
-        "git merge*",
-        "git mv*",
-        "git notes*",
-        "git prune*",
-        "git pull*",
-        "git push*",
-        "git rebase*",
-        "git reflog*",
-        "git replace*",
-        "git restore*",
-        "git revert*",
-        "git rm*",
-        "git reset*",
-        "git stash*",
-        "git submodule*",
-        "git switch*",
-        "git symbolic-ref*",
-        "git tag*",
-        "git update-ref*",
-        "git worktree*",
-        "rm *",
-        "find * -delete*",
-        "dd *",
-        "eval *",
-    }
-    deny = {"rm -rf*", "rm -fr*", "curl * | *", "wget * | *"}
-    assert {k for k in bash if k.endswith("*") and k != "*"} == ask | deny
-    assert all(bash[entry] == "ask" for entry in ask)
-    assert all(bash[entry] == "deny" for entry in deny)
-    # Read-only git commands have no explicit entry and fall through to allow.
-    for read_only in ("git status*", "git log*", "git diff*"):
-        assert read_only not in bash
-    assert permission["claude-context_clear_index"] == "ask"
-    for name in READ_TOOLS:
-        assert permission[f"graphify_{name}"] == "allow"
-    # Subagents run unattended; unknown ones and test-writer still ask.
-    task = permission["task"]
-    assert task["*"] == "ask"
-    for agent in ("explore", "general", "builder", "code-reviewer"):
-        assert task[agent] == "allow"
-    assert task["test-writer"] == "ask"
-
-
-def test_permissions_missing_key_falls_back_to_permissive(
-    settings: Settings, project: Project
-) -> None:
-    # A Settings built directly can lack the key that config.py validation
-    # normally guarantees; opencode_config() falls back to the permissive policy.
+    assert config["permission"] == permission_rules("standard", ["explore"])
+    assert config["default_agent"] == "orchestrator"
+    # A Settings built directly can lack the key that config.py validation guarantees.
     values = {k: v for k, v in settings.values.items() if k != "CCX_AGENT_PERMISSIONS"}
-    direct = Settings(settings.home, values)
-    config = opencode_config(direct, project, {"enabled": True}, {"enabled": True})
-    permission = config["permission"]
-    assert permission["*"] == "allow"
-    assert permission["bash"]["*"] == "allow"
-    assert permission["bash"]["git push*"] == "ask"
-
-
-def test_permissions_strict_mode_is_conservative(settings: Settings, project: Project) -> None:
-    strict = Settings(settings.home, {**settings.values, "CCX_AGENT_PERMISSIONS": "strict"})
-    config = opencode_config(strict, project, {"enabled": True}, {"enabled": True})
-    permission = config["permission"]
-    assert permission["*"] == "ask"
-    assert permission["read"] == "allow"
-    assert permission["glob"] == "allow"
-    assert permission["grep"] == "allow"
-    assert permission["graphify_*"] == "ask"
-    assert permission["claude-context_search_code"] == "allow"
-    assert permission["claude-context_get_indexing_status"] == "allow"
-    assert permission["claude-context_index_codebase"] == "allow"
-    assert permission["claude-context_clear_index"] == "ask"
-    for name in READ_TOOLS:
-        assert permission[f"graphify_{name}"] == "allow"
-    assert "bash" not in permission
+    direct = opencode_config(Settings(settings.home, values), project, {}, {})
+    assert direct["permission"] == config["permission"]
 
 
 def test_model_list_and_default(settings: Settings, project: Project) -> None:
@@ -200,12 +112,13 @@ def test_only_the_local_plugin_is_configured(
 def test_delegation_is_limited_unless_full(settings: Settings, project: Project) -> None:
     assert settings.get("CCX_AGENT_DELEGATION") == "limited"
     limited = managed_config(settings)
-    assert limited["experimental"] == {"subagent_depth": 1}
+    assert limited["experimental"] == {"subagent_depth": 2, "all_flags": False}
     assert limited["automations"] is False
     # These tools never request a permission, so only removing their plugin stops them.
-    assert limited["plugins"] == ["-opencode.tool.cross-session"]
+    # A repository could switch off the other one, and with it every permission rule.
+    assert limited["plugins"] == ["opencode.config.agent", "-opencode.tool.cross-session"]
     full = Settings(settings.home, {**settings.values, "CCX_AGENT_DELEGATION": "full"})
-    assert set(managed_config(full)) == {"$schema"}
+    assert set(managed_config(full)) == {"$schema", "plugins", "policies", "agents"}
     # A repository's config overrides opencode.json, so the limits must not live only there.
     assert not {"automations", "experimental"} & set(opencode_config(settings, project, {}, {}))
 
@@ -1090,7 +1003,7 @@ def test_link_shared_agents_refuses_symlink_agents_dir(
 def test_unlink_shared_agents_no_record_is_noop(
     settings: Settings, project: Project, tmp_path: Path
 ) -> None:
-    unlink_shared_agents(tmp_path / "state", project)
+    unlink_shared_agents(settings, project, tmp_path / "state")
 
 
 def test_unlink_shared_agents_removes_recorded_symlinks(
@@ -1105,7 +1018,7 @@ def test_unlink_shared_agents_removes_recorded_symlinks(
     target = project.path / ".opencode" / "agents" / "a.md"
     assert target.is_symlink()
 
-    unlink_shared_agents(state, project)
+    unlink_shared_agents(settings, project, state)
 
     assert not target.exists()
     assert not (state / "shared-agents.json").exists()
@@ -1122,10 +1035,48 @@ def test_unlink_shared_agents_keeps_user_owned_regular_file(
     target_dir.mkdir(parents=True)
     (target_dir / "a.md").write_text("# user-owned\n")
 
-    unlink_shared_agents(state, project)
+    unlink_shared_agents(settings, project, state)
 
     assert (target_dir / "a.md").read_text() == "# user-owned\n"
     assert not (state / "shared-agents.json").exists()
+
+
+def test_unlink_shared_agents_keeps_other_links(
+    settings: Settings, project: Project, tmp_path: Path
+) -> None:
+    source_dir = settings.home / "agents"
+    source_dir.mkdir(parents=True)
+    for name in ("a.md", "b.md"):
+        (source_dir / name).write_text("# x\n")
+    state = tmp_path / "state"
+    link_shared_agents(settings, project, state)
+    target_dir = project.path / ".opencode" / "agents"
+    (target_dir / "a.md").unlink()  # After a session that ended with an error.
+    (target_dir / "a.md").symlink_to("../../team/a.md")
+
+    assert link_shared_agents(settings, project, state) == []
+    assert json.loads((state / "shared-agents.json").read_text()) == ["b.md"]
+    (target_dir / "b.md").unlink()  # During the session.
+    (target_dir / "b.md").symlink_to("../../team/b.md")
+    unlink_shared_agents(settings, project, state)
+
+    assert {path.name for path in target_dir.iterdir()} == {"a.md", "b.md"}
+
+
+def test_link_shared_agents_skips_names_without_rules(
+    settings: Settings, project: Project, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source_dir = settings.home / "agents"
+    source_dir.mkdir(parents=True)
+    (source_dir / "db expert.md").write_text("---\nmode: subagent\n---\nx")
+    (source_dir / "b.md").write_text('---\nname: "x*"\n---\nx')
+    (source_dir / "c.md").write_text("---\nmode: subagent\n---\nx")
+
+    created = link_shared_agents(settings, project, tmp_path / "state")
+
+    assert [path.name for path in created] == ["c.md"]
+    notes = capsys.readouterr().err
+    assert 'cannot limit an agent named "db expert"' in notes and '"x*"' in notes
 
 
 def test_unlink_shared_agents_tolerates_missing_symlink(
@@ -1135,7 +1086,7 @@ def test_unlink_shared_agents_tolerates_missing_symlink(
     state.mkdir(parents=True)
     (state / "shared-agents.json").write_text(json.dumps(["gone.md"]))
 
-    unlink_shared_agents(state, project)
+    unlink_shared_agents(settings, project, state)
 
     assert not (state / "shared-agents.json").exists()
 
