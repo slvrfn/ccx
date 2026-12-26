@@ -166,6 +166,8 @@ class Settings:
             raise CcxError("CCX_AGENT_PERMISSIONS must be permissive or strict.")
         if result.get("CCX_AGENT_DELEGATION") not in ("limited", "full"):
             raise CcxError("CCX_AGENT_DELEGATION must be limited or full.")
+        if result.get("CCX_REPO_PERMISSIONS") not in ("ask", "enforce", "allow"):
+            raise CcxError("CCX_REPO_PERMISSIONS must be ask, enforce or allow.")
         root = safe_home_root()
         for key in ("UV_CACHE_DIR", "UV_PROJECT_ENVIRONMENT"):
             path = Path(result.get(key))

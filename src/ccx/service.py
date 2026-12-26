@@ -7,21 +7,27 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from filelock import FileLock
 
+from ccx import overrides, updates
 from ccx import policy as policies
-from ccx import updates
 from ccx.agents import Agent, OpenCode
 from ccx.config import Settings
 from ccx.docker import Docker
 from ccx.errors import CcxError
-from ccx.generated import link_shared_agents, unlink_shared_agents, write_project_files
+from ccx.generated import (
+    link_shared_agents,
+    permission_rules,
+    unlink_shared_agents,
+    write_project_files,
+)
 from ccx.graph import Graphify
 from ccx.graph.output import require_owned
-from ccx.io import safe_child, write_json
+from ccx.io import read_json, safe_child, write_json
 from ccx.models import resolve_models
+from ccx.overrides import Overrides, RepoPermissions
 from ccx.process import Runner, SubprocessRunner
 from ccx.project import Project, ProjectStore
 from ccx.provision import Provisioner, get_provisioner, milvus_route
@@ -98,6 +104,8 @@ class Application:
         on_context_size: Callable[[ContextSize], int | None] | None = None,
         on_output_limit: Callable[[OutputLimit], int | None] | None = None,
         on_update: Callable[[updates.Updates], bool] | None = None,
+        on_repo_permissions: Callable[[Overrides], RepoPermissions] | None = None,
+        repo_permissions: RepoPermissions | None = None,
     ) -> Project:
         """Register, configure and start a project, then refresh its context.
 
@@ -107,6 +115,9 @@ class Application:
         on_output_limit does the same for an unknown output limit; without it, a default applies.
         on_update approves updating a project or home from an older ccx. Without it, that is an
         error; declining changes nothing.
+        on_repo_permissions decides about a repository whose OpenCode config loosens ccx's
+        permission rules, unless repo_permissions or an earlier choice does. Without any of
+        them, that is an error; cancelling changes nothing.
         """
         enabled = self.settings.boolean("GRAPHIFY_ENABLED") if graph is None else graph
         project = Project.from_path(path, enabled, self.settings.get("GRAPHIFY_OUT_DIR"))
@@ -125,6 +136,11 @@ class Application:
                     "Cancelled; nothing was changed. To use the project as it is, install the ccx "
                     "version that generated it."
                 )
+        enforce, choice = False, None
+        if agent is None or isinstance(agent, OpenCode):
+            enforce, choice = self.check_repo_permissions(
+                project, state, repo_permissions, on_repo_permissions
+            )
         self.initialize(update=changes is not None)
         self.store.directory(project)
         with FileLock(state / "operation.lock", timeout=30):
@@ -153,8 +169,11 @@ class Application:
                 agent,
                 policy,
                 catalog,
+                enforce,
             )
             updates.record(state)
+            if choice:
+                write_json(state / overrides.RECORD, choice)
             if self.settings.get("SIDECAR_MODE") == "local":
                 self.docker.platform_up()
             credentials = (self.provisioner or get_provisioner(self.settings)).provision(project)
@@ -182,6 +201,55 @@ class Application:
                 )
             self.refresh_on_open(project, on_embedding_change, was_running=was_running)
         return project
+
+    def check_repo_permissions(
+        self,
+        project: Project,
+        state: Path,
+        answer: RepoPermissions | None,
+        decide: Callable[[Overrides], RepoPermissions] | None,
+    ) -> tuple[bool, dict[str, str] | None]:
+        """Whether to enforce ccx's permission rules, and a new choice to remember."""
+        setting = self.settings.get("CCX_REPO_PERMISSIONS")
+        if answer is None and setting != "ask":
+            return setting == "enforce", None
+        found = overrides.find(
+            project.path,
+            self.settings.home / "agents",
+            permission_rules(self.settings),
+            self.settings.get("CCX_AGENT_PERMISSIONS"),
+        )
+        if found is None:
+            return setting == "enforce", None
+        if answer is None:
+            answer = self._remembered(state, found)
+            if answer is not None:
+                rules = "ccx's" if answer == "enforce" else "the repository's looser"
+                print(
+                    f"Note: using {rules} OpenCode permission rules, as you chose for this "
+                    "project. Change this with ccx open --repo-permissions.",
+                    file=sys.stderr,
+                )
+                return answer == "enforce", None
+        if answer is None:
+            if decide is None:
+                raise CcxError(
+                    f"{found.describe()}\nTo continue, run ccx open with --repo-permissions "
+                    "enforce or allow."
+                )
+            answer = decide(found)
+        if answer == "cancel":
+            raise CcxError("Cancelled; nothing was changed.")
+        return answer == "enforce", {"choice": answer, "overrides": found.digest}
+
+    def _remembered(self, state: Path, found: Overrides) -> RepoPermissions | None:
+        try:
+            data = read_json(state / overrides.RECORD)
+            if data["overrides"] == found.digest and data["choice"] in ("enforce", "allow"):
+                return cast(RepoPermissions, data["choice"])
+        except (CcxError, KeyError, TypeError):
+            pass
+        return None
 
     def check_context_size(
         self,

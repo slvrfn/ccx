@@ -10,6 +10,7 @@ from ccx.errors import CcxError
 from ccx.graph.serve import READ_TOOLS
 from ccx.io import atomic_write, read_json, write_json
 from ccx.models import Catalog, Model
+from ccx.overrides import legacy_rules, policies
 from ccx.policy import GATEWAY_PORTS, PROXY_ALIAS, PROXY_PORT, Policy
 from ccx.project import Project
 
@@ -62,13 +63,8 @@ def _size_options(catalog: Catalog) -> dict[str, Any]:
     return {"ask": catalog.bifrost, "limits": limits}
 
 
-def opencode_config(
-    settings: Settings,
-    project: Project,
-    semantic: dict[str, Any],
-    graph: dict[str, Any],
-    catalog: Catalog | None = None,
-) -> dict[str, Any]:
+def permission_rules(settings: Settings) -> dict[str, Any]:
+    """The policy for CCX_AGENT_PERMISSIONS, in the format of OpenCode's "permission" key."""
     # settings.get() raises on a missing key; validation in config.py guarantees
     # CCX_AGENT_PERMISSIONS, so the fallback here is defensive only.
     mode = settings.values.get("CCX_AGENT_PERMISSIONS") or "permissive"
@@ -149,6 +145,16 @@ def opencode_config(
             },
         }
     permission.update({f"graphify_{name}": "allow" for name in READ_TOOLS})
+    return permission
+
+
+def opencode_config(
+    settings: Settings,
+    project: Project,
+    semantic: dict[str, Any],
+    graph: dict[str, Any],
+    catalog: Catalog | None = None,
+) -> dict[str, Any]:
     mcp = {"claude-context": semantic}
     if project.graph_enabled:
         mcp["graphify"] = graph
@@ -174,15 +180,17 @@ def opencode_config(
         },
         "plugins": [{"package": CONTEXT_SIZES, "options": _size_options(catalog)}],
         "mcp": mcp,
-        "permission": permission,
+        "permission": permission_rules(settings),
         "instructions": ["/ccx-config/CONTEXT.md"],
     }
 
 
-def managed_config(settings: Settings) -> dict[str, Any]:
+def managed_config(settings: Settings, enforce: bool = False) -> dict[str, Any]:
     """OpenCode's managed settings, mounted at /etc/opencode.
 
     OpenCode loads them after the repository's own config, so a repository cannot undo them.
+    With enforce, that includes the permission rules. It is not the default, because OpenCode
+    then offers no "Allow always" for them.
     """
     config: dict[str, Any] = {"$schema": "https://opencode.ai/config.json"}
     # Anything but an explicit "full" stays limited.
@@ -192,6 +200,8 @@ def managed_config(settings: Settings) -> dict[str, Any]:
             "experimental": {"subagent_depth": 1},
             "plugins": [f"-{CROSS_SESSION_PLUGIN}"],
         }
+    if enforce:
+        config["policies"] = policies(legacy_rules(permission_rules(settings)))
     return config
 
 
@@ -204,6 +214,7 @@ def write_project_files(
     agent: Agent | None = None,
     policy: Policy | None = None,
     catalog: Catalog | None = None,
+    enforce_permissions: bool = False,
 ) -> None:
     """Write agent files to state/agent (mounted read-only) and runtime.env to state.
 
@@ -218,7 +229,9 @@ def write_project_files(
     for name in LEGACY_FILES:  # Older layouts kept these in the state root.
         (state / name).unlink(missing_ok=True)
     (agent or OpenCode()).configure(
-        AgentContext(settings, project, config, servers, policy, catalog or Catalog())
+        AgentContext(
+            settings, project, config, servers, policy, catalog or Catalog(), enforce_permissions
+        )
     )
     atomic_write(config / "CONTEXT.md", GUIDANCE, 0o644)
     aliases = ["inference", "embedding", "milvus"] + [
@@ -294,7 +307,10 @@ def write_opencode_files(context: AgentContext) -> None:
             context.catalog if context.catalog.models else None,
         ),
     )
-    write_json(context.state / "managed/opencode.json", managed_config(context.settings))
+    write_json(
+        context.state / "managed/opencode.json",
+        managed_config(context.settings, context.enforce_permissions),
+    )
     # OPENCODE_CONFIG_DIR is read-only in the container, so OpenCode skips its
     # dependency install there. Nothing is written to the repository's .opencode.
     base = context.state / "opencode"

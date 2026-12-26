@@ -16,6 +16,7 @@ from ccx.config import Settings, resolve_home
 from ccx.errors import CcxError
 from ccx.generated import PLUGIN
 from ccx.inspection import describe, inspect_config
+from ccx.overrides import Overrides, RepoPermissions
 from ccx.service import Application, ContextSize, EmbeddingDecision, OutputLimit
 from ccx.updates import Updates
 
@@ -250,6 +251,25 @@ def announce_update(changes: Updates) -> bool:
     return True
 
 
+def ask_repo_permissions(found: Overrides) -> RepoPermissions:
+    click.echo(
+        f"{found.describe()}\n"
+        "  enforce  Keep ccx's rules as the minimum; stricter repository rules still apply.\n"
+        '           OpenCode offers no "Allow always" for commands that ccx asks about\n'
+        "  allow    Use the repository's rules\n"
+        "  cancel   Stop without a change"
+    )
+    try:
+        # No default: pressing Enter must not loosen the rules.
+        answer: RepoPermissions = click.prompt(
+            "Choose", type=click.Choice(["enforce", "allow", "cancel"])
+        )
+    except click.Abort:
+        click.echo()
+        return "cancel"
+    return answer
+
+
 def ask_context_size(size: ContextSize) -> int | None:
     try:
         if size.stored is None or size.server is None:
@@ -314,6 +334,12 @@ def ask_output_limit(limit: OutputLimit) -> int | None:
     is_flag=True,
     help="Update a project from an older ccx without asking.",
 )
+@click.option(
+    "--repo-permissions",
+    type=click.Choice(["enforce", "allow"]),
+    default=None,
+    help="Decide without asking if the repository's OpenCode config loosens ccx's rules.",
+)
 @pass_app
 def open_project(
     app: Application,
@@ -328,6 +354,7 @@ def open_project(
     keep_alive: bool,
     reindex_on_change: bool,
     update: bool,
+    repo_permissions: RepoPermissions | None,
 ) -> None:
     if not prepare_only:
         click.echo("Setting up project and indexing (semantic search + knowledge graph)...")
@@ -362,6 +389,8 @@ def open_project(
         on_context_size=ask_context_size if can_ask else None,
         on_output_limit=ask_output_limit if can_ask else None,
         on_update=announce_update if update else ask_update if can_ask else None,
+        on_repo_permissions=ask_repo_permissions if can_ask else None,
+        repo_permissions=repo_permissions,
     )
     click.echo(f"Project: {project.slug}")
     if skipped:

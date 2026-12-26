@@ -55,7 +55,7 @@ The default pytest suite does not require Docker or model services.
   `process.py`, `docker.py`, `semantic.py`, `graph/`, `runtime/`, `watch.py`,
   `models.py`, `transfer.py`, `integrations.py`, `io.py`, `mcp_client.py`, `errors.py`,
   `agents.py`, `generated.py`, `policy.py`, `render.py`, `provision.py`,
-  `plugins.py`, `inspection.py`, `dependencies.py`, `updates.py`, `__main__.py`, and `assets/`
+  `plugins.py`, `inspection.py`, `dependencies.py`, `updates.py`, `overrides.py`, `__main__.py`, and `assets/`
   with Docker/Compose, proxy, gateway, policy, and agent templates and dependency
   locks), `scripts/`, `docs/`.
 - Tests check documentation: `tests/test_guides.py` runs the `ccx` commands and

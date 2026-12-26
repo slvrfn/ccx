@@ -65,6 +65,7 @@ def test_environment_precedence(settings: Settings, monkeypatch: pytest.MonkeyPa
         ("CCX_CPUS", "0"),
         ("CCX_PROTECT_GIT_HOOKS", "sometimes"),
         ("CCX_AGENT_PERMISSIONS", "bogus"),
+        ("CCX_REPO_PERMISSIONS", "bogus"),
         ("CCX_AGENT_DELEGATION", "bogus"),
         ("CCX_PROXY_IMAGE", "ubuntu/squid:latest"),
         ("CCX_GATEWAY_IMAGE", "nginx:alpine"),

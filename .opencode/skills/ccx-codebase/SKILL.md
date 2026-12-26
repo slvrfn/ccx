@@ -22,6 +22,7 @@ description: Load when you need to understand the ccx codebase: its source layou
 - `plugins.py` — imported OpenCode plugin snapshots, digests, and rendering.
 - `inspection.py` — `config show` report. `dependencies.py` — `deps status` report and build pin guard.
 - `updates.py` — records which ccx build generated a project (`generated.json`) and lists what an older one left out of date.
+- `overrides.py` — finds repository OpenCode config that loosens ccx's permission rules, and turns those rules into managed policies. Follows OpenCode's own matching; recheck it on an OpenCode upgrade.
 - `semantic.py` — `ClaudeContext` host adapter: invoke MCP tools inside the container via `docker exec` + stdio MCP client.
 - `graph/` — Graphify adapter: `backend.py` (build/status/query/clear), `output.py` (ownership marker guard), `serve.py` (read-only MCP allowlist), `status.py`.
 - `runtime/` — Container-side entry points: `mcp_server.py` (FastMCP facade), `graph_build.py`, `clear_graph.py`, `transfer.py` (Milvus export/import), `state.py` (locks, paths, embedding identity), `prepare_home.py` (OpenCode config seeding), `netcheck.py` (`ccx verify` checks), `*.mjs` (Claude Context adapter), `context-sizes/` (OpenCode plugin and store for model context sizes).

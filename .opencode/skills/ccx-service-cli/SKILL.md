@@ -18,7 +18,7 @@ Guidance for working with ccx's CLI layer (`cli.py`) and orchestration layer (`s
 | `platform up [--ui]` | Start shared Milvus/etcd/MinIO (+Attu) | `--ui` |
 | `platform down [--yes]` | Stop shared platform (retains volumes) | `--yes` |
 | `platform status` | Compose service status | — |
-| `open PATH` | Register/start project, refresh, launch the agent; stop watcher and remove containers on normal exit | `--agent`, `--graph/--no-graph`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild`, `--keep-alive`, `--reindex-on-change`, `--update` |
+| `open PATH` | Register/start project, refresh, launch the agent; stop watcher and remove containers on normal exit | `--agent`, `--graph/--no-graph`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild`, `--keep-alive`, `--reindex-on-change`, `--update`, `--repo-permissions` |
 | `reindex TARGET [--full] [--yes]` | Refresh semantic + graph | `--full`, `--yes` |
 | `build-graph TARGET [--full]` | Graph-only refresh | `--full` |
 | `status TARGET` | Project/container/watcher/context status | — |

@@ -194,7 +194,7 @@ requirements, especially for watcher startup and destructive operations.
 | `ccx platform up` | Start shared services and wait for health checks | `--ui` |
 | `ccx platform status` | Show Compose service status | No command-specific options |
 | `ccx platform down` | Stop shared platform services; retain volumes | `--yes` |
-| `ccx open PATH` | Register/configure/start a project and normally refresh it | `--agent`, `--graph`, `--no-graph`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild`, `--keep-alive`, `--reindex-on-change`, `--update` |
+| `ccx open PATH` | Register/configure/start a project and normally refresh it | `--agent`, `--graph`, `--no-graph`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild`, `--keep-alive`, `--reindex-on-change`, `--update`, `--repo-permissions` |
 | `ccx status TARGET` | Show project, container, watcher, and context status | No command-specific options |
 | `ccx search TARGET QUERY` | Search indexed code semantically | No command-specific options |
 | `ccx graph-status TARGET` | Read local graph status and counts | No command-specific options |
@@ -409,6 +409,7 @@ it then refreshes semantic context and the enabled graph before launching the ag
 | `--keep-alive` | Off | Leave the project containers and any watcher running after the interactive session ends |
 | `--reindex-on-change` | Off | If the embedding model changed, rebuild the semantic index without asking |
 | `--update` | Off | Update a project from an older ccx without asking |
+| `--repo-permissions` | Ask | `enforce` or `allow`: decide without asking if the repository's OpenCode config loosens ccx's permission rules |
 
 ```bash
 ccx open .                              # Refresh and enter OpenCode
@@ -438,6 +439,11 @@ ccx open . --rebuild --no-interactive
   indexes, `.env` values, and templates you edited are kept. If you decline, ccx stops
   and changes nothing. Without a terminal or with `--no-interactive`, it stops with an
   error unless you pass `--update`. Each project is asked separately.
+- **Looser permission rules in the repository:** if the repository's own OpenCode config
+  loosens ccx's permission rules, ccx lists the differences before it changes anything
+  and asks what to do; see [Repository permission overrides](#repository-permission-overrides).
+  Without a terminal or with `--no-interactive`, it stops with an error unless you pass
+  `--repo-permissions` or chose earlier.
 - **Changed embedding model:** before refreshing, ccx compares the embedding endpoint
   with the one that built the index. If the vectors differ, it asks whether to
   `rebuild` the semantic index, `skip` it, or `cancel`. After `skip`, the graph is still
@@ -493,6 +499,35 @@ container and egress policy provide the isolation. Set
 tool except read, glob, grep, the read-only MCP tools, and semantic indexing
 (`claude-context_index_codebase`, auto-approved in both modes) asks before
 running.
+
+### Repository permission overrides
+
+OpenCode adds the rules from a repository's `opencode.json` and `.opencode/` after ccx's
+rules, and the last match wins. A repository can therefore loosen the policy, even
+`strict`. When it does, `ccx open` shows which rules differ and asks:
+
+| Choice | Result |
+| --- | --- |
+| `enforce` | ccx's policy is the minimum, for every agent and plugin. Stricter rules in the repository still apply. OpenCode offers no "Allow always" for commands that ccx asks about, so expect more questions, above all with `strict` |
+| `allow` | The repository's rules apply |
+| `cancel` | ccx stops and changes nothing |
+
+ccx remembers the choice for the project and asks again when the looser rules or
+`CCX_AGENT_PERMISSIONS` change. To change it, use `ccx open . --repo-permissions enforce`
+or `allow`. To decide for all projects, set `CCX_REPO_PERMISSIONS` to `enforce` or `allow`
+instead of `ask`.
+
+- **When ccx checks:** only at `ccx open`. Changes to the config during a session are
+  noticed at the next open. `CCX_REPO_PERMISSIONS=enforce` applies all the time.
+- **What it cannot see:** permission changes made by plugin code, or by OpenCode config in
+  the container's home volume. `enforce` also covers these.
+- **Files it cannot check,** such as rules that use `{env:NAME}` or links that leave the
+  repository, are listed and cause the same question.
+- **Shared agents:** the agents in your ccx home are yours, so they cause no question. The
+  shipped `orchestrator` and `test-writer` allow more than `strict`; only `enforce` holds
+  them to it.
+
+### Agent delegation
 
 `CCX_AGENT_DELEGATION` controls how far agents may hand work on by themselves:
 
@@ -1034,6 +1069,7 @@ credential rotation and service-image upgrades as coordinated platform changes.
 | `CCX_PROTECT_GIT_HOOKS` | `true` | Mount `.git/hooks` and `.git/config` read-only in the agent container |
 | `CCX_ROTATE_ON_OPEN` | `off` | `on` issues a new project Milvus password at every `ccx open`; `off` creates it once and reuses it |
 | `CCX_AGENT_PERMISSIONS` | `permissive` | Tool permission policy for the generated OpenCode config; `strict` asks by default |
+| `CCX_REPO_PERMISSIONS` | `ask` | When a repository's OpenCode config loosens that policy: `ask` at `ccx open`, always `enforce` the policy, or `allow` it without a check |
 | `CCX_AGENT_DELEGATION` | `limited` | How far OpenCode agents may delegate on their own; `full` allows nested subagents, new sessions, and automations |
 
 `CCX_PROXY_IMAGE` and `CCX_GATEWAY_IMAGE` must include an `@sha256:` digest. API keys
@@ -1236,6 +1272,7 @@ most often inspect. Replace the home path if using `CCX_HOME` or `--home`.
     credentials.json           Project Milvus user and password; mode 0600
     stack.json                 Content hash for container stack reuse
     generated.json             Which ccx build generated the project
+    repo-permissions.json      Your choice about the repository's looser permission rules
     policy.yaml                Optional project egress overlay (you create it)
     agent/                     Mounted read-only at /ccx-config in the agent
       opencode.json            Generated provider, MCP, and permission configuration

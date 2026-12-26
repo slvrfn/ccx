@@ -20,6 +20,7 @@ class AgentContext:
     servers: dict[str, dict[str, Any]]  # enabled local MCP servers; command is an argv list
     policy: Policy | None = None  # merged egress policy; None means the baseline only
     catalog: Catalog = Catalog()  # selectable models; empty means INFERENCE_MODEL only
+    enforce_permissions: bool = False  # hold the repository's own config to ccx's rules
 
     def allows(self, host: str, port: int = 443) -> bool:
         return self.policy is not None and self.policy.allows(host, port)

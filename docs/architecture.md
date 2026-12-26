@@ -139,9 +139,24 @@ OpenCode loads the file in `OPENCODE_CONFIG` first, then the repository's
 `opencode.json` and `.opencode/`, then the managed settings in `/etc/opencode`; later
 files win. The `limited` settings are therefore in `agent/managed/`, mounted read-only at
 `/etc/opencode`. The permission policy is in `opencode.json`, so a repository's config
-can still change it. Neither is a security boundary: an agent with shell access can start
-OpenCode with other settings. OpenCode's server can outlive the TUI in a container that
-is kept alive, so `CCX_AGENT_DELEGATION` and `CCX_AGENT_PERMISSIONS` are part of the
+can loosen it: its rules come later, and an agent's own rules come last.
+
+`overrides.py` detects this before `ccx open` writes anything. It reads the repository's
+config in OpenCode's order and compares results, not text: for each pair of a ccx limit and
+a looser repository rule it builds commands that both match, and evaluates them with and
+without the repository. It runs on the host, so the repository's plugins do not run before
+the user has decided. It follows OpenCode 2.6.7 and must be checked again on an upgrade.
+
+`enforce` writes the policy as OpenCode *policies* into the managed settings: `deny` becomes
+a denied `tool.use`, and `ask` a denied `experimental.tool.auto`. Managed policies outrank
+all others, apply after agent rules and permission plugins, and can only tighten, so a
+repository's stricter rules survive. Loading ccx's rules last would undo those. OpenCode does
+not save approvals for `experimental.tool.auto`, so enforcing is a choice and not the default.
+The choice and a digest of the looser rules are in `projects/<slug>/repo-permissions.json`.
+
+None of this is a security boundary: an agent with shell access can start OpenCode with
+other settings. OpenCode's server can outlive the TUI in a container that is kept alive, so
+`CCX_AGENT_DELEGATION`, `CCX_AGENT_PERMISSIONS` and the managed settings are part of the
 stack hash, and a change recreates the containers.
 
 Configuration and plugin files use the documented OpenCode formats

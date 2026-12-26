@@ -384,7 +384,8 @@ class Docker:
             )
         )
         parts.extend(self.git_mounts(project))
-        parts.extend(self.managed_mounts(state))
+        if mounts := self.managed_mounts(state):
+            parts += [*mounts, _file_digest(state / "agent" / "managed" / "opencode.json")]
         agents = self.settings.home / "agents"
         if agents.is_dir():
             for path in sorted(agents.rglob("*")):
