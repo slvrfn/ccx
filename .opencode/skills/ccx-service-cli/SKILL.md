@@ -48,7 +48,7 @@ Hidden: `_watch-run TARGET --interval SECONDS --token TOKEN` (internal watcher l
 - `end_session(project)` — called by the CLI after a normal interactive exit without `--keep-alive`: stops the watcher, then `docker.remove`; returns `False` and keeps the containers if the watcher is still indexing after 10 s.
 - `close(project)` — refuses while a watcher runs; `docker.remove` plus rendered proxy files.
 - `verify(project)` / `denied(project)` — isolation report; denied hosts from the proxy log.
-- `refresh(project, full, semantic_only, graph_only)` — holds per-project operation lock; runs semantic build and/or graph build; writes `last-refresh.json`; raises on any failure.
+- `refresh(project, full, graph_only)` — holds per-project operation lock; runs semantic build and/or graph build; writes `last-refresh.json`; raises on any failure.
 - `status(project)` — container running, collection, watcher, graph status, semantic status (if running).
 
 ## Synchronization & locks
@@ -68,9 +68,9 @@ Hidden: `_watch-run TARGET --interval SECONDS --token TOKEN` (internal watcher l
 
 ## Review checklist for CLI/service changes
 
-- [ ] New command registered in `cli.py` and covered by `test_cli_help_all_required_commands`.
+- [ ] New command registered in `cli.py` and added to the list in `test_cli_help_all_required_commands`; commands that need the container also to the `Host` tests.
 - [ ] Destructive ops use `click.confirm` unless `--yes`.
 - [ ] `require_running` called before container-dependent operations.
 - [ ] Operation lock wraps refresh; failures recorded in `last-refresh.json`.
-- [ ] Graph-only path skips semantic; semantic-only path (internal) skips graph.
+- [ ] Graph-only path skips semantic.
 - [ ] `--prepare-only` skips refresh but still configures/starts container.

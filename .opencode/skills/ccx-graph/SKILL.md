@@ -12,7 +12,6 @@ Guidance for working with ccx's Graphify integration. Graphify lives entirely in
   - `build(project, full=False)` — runs `python -m ccx.runtime.graph_build` inside the container (`graphify extract` or `graphify update`), streams its output, and returns `graph_status` (counts, not the graph).
   - `status(project)` — reads `graph.json` metadata without launching Graphify (`graph_status`).
   - `query(project, question)` — runs `graphify query` against the graph file.
-  - `clear(project)` — deletes the owned graph directory (`require_owned` guard).
   - `mcp_config(project)` — `serve_config` pointing at `graph.json`.
 - `src/ccx/graph/output.py` — ownership guard:
   - `MARKER = ".ccx-generated.json"`, `IDENTITY = {"owner": "ccx", "format_version": 1}`.
@@ -38,7 +37,7 @@ Guidance for working with ccx's Graphify integration. Graphify lives entirely in
 - [ ] No `claude_context`/`semantic` import in `src/ccx/graph/`.
 - [ ] Output path validated with `safe_child` / `require_owned`.
 - [ ] Read-only tools use `READ_TOOLS`; mutation tools (`extract`, `update`, `clear`) require approval.
-- [ ] `extract --force` runs for `--full`, semantic mode, or a missing graph; otherwise `graphify update`.
+- [ ] `graphify extract` runs for `--full`, semantic mode, or a missing graph; otherwise `graphify update`. `--force` skips Graphify's cache, so only `--full` and the first semantic build after code-only ones pass it.
 
 ## Query examples
 

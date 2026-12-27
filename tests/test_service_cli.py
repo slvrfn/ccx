@@ -1,22 +1,25 @@
 import json
+import re
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 import click
 import pytest
 from click.testing import CliRunner
+from filelock import FileLock
 
-from ccx.cli import ask_context_size, ask_output_limit, cli
+from ccx.cli import ask_context_size, ask_output_limit, cli, main
 from ccx.config import Settings
 from ccx.errors import CcxError
 from ccx.models import Catalog, Model
 from ccx.process import Result
-from ccx.project import Project
+from ccx.project import Project, ProjectStore
 from ccx.provision import Credentials
 from ccx.service import Application, ContextSize, OutputLimit
-from tests.conftest import FakeRunner, StubAgent
+from ccx.watch import is_running
+from tests.conftest import FakeRunner, StubAgent, write_bundle
 
 
 def test_baseline(settings: Settings, project: Project, runner: FakeRunner) -> None:
@@ -31,10 +34,9 @@ def test_baseline(settings: Settings, project: Project, runner: FakeRunner) -> N
     original = (settings.home / ".env").read_bytes()
     assert run.invoke(cli, args + ["init"]).exit_code == 0
     assert template.read_text() == "# custom" and (settings.home / ".env").read_bytes() == original
-    assert json.loads(run.invoke(cli, args + ["env", "check"]).output) == {
-        "missing": [],
-        "unknown_or_stale": [],
-    }
+    checked = run.invoke(cli, args + ["env", "check"])
+    assert checked.exit_code == 0
+    assert json.loads(checked.output) == {"missing": [], "unknown_or_stale": []}
     with (
         patch("ccx.service.is_running", return_value=True),
         pytest.raises(CcxError, match="watcher"),
@@ -148,117 +150,248 @@ def test_stopped_container_fails_cleanly(
         app.refresh(project)
 
 
-def _docker_rm_calls(runner: FakeRunner) -> list[str]:
-    """Return the args vectors of every `docker rm` the FakeRunner recorded."""
-    vectors: list[list[str]] = []
-    for call in runner.calls:
-        if call[0:2] == ["docker", "rm"]:
-            vectors.append(call)
-    return vectors
-
-
-class _ContainerGoneRunner(FakeRunner):
-    """FakeRunner where `docker ps` lists the container for the two initial
-    removal lookups and reports it gone afterwards, as a finished rm would."""
-
-    def __init__(self, container: str) -> None:
-        super().__init__()
-        self.container = container
-        self.ps_calls = 0
-
-    def run(self, args: Any, **kwargs: Any) -> Result:
-        self.calls.append(list(args))
-        self.environments.append(kwargs.get("env"))
-        if list(args[:2]) == ["docker", "ps"]:
-            self.ps_calls += 1
-            visible = self.ps_calls <= 2
-            return Result(stdout=(self.container + "\n") if visible else "")
-        return self.response
-
-
-def test_interactive_exit_removes_project_container(settings: Settings, project: Project) -> None:
-    """Calling docker.remove after `/exit` tears down the managed container, keeping the
-    data volume intact. The lookups find the container, the rm removes it, and the
-    poll confirms it is gone, so exactly one `docker rm` runs."""
-    runner = _ContainerGoneRunner(project.container)
-    app = application(settings, runner)
-    app.docker.remove(project)
-
-    removal_vectors = _docker_rm_calls(runner)
-    assert removal_vectors == [["docker", "rm", "-f", project.container]]
-    # Removal references the container, never the project data volume.
-    assert project.volume not in removal_vectors[0]
-
-
-def test_interactive_no_exit_never_removes_container(
-    settings: Settings, runner: FakeRunner, project: Project
-) -> None:
-    """A non-interactive run never issues a `docker rm` for the container."""
-    application(settings, runner)
-    # docker.remove is never called
-    removal_vectors = _docker_rm_calls(runner)
-    assert removal_vectors == []
-
-
 def test_cli_help_all_required_commands(tmp_path: Path) -> None:
     result = CliRunner().invoke(cli, ["--home", str(tmp_path), "--help"])
     assert result.exit_code == 0
-    for command in (
-        "init",
-        "open",
-        "reindex",
-        "build-graph",
-        "graph-query",
-        "graph-status",
-        "status",
-        "watch",
-        "clear-index",
-        "clear-graph",
-        "import",
-        "export",
-        "env",
-        "platform",
-        "policy",
-        "close",
-        "verify",
-    ):
-        assert command in result.output
-
-
-def test_cli_init_and_env_check(tmp_path: Path) -> None:
-    runner = CliRunner()
-    assert runner.invoke(cli, ["--home", str(tmp_path), "init"]).exit_code == 0
-    result = runner.invoke(cli, ["--home", str(tmp_path), "env", "check"])
-    assert result.exit_code == 0
-    assert '"missing": []' in result.output
-
-
-def test_cli_full_reindex_requires_approval(tmp_path: Path) -> None:
-    result = CliRunner().invoke(
-        cli, ["--home", str(tmp_path), "reindex", ".", "--full"], input="n\n"
+    listed = re.findall(r"^  ([a-z-]+)(?:  |$)", result.output.split("Commands:")[1], re.M)
+    assert listed == sorted(
+        "agents build-graph clear-graph clear-index close config deps env export graph-query "
+        "graph-status import init open platform plugin policy reindex search status verify "
+        "watch".split()
     )
-    assert result.exit_code == 1
-    assert "Aborted" in result.output
 
 
-def test_link_shared_agents_delegates_to_generated(
-    settings: Settings, runner: FakeRunner, project: Project
+class Host:
+    """Real commands for a registered project. Docker and semantic calls are only recorded."""
+
+    def __init__(
+        self, settings: Settings, project: Project, runner: FakeRunner, semantic: AsyncMock
+    ) -> None:
+        self.settings, self.project, self.runner = settings, project, runner
+        self.semantic = semantic
+        self.state = ProjectStore(settings.home).directory(project)
+
+    def run(self, command: str, *args: str, answer: str | None = None) -> Any:
+        """Run a ccx command. "TARGET" in it stands for the project."""
+        words = [self.project.slug if w == "TARGET" else w for w in command.split()]
+        return CliRunner().invoke(
+            cli, ["--home", str(self.settings.home), *words, *args], input=answer
+        )
+
+    def effects(self) -> list[list[str]]:
+        """Every Docker command except the check whether the container runs."""
+        return [c for c in self.runner.calls if c[:2] != ["docker", "inspect"]]
+
+    def in_container(self, *args: str) -> list[str]:
+        return ["docker", "exec", "--workdir", self.project.mount, self.project.container, *args]
+
+
+@pytest.fixture
+def host(
+    settings: Settings, project: Project, runner: FakeRunner, monkeypatch: pytest.MonkeyPatch
+) -> Host:
+    ProjectStore(settings.home).save(project)
+    semantic = AsyncMock(return_value='{"found": "semantic answer"}')
+    monkeypatch.setattr("ccx.semantic.call", semantic)
+    monkeypatch.setattr("ccx.service.SubprocessRunner", lambda: runner)
+    runner.response = Result(stdout="container answer")
+    return Host(settings, project, runner, semantic)
+
+
+GRAPH_BUILD = ["python", "-m", "ccx.runtime.graph_build"]
+
+
+@pytest.mark.parametrize(
+    ("command", "tool", "container", "shown"),
+    [
+        ("search TARGET where", ("search_code", {"query": "where", "limit": 20}), None, "semantic"),
+        ("reindex TARGET", ("index_codebase", {"force": False}), GRAPH_BUILD, "semantic"),
+        (
+            "reindex TARGET --full --yes",
+            ("index_codebase", {"force": True}),
+            [*GRAPH_BUILD, "--full"],
+            "semantic",
+        ),
+        ("build-graph TARGET", None, GRAPH_BUILD, "graph"),
+        ("build-graph TARGET --full", None, [*GRAPH_BUILD, "--full"], "graph"),
+        (
+            "graph-query TARGET where",
+            None,
+            ["graphify", "query", "where", "--graph", "MOUNT/graphify-out/graph.json"],
+            "container answer",
+        ),
+        ("status TARGET", ("get_indexing_status", {}), None, "semantic answer"),
+        ("graph-status TARGET", None, None, '"enabled": true'),
+        ("clear-index TARGET --yes", ("clear_index", {}), None, "semantic answer"),
+        (
+            "clear-graph TARGET --yes",
+            None,
+            ["python", "-m", "ccx.runtime.clear_graph"],
+            "Graph output deleted",
+        ),
+    ],
+)
+def test_commands_reach_the_container(
+    host: Host,
+    command: str,
+    tool: tuple[str, dict[str, Any]] | None,
+    container: list[str] | None,
+    shown: str,
 ) -> None:
-    app = Application(settings, runner)
-    expected_state = app.store.directory(project)
-    with patch("ccx.service.link_shared_agents") as mock_link:
-        app.link_shared_agents(project)
-    mock_link.assert_called_once_with(settings, project, expected_state)
+    result = host.run(command)
+    assert result.exit_code == 0, result.output
+    assert shown in result.output
+    mount = host.project.mount
+    expected = [host.in_container(*(a.replace("MOUNT", mount) for a in container or []))]
+    assert host.effects() == (expected if container else [])
+    if tool is None:
+        host.semantic.assert_not_awaited()
+        return
+    server = ["exec", "-i", host.project.container, "python", "-m", "ccx.runtime.mcp_server"]
+    (sent,) = host.semantic.await_args_list
+    assert sent.args[:4] == ("docker", server, tool[0], {"path": mount, **tool[1]})
 
 
-def test_unlink_shared_agents_delegates_to_generated(
-    settings: Settings, runner: FakeRunner, project: Project
+@pytest.mark.parametrize(
+    "command", ["clear-index TARGET", "clear-graph TARGET", "import TARGET", "platform down"]
+)
+def test_destructive_commands_ask_first(host: Host, tmp_path: Path, command: str) -> None:
+    extra = [str(write_bundle(tmp_path))] if command.startswith("import") else []
+    for answer in ("n\n", "\n"):
+        result = host.run(command, *extra, answer=answer)
+        assert result.exit_code == 0 and "[y/N]" in result.output
+    assert host.effects() == []
+    host.semantic.assert_not_awaited()
+    assert host.run(command, *extra, answer="y\n").exit_code == 0
+    assert host.effects() or host.semantic.await_count == 1
+
+
+def test_full_reindex_asks_first(host: Host) -> None:
+    result = host.run("reindex TARGET --full", answer="n\n")
+    assert result.exit_code == 1 and "[y/N]" in result.output
+    assert host.effects() == []
+    host.semantic.assert_not_awaited()
+
+
+def test_export_writes_the_bundle_and_cleans_up(host: Host, tmp_path: Path) -> None:
+    destination = tmp_path / "out.zip"
+    result = host.run("export TARGET", str(destination))
+    assert result.exit_code == 0 and f"Exported {destination}" in result.output
+    assert destination.read_text() == "bundle"
+    run, copy, clean = host.effects()
+    remote = run[-1]
+    assert run == host.in_container("python", "-m", "ccx.runtime.transfer", "export", remote)
+    assert copy[:3] == ["docker", "cp", f"{host.project.container}:{remote}"]
+    assert clean == host.in_container("rm", "-f", remote)
+
+
+def test_import_copies_the_bundle_and_cleans_up(host: Host, tmp_path: Path) -> None:
+    bundle = write_bundle(tmp_path)
+    assert host.run("import TARGET --yes", str(bundle)).exit_code == 0
+    copy, run, clean = host.effects()
+    remote = copy[3].removeprefix(f"{host.project.container}:")
+    assert copy == ["docker", "cp", str(bundle), f"{host.project.container}:{remote}"]
+    assert run == host.in_container("python", "-m", "ccx.runtime.transfer", "import", remote)
+    assert clean == host.in_container("rm", "-f", remote)
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("platform up", ["up", "-d", "--wait", "--wait-timeout", "180"]),
+        ("platform status", ["ps"]),
+        # No --volumes: the data of every project must survive.
+        ("platform down --yes", ["down"]),
+    ],
+)
+def test_platform_commands(host: Host, command: str, expected: list[str]) -> None:
+    result = host.run(command)
+    assert result.exit_code == 0, result.output
+    home = host.settings.home
+    files = ["--env-file", str(home / ".env"), "-f", str(home / "compose.yaml")]
+    prefix = ["docker", "compose", "--project-name", "ccx-platform", *files]
+    assert host.effects() == [[*prefix, *expected]]
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["clear-index TARGET --yes", "clear-graph TARGET --yes", "import TARGET --yes", "close TARGET"],
+)
+def test_running_watcher_blocks_changes(host: Host, tmp_path: Path, command: str) -> None:
+    extra = [str(write_bundle(tmp_path))] if command.startswith("import") else []
+    with FileLock(host.state / "watch.lock"):
+        result = host.run(command, *extra)
+    assert result.exit_code == 1 and "Stop the watcher" in result.stderr
+    assert host.effects() == []
+    host.semantic.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "search TARGET x",
+        "reindex TARGET",
+        "build-graph TARGET",
+        "graph-query TARGET x",
+        "clear-index TARGET --yes",
+        "clear-graph TARGET --yes",
+        "watch TARGET",
+        "verify TARGET",
+        "export TARGET out.zip",
+        "import TARGET --yes",
+    ],
+)
+def test_commands_need_a_running_container(host: Host, tmp_path: Path, command: str) -> None:
+    host.runner.running = "false"
+    extra = [str(write_bundle(tmp_path))] if command.startswith("import") else []
+    result = host.run(command, *extra)
+    assert result.exit_code == 1 and "container is not running" in result.stderr
+    assert host.effects() == []
+    host.semantic.assert_not_awaited()
+
+
+def test_graph_commands_respect_a_disabled_graph(host: Host) -> None:
+    ProjectStore(host.settings.home).save(replace(host.project, graph_enabled=False))
+    for command in ("build-graph TARGET", "graph-query TARGET x"):
+        result = host.run(command)
+        assert result.exit_code == 1 and "disabled" in result.stderr
+    assert host.run("reindex TARGET").exit_code == 0
+    assert host.effects() == []
+
+
+def test_close_keeps_the_volume(host: Host) -> None:
+    host.runner.response = Result()  # No container is left after the removal.
+    result = host.run("close TARGET")
+    assert result.exit_code == 0 and "Volumes and indexes are kept" in result.output
+    assert host.effects()
+    assert not any(host.project.volume in argument for c in host.effects() for argument in c)
+
+
+def test_watch_starts_and_stops_one_process(host: Host) -> None:
+    # A long interval, so that the real background process never starts a refresh.
+    try:
+        started = host.run("watch TARGET --interval 600")
+        assert started.exit_code == 0, (host.state / "watch.log").read_text()
+        assert is_running(host.state)
+        again = host.run("watch TARGET")
+        assert again.exit_code == 1 and "already running" in again.stderr
+    finally:
+        stopped = host.run("watch TARGET --stop")
+    assert stopped.exit_code == 0 and not is_running(host.state)
+
+
+def test_errors_are_one_clean_line(
+    host: Host, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    app = Application(settings, runner)
-    expected_state = app.store.directory(project)
-    with patch("ccx.service.unlink_shared_agents") as mock_unlink:
-        app.unlink_shared_agents(project)
-    mock_unlink.assert_called_once_with(settings, project, expected_state)
+    host.runner.running = "false"
+    home = str(host.settings.home)
+    monkeypatch.setattr("sys.argv", ["ccx", "--home", home, "search", host.project.slug, "x"])
+    with pytest.raises(SystemExit) as stopped:
+        main()
+    output = capsys.readouterr()
+    assert stopped.value.code == 1 and output.out == ""
+    assert output.err.startswith("Error: Project container is not running.")
+    assert output.err.count("\n") == 1
 
 
 def _invoke_open(
@@ -276,25 +409,6 @@ def _invoke_open(
     return CliRunner().invoke(cli, args)
 
 
-@patch("ccx.cli.Application")
-def test_open_links_shared_agents_before_interactive(
-    mock_app_class: Mock, settings: Settings, project: Project
-) -> None:
-    app = Mock()
-    app.open.return_value = project
-    mock_app_class.return_value = app
-
-    result = _invoke_open(settings, project)
-    assert result.exit_code == 0, result.output
-
-    app.open.assert_called_once()
-    names = [call[0] for call in app.mock_calls]
-    assert names.index("link_shared_agents") < names.index("docker.interactive")
-    app.docker.interactive.assert_called_once_with(project, ["opencode", project.mount])
-    app.unlink_shared_agents.assert_called_once_with(project)
-    app.end_session.assert_called_once_with(project)
-
-
 @pytest.mark.parametrize("keep_alive", [False, True])
 @patch("ccx.cli.Application")
 def test_open_unlinks_shared_agents_after_interactive(
@@ -310,13 +424,15 @@ def test_open_unlinks_shared_agents_after_interactive(
     result = _invoke_open(settings, project, keep_alive=keep_alive)
     assert result.exit_code == 0, result.output
 
-    app.link_shared_agents.assert_called_once_with(project)
-    app.docker.interactive.assert_called_once_with(project, ["opencode", project.mount])
-    app.unlink_shared_agents.assert_called_once_with(project)
-    if keep_alive:
-        app.end_session.assert_not_called()
-    else:
-        app.end_session.assert_called_once_with(project)
+    app.open.assert_called_once()
+    session = [
+        call.link_shared_agents(project),
+        call.docker.interactive(project, ["opencode", project.mount]),
+        call.unlink_shared_agents(project),
+        call.end_session(project),
+    ]
+    made = [c for c in app.mock_calls if c in session]
+    assert made == (session[:-1] if keep_alive else session)
 
 
 @patch("ccx.cli.Application")
@@ -371,6 +487,7 @@ def test_open_no_interactive_skips_agent_sync(
     app.link_shared_agents.assert_not_called()
     app.docker.interactive.assert_not_called()
     app.unlink_shared_agents.assert_not_called()
+    app.end_session.assert_not_called()
 
 
 REASON = "The embedding endpoint now returns different vectors."
@@ -717,6 +834,6 @@ def test_gateway_config_does_not_depend_on_agent_or_detection(
             app.provisioner.provision.return_value = Credentials("ccx_x:secret", "ccx_x")
             app.docker.ensure = Mock()
             app.open(project.path, agent=agent, prepare_only=True)
-            gateway = app.docker.ensure.call_args.kwargs["gateway"]
-            configs.add((gateway / "nginx.conf").read_text())
+            state = app.store.location(project)
+            configs.add((state / "proxy/gateway/nginx.conf").read_text())
     assert len(configs) == 1

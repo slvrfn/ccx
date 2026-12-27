@@ -1,10 +1,8 @@
 """Graph lifecycle; build logic runs inside the pinned image."""
 
-import shutil
 from typing import Any
 
 from ccx.docker import Docker
-from ccx.graph.output import require_owned
 from ccx.graph.serve import serve_config
 from ccx.graph.status import graph_status
 from ccx.io import safe_child
@@ -44,9 +42,3 @@ class Graphify:
                 f"{project.mount}/{project.graph_out}/graph.json",
             ],
         ).stdout
-
-    def clear(self, project: Project) -> None:
-        target = safe_child(project.path, project.graph_out)
-        if target.exists():
-            require_owned(target)
-            shutil.rmtree(target)

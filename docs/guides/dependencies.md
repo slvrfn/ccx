@@ -6,8 +6,8 @@ Developers need the approved wheel and access to their own home. Maintainers als
 |---|---|---|
 | Application packages | Repository team, its own manifest and lock | Follow that app's package manager instructions. Never run CCX lock.sh there. |
 | CCX release | Developer, approved wheel or source tree and matching assets | Follow "Updating an installation" in the [runbook](../runbook.md). |
-| Host Python | Maintainer, pyproject.toml and uv.lock | Review constraints, use `uv lock --upgrade-package NAME` and test. |
-| Graphify/container Python | Maintainer, assets/requirements-container.in, hashed .txt, integration pins, Dockerfile and .env.example | Align pins, regenerate locks, test adapter and rebuild. |
+| Python packages, host and container | Maintainer, pyproject.toml and uv.lock | Review constraints, use `uv lock --upgrade-package NAME`, run `./scripts/lock.sh` to update the container's lock, test and rebuild. |
+| Graphify | Maintainer, integration group in pyproject.toml, Dockerfile and .env.example | Align pins, regenerate locks, test adapter and rebuild. |
 | Claude Context MCP | Maintainer, assets/package.json, package-lock.json, overrides, guard and .env.example | Align, lock and integration-test. This is not a plugin catalog. |
 | OpenCode/service images | Maintainer, Dockerfile, .env.example, Compose | Check the version and interactive plugin startup; coordinate shared services separately. |
 
@@ -21,7 +21,7 @@ ccx deps status --check
 
 An accidental GRAPHIFY_VERSION override can show incompatible with source environment. Run `unset GRAPHIFY_VERSION` in that shell and correct the launcher. If the source is .env, back it up and restore the expected value there instead. Repeat the checks. Expect compatible, not a registry lookup. Nothing is written by inspection. Compare custom Dockerfiles manually; different/review is not proof of incompatibility. Reopen if needed, rebuilding only when the image inputs changed. Undo by restoring the reviewed settings.
 
-Maintainer exercise in a disposable CCX branch only: for a reviewed Graphify candidate, search `rg GRAPHIFY_VERSION src/ccx/assets --hidden` and `rg graphifyy pyproject.toml src/ccx/assets/requirements-container.in`. Set that same approved version in the input requirement, integration group, Dockerfile ARG and test guard and assets/.env.example. Do not change the shipped pins just to try this lesson.
+Maintainer exercise in a disposable CCX branch only: for a reviewed Graphify candidate, search `rg GRAPHIFY_VERSION src/ccx/assets --hidden` and `rg graphifyy pyproject.toml`. Set that same approved version in the integration group, Dockerfile ARG and test guard and assets/.env.example. Do not change the shipped pins just to try this lesson.
 
 ```sh
 ./scripts/lock.sh

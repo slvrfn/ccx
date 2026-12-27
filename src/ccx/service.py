@@ -203,7 +203,7 @@ class Application:
             if self.settings.get("SIDECAR_MODE") == "local":
                 self.docker.platform_up()
             credentials = (self.provisioner or get_provisioner(self.settings)).provision(project)
-            squid, gateway = write_proxy_files(
+            write_proxy_files(
                 state, policy, self.settings, milvus_route(self.settings, credentials)
             )
             was_running = self.docker.inspect_running(project)
@@ -211,8 +211,6 @@ class Application:
                 project,
                 state,
                 rebuild,
-                squid=squid,
-                gateway=gateway,
                 aliases=policy.aliases(),
                 log_dir=self.log_directory(project),
             )
@@ -421,7 +419,6 @@ class Application:
         project: Project,
         *,
         full: bool = False,
-        semantic_only: bool = False,
         graph_only: bool = False,
         rebuild_semantic: bool = False,
     ) -> dict[str, Any]:
@@ -441,7 +438,7 @@ class Application:
                 except Exception as exc:
                     failures["semantic"] = str(exc)
                     traceback.print_exc()
-            if project.graph_enabled and not semantic_only:
+            if project.graph_enabled:
                 try:
                     result["graph"] = self.graph.build(project, full=full)
                 except Exception as exc:

@@ -106,8 +106,7 @@ class Transfers:
             finally:
                 self.docker.exec(project, ["rm", "-f", remote])
 
-    def restore(self, project: Project, source: Path) -> str:
-        """Import a bundle. Return any warnings printed inside the container."""
+    def restore(self, project: Project, source: Path) -> None:
         # Validate locally before copying anything into the running container.
         with tempfile.TemporaryDirectory() as temporary:
             extract_bundle(source, Path(temporary))
@@ -115,8 +114,6 @@ class Transfers:
         try:
             self.docker.runner.run(["docker", "cp", str(source), f"{project.container}:{remote}"])
             # docker cp keeps host mode; the mapped host UID can read it.
-            return self.docker.exec(
-                project, ["python", "-m", "ccx.runtime.transfer", "import", remote]
-            ).stdout.strip()
+            self.docker.exec(project, ["python", "-m", "ccx.runtime.transfer", "import", remote])
         finally:
             self.docker.exec(project, ["rm", "-f", remote])

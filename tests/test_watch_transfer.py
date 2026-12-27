@@ -14,8 +14,9 @@ from ccx.graph.output import claim_output, require_owned
 from ccx.graph.status import graph_status
 from ccx.io import write_json
 from ccx.project import Project
-from ccx.transfer import create_bundle, extract_bundle
+from ccx.transfer import extract_bundle
 from ccx.watch import Debouncer, is_running, relevant, run_loop, stop
+from tests.conftest import write_bundle
 
 
 def test_debounce_quiet_period() -> None:
@@ -199,19 +200,8 @@ def test_graph_ownership_idempotent(tmp_path: Path) -> None:
     require_owned(output)
 
 
-def fixture_bundle(tmp_path: Path) -> Path:
-    staging = tmp_path / "stage"
-    staging.mkdir()
-    write_json(staging / "vectors/schema.json", {"fields": []})
-    (staging / "vectors/rows.jsonl").write_text("")
-    write_json(staging / "graph/graph.json", {"nodes": []})
-    bundle = tmp_path / "bundle.zip"
-    create_bundle(staging, bundle, {"embedding": {"model": "test"}})
-    return bundle
-
-
 def test_bundle_roundtrip(tmp_path: Path) -> None:
-    source = fixture_bundle(tmp_path)
+    source = write_bundle(tmp_path)
     output = tmp_path / "out"
     manifest = extract_bundle(source, output)
     assert manifest["format_version"] == 1
@@ -224,7 +214,7 @@ def test_bundle_rejects_traversal(tmp_path: Path, name: str) -> None:
     bundle = tmp_path / "evil.zip"
     with zipfile.ZipFile(bundle, "w") as archive:
         archive.writestr(name, "bad")
-    with pytest.raises(CcxError):
+    with pytest.raises(CcxError, match="Unsafe"):
         extract_bundle(bundle, tmp_path / "out")
 
 
@@ -239,7 +229,7 @@ def test_bundle_rejects_symlink(tmp_path: Path) -> None:
 
 
 def test_bundle_detects_corruption(tmp_path: Path) -> None:
-    bundle = fixture_bundle(tmp_path)
+    bundle = write_bundle(tmp_path)
     damaged = tmp_path / "damaged.zip"
     with zipfile.ZipFile(bundle) as src, zipfile.ZipFile(damaged, "w") as dst:
         for name in src.namelist():
@@ -255,3 +245,9 @@ def test_bundle_rejects_extra_and_future_versions(tmp_path: Path) -> None:
         archive.writestr("manifest.json", json.dumps({"format_version": 500}))
     with pytest.raises(CcxError, match="Unsupported"):
         extract_bundle(bundle, tmp_path / "out")
+    extra = write_bundle(tmp_path)
+    with zipfile.ZipFile(extra, "a") as archive:
+        archive.writestr("unlisted.py", "bad")
+    with pytest.raises(CcxError, match="does not exactly describe"):
+        extract_bundle(extra, tmp_path / "out")
+    assert not (tmp_path / "out").exists()

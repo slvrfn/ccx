@@ -9,6 +9,7 @@ from ccx.config import PROJECT_PINS, Settings
 from ccx.errors import CcxError
 from ccx.io import atomic_write, read_json, safe_child, write_json
 from ccx.project import Project, ProjectStore
+from tests.conftest import configured
 
 
 def test_configuration_defaults(settings: Settings) -> None:
@@ -43,6 +44,10 @@ def test_environment_precedence(settings: Settings, monkeypatch: pytest.MonkeyPa
         ("INFERENCE_API_BASE_URL", ""),
         ("INFERENCE_API_BASE_URL", "ftp://server"),
         ("INFERENCE_API_BASE_URL", "http://key@host"),
+        ("INFERENCE_API_BASE_URL", "http://:pw@host"),
+        ("INFERENCE_API_BASE_URL", "http://host:notanumber"),
+        ("INFERENCE_API_BASE_URL", "http://host:99999"),
+        ("INFERENCE_API_BASE_URL", "http://host:0"),
         ("UV_HTTP_TIMEOUT", "0"),
         ("UV_HTTP_TIMEOUT", "nan"),
         ("UV_CONCURRENT_DOWNLOADS", "-1"),
@@ -67,6 +72,10 @@ def test_environment_precedence(settings: Settings, monkeypatch: pytest.MonkeyPa
         ("CCX_AGENT_PERMISSIONS", "bogus"),
         ("CCX_REPO_PERMISSIONS", "bogus"),
         ("CCX_AGENT_DELEGATION", "bogus"),
+        ("CCX_START_AGENT", "{env:HOME}"),
+        ("CCX_ROTATE_ON_OPEN", "yes"),
+        ("CCX_ROTATE_ON_OPEN", "true"),
+        ("CCX_ROTATE_ON_OPEN", ""),
         ("CCX_PROXY_IMAGE", "ubuntu/squid:latest"),
         ("CCX_GATEWAY_IMAGE", "nginx:alpine"),
         ("INFERENCE_API_KEY", 'key"; include /etc/passwd'),
@@ -77,43 +86,30 @@ def test_bad_settings(
     key: str, value: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv(key, value)
-    with pytest.raises(CcxError):
+    with pytest.raises(CcxError) as caught:
         Settings.load(tmp_path)
+    # The advice after " Check " can contain any path, so only the reason counts.
+    assert key in str(caught.value).partition(" Check ")[0]
 
 
-def test_rotate_on_open_must_be_on_or_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # The shipped default is off: credentials are created once and reused.
-    assert Settings.load(tmp_path).get("CCX_ROTATE_ON_OPEN") == "off"
-    for value in ("yes", "true", ""):
-        monkeypatch.setenv("CCX_ROTATE_ON_OPEN", value)
-        with pytest.raises(CcxError, match="CCX_ROTATE_ON_OPEN must be on or off"):
-            Settings.load(tmp_path)
-    for value in ("on", "off"):
-        monkeypatch.setenv("CCX_ROTATE_ON_OPEN", value)
-        assert Settings.load(tmp_path).get("CCX_ROTATE_ON_OPEN") == value
-
-
-def test_agent_permissions_must_be_a_level(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert Settings.load(tmp_path).get("CCX_AGENT_PERMISSIONS") == "standard"
-    monkeypatch.setenv("CCX_AGENT_PERMISSIONS", "bogus")
-    with pytest.raises(CcxError, match="must be strict, standard or open"):
-        Settings.load(tmp_path)
-    for value in ("strict", "standard", "open"):
-        monkeypatch.setenv("CCX_AGENT_PERMISSIONS", value)
-        assert Settings.load(tmp_path).get("CCX_AGENT_PERMISSIONS") == value
-    monkeypatch.delenv("CCX_AGENT_PERMISSIONS")
-    # The name of standard in an older .env file.
-    (tmp_path / ".env").write_text("CCX_AGENT_PERMISSIONS=permissive\n")
-    assert Settings.load(tmp_path).get("CCX_AGENT_PERMISSIONS") == "standard"
-
-
-def test_start_agent_must_be_a_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert Settings.load(tmp_path).get("CCX_START_AGENT") == "orchestrator"
-    monkeypatch.setenv("CCX_START_AGENT", "team/lead")
-    assert Settings.load(tmp_path).get("CCX_START_AGENT") == "team/lead"
-    monkeypatch.setenv("CCX_START_AGENT", "{env:HOME}")
-    with pytest.raises(CcxError, match="CCX_START_AGENT"):
-        Settings.load(tmp_path)
+@pytest.mark.parametrize(
+    ("key", "default", "accepted"),
+    [
+        # Credentials are created once and reused.
+        ("CCX_ROTATE_ON_OPEN", "off", ["on", "off"]),
+        ("CCX_AGENT_PERMISSIONS", "standard", ["strict", "standard", "open"]),
+        ("CCX_AGENT_DELEGATION", "limited", ["limited", "full"]),
+        ("CCX_REPO_PERMISSIONS", "ask", ["ask", "enforce", "allow"]),
+        ("CCX_START_AGENT", "orchestrator", ["team/lead", ""]),
+    ],
+)
+def test_choices_and_their_defaults(
+    key: str, default: str, accepted: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    assert Settings.load(tmp_path).get(key) == default
+    for value in accepted:
+        monkeypatch.setenv(key, value)
+        assert Settings.load(tmp_path).get(key) == value
 
 
 def test_env_file_from_before_opencode_2_6_loads(tmp_path: Path) -> None:
@@ -123,34 +119,10 @@ def test_env_file_from_before_opencode_2_6_loads(tmp_path: Path) -> None:
     assert "OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS" in settings.check()["unknown_or_stale"]
 
 
-def test_base_url_override(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("INFERENCE_API_BASE_URL", "https://gateway.example/v1/")
-    assert Settings.load(tmp_path).url("INFERENCE") == "https://gateway.example/v1"
-
-
-def test_url_rejects_password_only_credentials(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setenv("INFERENCE_API_BASE_URL", "http://:pw@host")
-    with pytest.raises(CcxError):
-        Settings.load(tmp_path)
-
-
-def test_url_rejects_invalid_port(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("INFERENCE_API_BASE_URL", "http://host:notanumber")
-    with pytest.raises(CcxError):
-        Settings.load(tmp_path)
-
-
-def test_url_rejects_out_of_range_port(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("INFERENCE_API_BASE_URL", "http://host:99999")
-    with pytest.raises(CcxError):
-        Settings.load(tmp_path)
-
-
-def test_url_accepts_explicit_port(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("INFERENCE_API_BASE_URL", "https://host:8443/v1/")
-    assert Settings.load(tmp_path).url("INFERENCE") == "https://host:8443/v1"
+@pytest.mark.parametrize("server", ["https://gateway.example", "https://host:8443"])
+def test_base_url_override(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, server: str) -> None:
+    monkeypatch.setenv("INFERENCE_API_BASE_URL", f"{server}/v1/")
+    assert Settings.load(tmp_path).url("INFERENCE") == f"{server}/v1"
 
 
 @pytest.mark.parametrize(
@@ -231,7 +203,7 @@ def test_init_appends_new_generated_keys(settings: Settings) -> None:
 
 def test_log_directory(settings: Settings, tmp_path: Path) -> None:
     assert settings.log_directory("a-1") == settings.home / "projects/a-1/logs"
-    custom = Settings(settings.home, {**settings.values, "CCX_PROXY_LOG_DIR": str(tmp_path)})
+    custom = configured(settings, CCX_PROXY_LOG_DIR=str(tmp_path))
     assert custom.log_directory("a-1") == tmp_path / "a-1"
 
 

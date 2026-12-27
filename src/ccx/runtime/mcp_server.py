@@ -94,8 +94,9 @@ def index_codebase(path: str, force: bool = False) -> str:
         if not force:
             validate_embedding(probe)
             # Keep the first baseline: updating it on every refresh would hide gradual drift.
-            probe = recorded_probe(embedding_record() or {}) or probe
-        if force or status["status"] not in ("indexed", "sync_failed"):
+            if (record := embedding_record()) is not None:
+                probe = recorded_probe(record)
+        if force or status["status"] != "indexed":
             output = run_upstream(
                 "index_codebase",
                 {

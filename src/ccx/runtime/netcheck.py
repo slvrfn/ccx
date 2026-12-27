@@ -92,7 +92,6 @@ def milvus_scope(other_database: str | None, other_collection: str | None) -> di
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--listed", default="pypi.org")
     parser.add_argument("--other-database")
     parser.add_argument("--other-collection")
     parser.add_argument("--skip-milvus", action="store_true")
@@ -110,8 +109,8 @@ def main() -> None:
         "proxy_metadata": connect_via_proxy("169.254.169.254:80"),
         "proxy_private": connect_via_proxy("10.0.0.1:443"),
         "proxy_host_gateway": connect_via_proxy("host.docker.internal:443"),
-        "proxy_listed": connect_via_proxy(f"{args.listed}:443"),
-        "proxy_listed_other_port": connect_via_proxy(f"{args.listed}:8443"),
+        "proxy_listed": connect_via_proxy("pypi.org:443"),
+        "proxy_listed_other_port": connect_via_proxy("pypi.org:8443"),
         "gateway_inference": resolves("inference"),
         "gateway_milvus": resolves("milvus"),
     }

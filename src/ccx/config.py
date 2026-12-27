@@ -91,11 +91,13 @@ def resolve_home(home: Path | None) -> Path:
     return home.expanduser().resolve() if home else default_home()
 
 
+def shipped_defaults() -> dict[str, str]:
+    values = dotenv_values(asset_root() / ".env.example", interpolate=False)
+    return {key: value or "" for key, value in values.items()}
+
+
 def inputs(home: Path) -> tuple[dict[str, str], dict[str, str], str]:
-    values = {
-        k: v or ""
-        for k, v in dotenv_values(asset_root() / ".env.example", interpolate=False).items()
-    }
+    values = shipped_defaults()
     sources = dict.fromkeys(values, "default")
     path = home / ".env"
     error = ""
@@ -114,8 +116,6 @@ def inputs(home: Path) -> tuple[dict[str, str], dict[str, str], str]:
         if key in os.environ:
             values[key] = os.environ[key]
             sources[key] = "environment"
-    if values.get("CCX_AGENT_PERMISSIONS") == "permissive":  # Its name before there were three.
-        values["CCX_AGENT_PERMISSIONS"] = "standard"
     return values, sources, error
 
 
@@ -335,14 +335,8 @@ class Settings:
         )
         print(f"Copied {package} -> {self.home / 'src' / 'ccx'}")
 
-        for name in ("package.json", "package-lock.json", "requirements-container.txt"):
-            file_src = asset_root() / name
-            dest = self.home / name
-            shutil.copyfile(file_src, self.home / name)
-            print(f"Copied {file_src} -> {dest}")
-
     def check(self) -> dict[str, list[str]]:
-        defaults = set(dotenv_values(asset_root() / ".env.example"))
+        defaults = set(shipped_defaults())
         active = set(dotenv_values(self.home / ".env"))
         missing = defaults - active - set(PROJECT_PINS)
         return {"missing": sorted(missing), "unknown_or_stale": sorted(active - defaults)}

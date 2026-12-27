@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -25,7 +26,7 @@ from ccx.permissions import permission_rules
 from ccx.process import Result
 from ccx.project import Project
 from ccx.semantic import ClaudeContext
-from tests.conftest import FakeRunner, StubAgent
+from tests.conftest import FakeRunner, StubAgent, configured
 
 
 def test_guidance_promotes_mcp_tools_and_keeps_safety_rules() -> None:
@@ -117,7 +118,7 @@ def test_delegation_is_limited_unless_full(settings: Settings, project: Project)
     # These tools never request a permission, so only removing their plugin stops them.
     # A repository could switch off the other one, and with it every permission rule.
     assert limited["plugins"] == ["opencode.config.agent", "-opencode.tool.cross-session"]
-    full = Settings(settings.home, {**settings.values, "CCX_AGENT_DELEGATION": "full"})
+    full = configured(settings, CCX_AGENT_DELEGATION="full")
     assert set(managed_config(full)) == {"$schema", "plugins", "policies", "agents"}
     # A repository's config overrides opencode.json, so the limits must not live only there.
     assert not {"automations", "experimental"} & set(opencode_config(settings, project, {}, {}))
@@ -133,26 +134,28 @@ def test_managed_settings_are_mounted_for_opencode_only(
         managed = state / "agent/managed"
         expected = ["--mount", f"type=bind,src={managed},dst=/etc/opencode,readonly"]
         assert docker.managed_mounts(state) == (expected if name == "opencode" else [])
-        docker.ensure(project, state)
+        docker.ensure(project, state, aliases=[])
         created = [c for c in runner.calls if c[:3] == ["docker", "run", "-d"]][-1]
         assert (expected[1] in created) == (name == "opencode")
 
 
-@pytest.mark.parametrize(
-    "change", [{"CCX_AGENT_DELEGATION": "full"}, {"CCX_AGENT_PERMISSIONS": "strict"}]
-)
-def test_agent_rules_change_the_stack_hash(
-    settings: Settings, project: Project, runner: FakeRunner, change: dict[str, str]
-) -> None:
-    state = settings.home / "state"
-    hashes = []
-    for values in ({}, change):
-        current = Settings(settings.home, {**settings.values, **values})
-        write_project_files(current, project, state, {}, {})
-        hashes.append(
-            Docker(current, runner).stack_hash(project, state, state, state, (), log_dir=None)
-        )
-    assert hashes[0] != hashes[1]
+def test_gitignore_keeps_the_lines_of_the_user(settings: Settings, project: Project) -> None:
+    ignore = project.path / ".gitignore"
+    ignore.write_text("node_modules/\n*.log")
+    write_project_files(settings, project, settings.home / "state", {}, {})
+    text = ignore.read_text()
+    assert text.startswith("node_modules/\n*.log\n") and "graphify-out/" in text
+    write_project_files(settings, project, settings.home / "state", {}, {})
+    assert ignore.read_text() == text
+
+
+def test_gitignore_symlink_is_refused(settings: Settings, project: Project, tmp_path: Path) -> None:
+    target = tmp_path / "outside"
+    target.write_text("keep\n")
+    (project.path / ".gitignore").symlink_to(target)
+    with pytest.raises(CcxError, match="symlink .gitignore"):
+        write_project_files(settings, project, settings.home / "state", {}, {})
+    assert target.read_text() == "keep\n"
 
 
 def test_no_graph_means_no_server(settings: Settings, project: Project) -> None:
@@ -165,14 +168,11 @@ def test_no_graph_means_no_server(settings: Settings, project: Project) -> None:
 def test_generated_files_do_not_embed_keys(
     settings: Settings, project: Project, tmp_path: Path
 ) -> None:
-    configured = Settings(
-        settings.home,
-        {**settings.values, "INFERENCE_API_KEY": "secret-one", "EMBEDDING_API_KEY": "secret-two"},
-    )
-    configured.values["SAME_EMBEDDING_COSINE"] = "0.97"
-    configured.values["INFERENCE_MODEL"] = "m"
+    current = configured(settings, INFERENCE_API_KEY="secret-one", EMBEDDING_API_KEY="secret-two")
+    current.values["SAME_EMBEDDING_COSINE"] = "0.97"
+    current.values["INFERENCE_MODEL"] = "m"
     state = tmp_path / "state"
-    write_project_files(configured, project, state, {}, {})
+    write_project_files(current, project, state, {}, {})
     config = (state / "agent/opencode.json").read_text()
     runtime = (state / "runtime.env").read_text()
     for text in (config, runtime):
@@ -193,7 +193,7 @@ def test_generated_files_do_not_embed_keys(
     assert (state / "agent/opencode/skills/ccx-context/SKILL.md").exists()
     assert (state / "agent/opencode/plugins/ccx-context.js").exists()
     before = (project.path / ".gitignore").read_text()
-    write_project_files(configured, project, state, {}, {})
+    write_project_files(current, project, state, {}, {})
     assert (project.path / ".gitignore").read_text() == before
 
 
@@ -217,10 +217,7 @@ def test_proxy_and_outbound_settings(settings: Settings, project: Project, tmp_p
 def test_local_and_remote_agent_config_are_identical(
     settings: Settings, project: Project, tmp_path: Path
 ) -> None:
-    remote = Settings(
-        settings.home,
-        {**settings.values, "SIDECAR_MODE": "remote", "MILVUS_REMOTE_ADDRESS": "milvus.corp:443"},
-    )
+    remote = configured(settings, SIDECAR_MODE="remote", MILVUS_REMOTE_ADDRESS="milvus.corp:443")
     remote.validate_isolation()
     outputs = []
     for index, current in enumerate((settings, remote)):
@@ -232,69 +229,12 @@ def test_local_and_remote_agent_config_are_identical(
     assert outputs[0] == outputs[1]
 
 
-def test_legacy_opencode_files_are_removed(
-    settings: Settings, project: Project, tmp_path: Path
-) -> None:
-    skill = project.path / ".opencode/skills/ccx-context/SKILL.md"
-    plugin = project.path / ".opencode/plugins/ccx-context.js"
-    own = project.path / ".opencode/plugins/team.js"
-    skill.parent.mkdir(parents=True)
-    plugin.parent.mkdir(parents=True)
-    skill.write_text("---\nname: ccx-context\n---\n")
-    plugin.write_text("export const CcxContext = async () => ({});\n")
-    own.write_text("export const Team = 1;\n")
-    write_project_files(settings, project, tmp_path / "state", {}, {})
-    assert not skill.exists() and not plugin.exists()
-    assert own.exists()
-
-
-def test_legacy_cleanup_ignores_symlink(
-    settings: Settings, project: Project, tmp_path: Path
-) -> None:
-    elsewhere = tmp_path / "elsewhere"
-    (elsewhere / "plugins").mkdir(parents=True)
-    target = elsewhere / "plugins/ccx-context.js"
-    target.write_text("export const CcxContext = 1;\n")
-    (project.path / ".opencode").symlink_to(elsewhere, target_is_directory=True)
-    write_project_files(settings, project, tmp_path / "state", {}, {})
-    assert target.exists()
-
-
-def test_legacy_plugin_define_format_is_removed(
-    settings: Settings, project: Project, tmp_path: Path
-) -> None:
-    plugin = project.path / ".opencode/plugins/ccx-context.js"
-    own = project.path / ".opencode/plugins/team.js"
-    plugin.parent.mkdir(parents=True)
-    plugin.write_text(
-        'import { Plugin } from "@opencode/plugin"\n'
-        "\n"
-        "export default Plugin.define({\n"
-        '  id: "ccx-context",\n'
-        "  async setup(ctx) {\n"
-        '    ctx.session.hook("context", () => {})\n'
-        "  }\n"
-        "})\n"
-    )
-    own.write_text("export const Team = 1;\n")
-    write_project_files(settings, project, tmp_path / "state", {}, {})
-    assert not plugin.exists()
-    assert own.exists() and own.read_text() == "export const Team = 1;\n"
-
-
 def test_uv_settings_forwarded_to_container(
     settings: Settings, project: Project, tmp_path: Path
 ) -> None:
-    configured = Settings(
-        settings.home,
-        {
-            **settings.values,
-            "UV_HTTP_TIMEOUT": "600",
-            "UV_CONCURRENT_DOWNLOADS": "1",
-        },
-    )
+    current = configured(settings, UV_HTTP_TIMEOUT="600", UV_CONCURRENT_DOWNLOADS="1")
     state = tmp_path / "state"
-    write_project_files(configured, project, state, {}, {})
+    write_project_files(current, project, state, {}, {})
     values = dict(line.split("=", 1) for line in (state / "runtime.env").read_text().splitlines())
     assert values["UV_HTTP_TIMEOUT"] == "600"
     assert values["UV_CONCURRENT_DOWNLOADS"] == "1"
@@ -306,10 +246,13 @@ def test_uv_settings_forwarded_to_container(
     assert "UV_HTTP_RETRIES" not in values  # Not available in pinned uv 0.6.14.
 
 
-def ensure(settings: Settings, project: Project, runner: FakeRunner, state: Path) -> Docker:
+def ensure(
+    settings: Settings, project: Project, runner: FakeRunner, state: Path, **options: Any
+) -> Docker:
     docker = Docker(settings, runner)
     docker.settle = 0
-    docker.ensure(project, state, aliases=["inference", "embedding", "milvus", "team-svc"])
+    aliases = ["inference", "embedding", "milvus", "team-svc"]
+    docker.ensure(project, state, **{"aliases": aliases, **options})
     return docker
 
 
@@ -335,6 +278,42 @@ def test_build_refuses_root(
     with pytest.raises(CcxError, match="non-root host user"):
         Docker(settings, runner).build()
     assert runner.calls == []
+
+
+def test_build_maps_the_host_user(
+    settings: Settings, runner: FakeRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(os, "getuid", lambda: 1234)
+    monkeypatch.setattr(os, "getgid", lambda: 2345)
+    settings.initialize()
+    docker = Docker(settings, runner)
+    docker.build()  # The image exists.
+    assert [c[:3] for c in runner.calls] == [["docker", "image", "inspect"]]
+    docker.build(rebuild=True)
+    build = runner.calls[-1]
+    assert build[:4] == ["docker", "build", "-t", docker.image_tag()]
+    assert build[-1] == str(settings.home)
+    arguments = {build[i + 1] for i, a in enumerate(build) if a == "--build-arg"}
+    pins = ("OPENCODE_IMAGE", "GRAPHIFY_VERSION", "CLAUDE_CONTEXT_VERSION")
+    assert arguments == {
+        "CCX_UID=1234",
+        "CCX_GID=2345",
+        *(f"{key}={settings.get(key)}" for key in pins),
+    }
+
+
+def test_missing_image_is_built(settings: Settings) -> None:
+    class NoImage(FakeRunner):
+        def run(self, args: Any, **kwargs: Any) -> Result:
+            result = super().run(args, **kwargs)
+            if list(args[:3]) == ["docker", "image", "inspect"]:
+                raise CcxError("No such image")
+            return result
+
+    settings.initialize()
+    runner = NoImage()
+    Docker(settings, runner).build()
+    assert [c[1] for c in runner.calls] == ["image", "build"]
 
 
 def test_docker_command_isolated(
@@ -385,7 +364,7 @@ def test_git_hooks_mounted_read_only(
         src = project.path / ".git" / name
         assert f"type=bind,src={src},dst={project.mount}/.git/{name},readonly" in run
     runner.calls.clear()
-    off = Settings(settings.home, {**settings.values, "CCX_PROTECT_GIT_HOOKS": "false"})
+    off = configured(settings, CCX_PROTECT_GIT_HOOKS="false")
     ensure(off, project, runner, tmp_path)
     run = command(runner, ["docker", "run"], project.container)
     assert not any(".git/hooks" in argument for argument in run)
@@ -422,6 +401,13 @@ def test_proxy_and_gateway_containers(
     assert ["docker", "network", "connect", "ccx-egress", project.proxy] in connects
     assert ["docker", "network", "connect", "context-net", project.gateway] in connects
     assert ["docker", "network", "connect", "context-net", project.proxy] not in connects
+    for source, target in (("squid", "/etc/ccx-proxy"), ("gateway", "/etc/ccx-gateway")):
+        mount = f"type=bind,src={tmp_path / 'proxy' / source},dst={target},readonly"
+        assert mount in (proxy if source == "squid" else gateway)
+    # Docker.remove finds the containers by these labels.
+    for args in (proxy, gateway, command(runner, ["docker", "run"], project.container)):
+        labels = {args[i + 1] for i, a in enumerate(args) if a == "--label"}
+        assert {"ccx.managed=true", f"ccx.slug={project.slug}"} <= labels
     # Logging is off by default: no log mount on any container.
     assert not any("/var/log/ccx" in a for a in proxy)
 
@@ -429,9 +415,7 @@ def test_proxy_and_gateway_containers(
 def test_proxy_log_mount_only_on_proxy(
     settings: Settings, project: Project, runner: FakeRunner, tmp_path: Path
 ) -> None:
-    docker = Docker(settings, runner)
-    docker.settle = 0
-    docker.ensure(project, tmp_path, log_dir=tmp_path / "logs")
+    ensure(settings, project, runner, tmp_path, log_dir=tmp_path / "logs")
     proxy = command(runner, ["docker", "create"], project.proxy)
     assert f"type=bind,src={tmp_path / 'logs'},dst=/var/log/ccx" in proxy
     for other in (
@@ -444,10 +428,7 @@ def test_proxy_log_mount_only_on_proxy(
 def test_remote_gateway_skips_platform_network(
     settings: Settings, project: Project, runner: FakeRunner, tmp_path: Path
 ) -> None:
-    remote = Settings(
-        settings.home,
-        {**settings.values, "SIDECAR_MODE": "remote", "MILVUS_REMOTE_ADDRESS": "m.corp:443"},
-    )
+    remote = configured(settings, SIDECAR_MODE="remote", MILVUS_REMOTE_ADDRESS="m.corp:443")
     ensure(remote, project, runner, tmp_path)
     assert ["docker", "network", "connect", "context-net", project.gateway] not in runner.calls
 
@@ -490,8 +471,15 @@ class StackReuseRunner(FakeRunner):
 
 def stack_state(tmp_path: Path) -> Path:
     state = tmp_path / "state"
-    state.mkdir(parents=True)
-    (state / "runtime.env").write_text("PROJECT_DIR=/workspace/sample\n")
+    for name in (
+        "runtime.env",
+        "proxy/squid/squid.conf",
+        "proxy/gateway/nginx.conf",
+        "agent/managed/opencode.json",
+    ):
+        path = state / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("first")
     return state
 
 
@@ -520,275 +508,157 @@ def test_ensure_reuses_untouched_stack(
     assert {"hash", "image", "updated"} <= set(stack)
     assert stack["image"] == Docker(settings, runner).image_tag()
     assert lifecycle_calls(runner), "the first open takes the full lifecycle path"
+    # Every open copies the generated config into the agent container again.
+    target = "/home/ccx/.config/ccx-opencode"
+    enter = ["docker", "exec", "--workdir", project.mount, project.container]
+    seed = [
+        [*enter, "rm", "-rf", target],
+        [*enter, "mkdir", "-p", target],
+        [*enter, "cp", "-a", "/ccx-config/opencode/.", target],
+        [*enter, "python", "-m", "ccx.runtime.prepare_home"],
+    ]
+    assert runner.calls[-len(seed) :] == seed
     runner.calls.clear()
     ensure(settings, project, runner, state)
     # Nothing that shapes the stack changed and all three containers run:
     # no remove, network, create or run command at all.
     assert lifecycle_calls(runner) == []
-    # The config re-seed and prepare_home still run on every open.
-    target = "/home/ccx/.config/ccx-opencode"
-    execs = [c[5:] for c in runner.calls if c[:2] == ["docker", "exec"]]
-    assert execs == [
-        ["rm", "-rf", target],
-        ["mkdir", "-p", target],
-        ["cp", "-a", "/ccx-config/opencode/.", target],
-        ["python", "-m", "ccx.runtime.prepare_home"],
-    ]
-    for c in runner.calls:
-        if c[:2] == ["docker", "exec"]:
-            assert c[2:5] == ["--workdir", project.mount, project.container]
+    assert [c for c in runner.calls if c[:2] == ["docker", "exec"]] == seed
 
 
-def test_ensure_rebuilds_when_a_hashed_input_drifts(
-    settings: Settings, project: Project, tmp_path: Path
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"CCX_PROXY_IMAGE": "ubuntu/squid:7.2-26.04@sha256:" + "0" * 64},
+        {"CCX_GATEWAY_IMAGE": "nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:" + "1" * 64},
+        {"CCX_MEMORY": "16g"},
+        {"CCX_CPUS": "8"},
+        {"CCX_PIDS_LIMIT": "2048"},
+        {"CCX_AGENT_PERMISSIONS": "strict"},
+        {"CCX_AGENT_DELEGATION": "full"},
+        {"CCX_START_AGENT": "build"},
+        {"CCX_PROXY_LOG": "on"},
+        {"SIDECAR_MODE": "remote", "MILVUS_REMOTE_ADDRESS": "m.corp:443"},
+        {"file": "state/runtime.env"},
+        {"file": "state/proxy/squid/squid.conf"},
+        {"file": "state/proxy/gateway/nginx.conf"},
+        {"file": "state/agent/managed/opencode.json"},
+        {"file": "home/agents/reviewer.md"},
+        {"aliases": ["inference", "embedding", "milvus", "team-svc", "team-db"]},
+        {"log_dir": Path("/var/log/project")},
+    ],
+    ids=lambda change: str(change.get("file") or next(iter(change))),
+)
+def test_changed_input_recreates_the_containers(
+    settings: Settings, project: Project, tmp_path: Path, change: dict[str, Any]
 ) -> None:
     runner = StackReuseRunner()
     state = stack_state(tmp_path)
     ensure(settings, project, runner, state)
     first = json.loads((state / "stack.json").read_text())
     running_stack(runner, project)
-    (state / "runtime.env").write_text("PROJECT_DIR=/workspace/sample\nDRIFT=1\n")
+    if file := change.get("file"):
+        path = tmp_path / file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("changed")
+    options = {key: value for key, value in change.items() if key in ("aliases", "log_dir")}
+    values = {key: value for key, value in change.items() if key.isupper()}
+    assert all(value != settings.get(key) for key, value in values.items())
     runner.calls.clear()
-    ensure(settings, project, runner, state)
+    ensure(configured(settings, **values), project, runner, state, **options)
     assert lifecycle_calls(runner)
     stack = json.loads((state / "stack.json").read_text())
     assert stack["hash"] != first["hash"]
     assert stack["image"] == first["image"]
 
 
-def test_ensure_rebuilds_when_a_container_is_stopped(
-    settings: Settings, project: Project, tmp_path: Path
+@pytest.mark.parametrize("problem", ["agent", "proxy", "gateway", "missing", "not an object"])
+def test_unusable_stack_is_recreated(
+    settings: Settings, project: Project, tmp_path: Path, problem: str
 ) -> None:
     runner = StackReuseRunner()
     state = stack_state(tmp_path)
     ensure(settings, project, runner, state)
-    first = json.loads((state / "stack.json").read_text())["hash"]
+    record = state / "stack.json"
+    first = json.loads(record.read_text())["hash"]
     running_stack(runner, project)
-    runner.stopped.add(project.proxy)  # Inputs unchanged, but the proxy died.
+    if problem == "missing":
+        record.unlink()
+    elif problem == "not an object":
+        record.write_text('["not", "an", "object"]\n')
+    else:
+        names = {"agent": project.container, "proxy": project.proxy, "gateway": project.gateway}
+        runner.stopped.add(names[problem])
+        record.write_text(json.dumps({"hash": first}))
     runner.calls.clear()
     ensure(settings, project, runner, state)
     assert lifecycle_calls(runner)
-    # The record is rewritten with the same hash: only the containers changed.
-    assert json.loads((state / "stack.json").read_text())["hash"] == first
+    # The inputs are the same, so the hash is too. The record was written again.
+    stack = json.loads(record.read_text())
+    assert stack["hash"] == first and {"image", "updated"} <= set(stack)
 
 
-def test_ensure_rebuilds_when_stack_json_is_missing(
-    settings: Settings, project: Project, tmp_path: Path
-) -> None:
-    runner = StackReuseRunner()
-    state = stack_state(tmp_path)
-    ensure(settings, project, runner, state)
-    first = json.loads((state / "stack.json").read_text())["hash"]
-    (state / "stack.json").unlink()
-    running_stack(runner, project)
-    runner.calls.clear()
-    ensure(settings, project, runner, state)
-    assert lifecycle_calls(runner)
-    stack = json.loads((state / "stack.json").read_text())
-    assert stack["hash"] == first  # Same inputs, but the record was gone.
+class RemovalRunner(FakeRunner):
+    """Docker for the Docker.remove tests.
 
-
-def drift_settings(settings: Settings, **values: str) -> Settings:
-    """A Settings copy whose only change is `values`, never equal to the current value."""
-    for key, value in values.items():
-        assert value != settings.get(key), f"drift value for {key} equals the current setting"
-    return Settings(settings.home, {**settings.values, **values})
-
-
-@pytest.mark.parametrize(
-    ("key", "drift"),
-    [
-        ("CCX_PROXY_IMAGE", "ubuntu/squid:7.2-26.04@sha256:" + "0" * 64),
-        ("CCX_GATEWAY_IMAGE", "nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:" + "1" * 64),
-    ],
-)
-def test_ensure_rebuilds_when_a_sidecar_image_pin_drifts(
-    settings: Settings, project: Project, tmp_path: Path, key: str, drift: str
-) -> None:
-    runner = StackReuseRunner()
-    state = stack_state(tmp_path)
-    ensure(settings, project, runner, state)
-    first = json.loads((state / "stack.json").read_text())["hash"]
-    running_stack(runner, project)
-    runner.calls.clear()
-    ensure(drift_settings(settings, **{key: drift}), project, runner, state)
-    assert lifecycle_calls(runner)
-    stack = json.loads((state / "stack.json").read_text())
-    assert stack["hash"] != first
-    assert stack["image"] == Docker(settings, runner).image_tag()  # The agent image is unchanged.
-
-
-@pytest.mark.parametrize(
-    ("key", "drift"),
-    [("CCX_MEMORY", "16g"), ("CCX_CPUS", "8"), ("CCX_PIDS_LIMIT", "2048")],
-)
-def test_ensure_rebuilds_when_a_resource_limit_drifts(
-    settings: Settings, project: Project, tmp_path: Path, key: str, drift: str
-) -> None:
-    runner = StackReuseRunner()
-    state = stack_state(tmp_path)
-    ensure(settings, project, runner, state)
-    first = json.loads((state / "stack.json").read_text())["hash"]
-    running_stack(runner, project)
-    runner.calls.clear()
-    ensure(drift_settings(settings, **{key: drift}), project, runner, state)
-    assert lifecycle_calls(runner)
-    assert json.loads((state / "stack.json").read_text())["hash"] != first
-
-
-def test_ensure_rebuilds_when_a_gateway_alias_drifts(
-    settings: Settings, project: Project, tmp_path: Path
-) -> None:
-    runner = StackReuseRunner()
-    state = stack_state(tmp_path)
-    ensure(settings, project, runner, state)
-    first = json.loads((state / "stack.json").read_text())["hash"]
-    running_stack(runner, project)
-    runner.calls.clear()
-    # The helper pins the four aliases; the second open resolves a fifth one.
-    docker = Docker(settings, runner)
-    docker.settle = 0
-    docker.ensure(
-        project, state, aliases=["inference", "embedding", "milvus", "team-svc", "team-db"]
-    )
-    assert lifecycle_calls(runner)
-    assert json.loads((state / "stack.json").read_text())["hash"] != first
-
-
-def test_ensure_rebuilds_when_shared_agents_drift(
-    settings: Settings, project: Project, tmp_path: Path
-) -> None:
-    runner = StackReuseRunner()
-    state = stack_state(tmp_path)
-    ensure(settings, project, runner, state)
-    first = json.loads((state / "stack.json").read_text())["hash"]
-    running_stack(runner, project)
-    agents = settings.home / "agents"
-    agents.mkdir(parents=True)
-    (agents / "reviewer.md").write_text("# reviewer\n")
-    runner.calls.clear()
-    ensure(settings, project, runner, state)
-    assert lifecycle_calls(runner)
-    assert json.loads((state / "stack.json").read_text())["hash"] != first
-
-
-def test_ensure_rebuilds_when_the_log_dir_drifts(
-    settings: Settings, project: Project, tmp_path: Path
-) -> None:
-    runner = StackReuseRunner()
-    state = stack_state(tmp_path)
-    ensure(settings, project, runner, state)  # First open: no log directory.
-    first = json.loads((state / "stack.json").read_text())["hash"]
-    running_stack(runner, project)
-    log_dir = tmp_path / "logs"
-    log_dir.mkdir()
-    runner.calls.clear()
-    docker = Docker(settings, runner)
-    docker.settle = 0
-    docker.ensure(
-        project, state, aliases=["inference", "embedding", "milvus", "team-svc"], log_dir=log_dir
-    )
-    assert lifecycle_calls(runner)
-    assert json.loads((state / "stack.json").read_text())["hash"] != first
-    # The rebuilt proxy really carries the new log mount.
-    proxy = command(runner, ["docker", "create"], project.proxy)
-    assert f"type=bind,src={log_dir},dst=/var/log/ccx" in proxy
-
-
-def test_ensure_rebuilds_when_stack_json_is_not_an_object(
-    settings: Settings, project: Project, tmp_path: Path
-) -> None:
-    runner = StackReuseRunner()
-    state = stack_state(tmp_path)
-    ensure(settings, project, runner, state)
-    first = json.loads((state / "stack.json").read_text())["hash"]
-    (state / "stack.json").write_text('["not", "an", "object"]\n')
-    running_stack(runner, project)
-    runner.calls.clear()
-    ensure(settings, project, runner, state)
-    assert lifecycle_calls(runner)
-    stack = json.loads((state / "stack.json").read_text())
-    assert isinstance(stack, dict)  # Rewritten as an object, not copied back as a list.
-    assert stack["hash"] == first  # Same inputs, but the record was unusable.
-    assert {"hash", "image", "updated"} <= set(stack)
-
-
-class RemovalScript(FakeRunner):
-    """Scripted FakeRunner for Docker.remove tests.
-
-    Every `docker ps` call consumes one entry of `ps_answers` (the label and
-    name lookups each count); the last entry repeats once the list is used up.
-    `rm_error` and `network_error` make `docker rm -f` and `docker network rm`
-    fail with that daemon message; `network_name` is what `network ls` reports.
+    Each `docker ps` uses one entry of `ps_answers`; the last one repeats. `errors` maps the
+    second word of a command, "rm" or "network", to the message its removal fails with.
     """
 
-    def __init__(
-        self,
-        ps_answers: list[str],
-        *,
-        rm_error: str | None = None,
-        network_name: str | None = None,
-        network_error: str | None = None,
-    ) -> None:
+    def __init__(self, project: Project, ps_answers: list[str], **errors: str) -> None:
         super().__init__()
-        self.ps_answers = ps_answers or [""]
-        self.rm_error = rm_error
-        self.network_name = network_name
-        self.network_error = network_error
-        self.ps_index = 0
+        self.network, self.ps_answers, self.errors = project.network, ps_answers, errors
 
     def run(self, args: Any, **kwargs: Any) -> Result:
-        self.calls.append(list(args))
-        self.environments.append(kwargs.get("env"))
-        if list(args[:2]) == ["docker", "ps"]:
-            answer = self.ps_answers[min(self.ps_index, len(self.ps_answers) - 1)]
-            self.ps_index += 1
-            return Result(stdout=answer)
-        if list(args[:3]) == ["docker", "rm", "-f"] and self.rm_error is not None:
-            raise CcxError(f"docker failed (exit 1): {self.rm_error}")
-        if list(args[:3]) == ["docker", "network", "ls"]:
-            return Result(stdout=f"{self.network_name}\n" if self.network_name else "")
-        if list(args[:3]) == ["docker", "network", "rm"] and self.network_error is not None:
-            raise CcxError(f"docker failed (exit 1): {self.network_error}")
+        super().run(args, **kwargs)
+        if args[1] == "ps":
+            answers = self.ps_answers
+            return Result(stdout=answers.pop(0) if len(answers) > 1 else answers[0])
+        if args[1:3] == ["network", "ls"]:
+            return Result(stdout=f"{self.network}\n")
+        if args[1] in self.errors:
+            raise CcxError(f"docker failed (exit 1): {self.errors[args[1]]}")
         return self.response
 
 
 def test_remove_cleans_project_resources(settings: Settings, project: Project) -> None:
-    runner = RemovalScript(["abc123\n", "abc123\n", ""], network_name=project.network)
+    runner = RemovalRunner(project, ["abc123\ndef456\n", ""])
     Docker(settings, runner).remove(project)
-    # Label and name lookups resolve to the same id; dedup keeps a single rm.
-    rm = [c for c in runner.calls if c[:3] == ["docker", "rm", "-f"]]
-    assert rm == [["docker", "rm", "-f", "abc123"]]
-    # The name fallback anchors on the container name; the volume is never touched.
-    assert any(f"name=^/{project.container}$" in c for c in runner.calls)
-    assert project.volume not in rm[0]
-    assert ["docker", "network", "rm", project.network] in runner.calls
+    find = ["docker", "ps", "-aq", "--filter", "label=ccx.managed=true"]
+    find += ["--filter", f"label=ccx.slug={project.slug}"]
+    assert [c for c in runner.calls if c[:3] != ["docker", "network", "ls"]] == [
+        find,
+        ["docker", "rm", "-f", "abc123"],
+        ["docker", "rm", "-f", "def456"],
+        find,
+        ["docker", "network", "rm", project.network],
+    ]
+    assert not any(project.volume in argument for call in runner.calls for argument in call)
 
 
-def test_remove_tolerates_already_in_progress(settings: Settings, project: Project) -> None:
-    """A container the daemon is already removing must not fail the exit."""
-    runner = RemovalScript(
-        ["abc123\n", "", ""],
-        rm_error="Error response from daemon: removal of container abc123 is already in progress",
-    )
-    Docker(settings, runner).remove(project)
-    assert ["docker", "rm", "-f", "abc123"] in runner.calls
-
-
-def test_remove_tolerates_no_such_container(settings: Settings, project: Project) -> None:
-    """A container that vanished between lookup and rm must not fail the exit."""
-    runner = RemovalScript(
-        ["dead123\n", "", ""],
-        rm_error="Error response from daemon: No such container: dead123",
-    )
-    Docker(settings, runner).remove(project)
-    assert ["docker", "rm", "-f", "dead123"] in runner.calls
-
-
-def test_remove_raises_unexpected_docker_error(settings: Settings, project: Project) -> None:
-    runner = RemovalScript(["abc123\n", "", ""], rm_error="permission denied")
-    with pytest.raises(CcxError, match="permission denied"):
+@pytest.mark.parametrize(
+    ("command", "message", "tolerated"),
+    [
+        ("rm", "Error response from daemon: No such container: abc123", True),
+        ("rm", "removal of container abc123 is already in progress", True),
+        ("rm", "permission denied", False),
+        ("network", "Error response from daemon: network ccx-x-int not found", True),
+        ("network", "Error response from daemon: no such network: ccx-x-int", True),
+        ("network", "permission denied", False),
+    ],
+)
+def test_remove_tolerates_only_what_is_already_gone(
+    settings: Settings, project: Project, command: str, message: str, tolerated: bool
+) -> None:
+    runner = RemovalRunner(project, ["abc123\n", ""], **{command: message})
+    remove = {"rm": ["rm", "-f", "abc123"], "network": ["network", "rm", project.network]}
+    if tolerated:
         Docker(settings, runner).remove(project)
+        assert runner.calls[-1] == ["docker", "network", "rm", project.network]
+    else:
+        with pytest.raises(CcxError, match=message):
+            Docker(settings, runner).remove(project)
+    assert ["docker", *remove[command]] in runner.calls
 
 
 def test_remove_polls_until_container_is_gone(
@@ -798,13 +668,9 @@ def test_remove_polls_until_container_is_gone(
     re-checks until the daemon confirms it is gone."""
     sleeps: list[float] = []
     monkeypatch.setattr("ccx.docker.time.sleep", sleeps.append)
-    runner = RemovalScript(["abc123\n", "abc123\n", "abc123\n", ""])
+    runner = RemovalRunner(project, ["abc123\n", "abc123\n", ""])
     Docker(settings, runner).remove(project)
-    assert [c for c in runner.calls if c[:3] == ["docker", "rm", "-f"]] == [
-        ["docker", "rm", "-f", "abc123"]
-    ]
-    # Initial lookups (2), a first poll that still sees it (2), an empty second poll (2).
-    assert sum(c[:2] == ["docker", "ps"] for c in runner.calls) == 6
+    assert [c[1] for c in runner.calls] == ["ps", "rm", "ps", "ps", "network", "network"]
     assert sleeps == [REMOVAL_POLL_SECONDS]
 
 
@@ -820,40 +686,8 @@ def test_remove_raises_when_removal_times_out(
 
     monkeypatch.setattr("ccx.docker.time.sleep", fake_sleep)
     monkeypatch.setattr("ccx.docker.time.monotonic", lambda: clock[0])
-    runner = RemovalScript(["abc123\n", "abc123\n"])
-    with pytest.raises(CcxError) as excinfo:
-        Docker(settings, runner).remove(project)
-    message = str(excinfo.value)
-    assert "Containers still present" in message and "abc123" in message
-
-
-@pytest.mark.parametrize(
-    "phrase",
-    [
-        "network {network} not found",
-        "no such network: {network}",
-    ],
-)
-def test_remove_tolerates_missing_network(
-    settings: Settings, project: Project, phrase: str
-) -> None:
-    message = f"Error response from daemon: {phrase.format(network=project.network)}"
-    runner = RemovalScript(
-        ["abc123\n", "", ""],
-        network_name=project.network,
-        network_error=message,
-    )
-    Docker(settings, runner).remove(project)
-    assert ["docker", "network", "rm", project.network] in runner.calls
-
-
-def test_remove_raises_unexpected_network_error(settings: Settings, project: Project) -> None:
-    runner = RemovalScript(
-        ["abc123\n", "", ""],
-        network_name=project.network,
-        network_error="permission denied",
-    )
-    with pytest.raises(CcxError, match="permission denied"):
+    runner = RemovalRunner(project, ["abc123\n"])
+    with pytest.raises(CcxError, match="Containers still present.*abc123"):
         Docker(settings, runner).remove(project)
 
 
@@ -919,6 +753,20 @@ def test_graph_build_streams_and_reads_host_status(settings: Settings, project: 
     assert "ccx.runtime.graph_build" in runner.run.call_args.args[0]
 
 
+@pytest.fixture
+def linked(settings: Settings, project: Project) -> Path:
+    """The folder that shared agents are linked into. Two agents are installed."""
+    source = settings.home / "agents"
+    source.mkdir(parents=True)
+    for name in ("a.md", "b.md", "notes.txt"):
+        (source / name).write_text(f"# {name}\n")
+    return project.path / ".opencode/agents"
+
+
+def record_of(state: Path) -> Any:
+    return json.loads((state / "shared-agents.json").read_text())
+
+
 def test_link_shared_agents_missing_source_dir_returns_empty(
     settings: Settings, project: Project, tmp_path: Path
 ) -> None:
@@ -926,141 +774,81 @@ def test_link_shared_agents_missing_source_dir_returns_empty(
     assert not (project.path / ".opencode").exists()
 
 
-def test_link_shared_agents_creates_symlinks_for_md_files_only(
-    settings: Settings, project: Project, tmp_path: Path
+def test_link_and_unlink_shared_agents(
+    settings: Settings, project: Project, tmp_path: Path, linked: Path
 ) -> None:
-    source_dir = settings.home / "agents"
-    source_dir.mkdir(parents=True)
-    (source_dir / "reviewer.md").write_text("# reviewer\n")
-    (source_dir / "summarizer.md").write_text("# summarizer\n")
-    (source_dir / "notes.txt").write_text("# notes\n")
-
     state = tmp_path / "state"
     created = link_shared_agents(settings, project, state)
-
-    target_dir = project.path / ".opencode" / "agents"
-    assert [p.name for p in created] == ["reviewer.md", "summarizer.md"]
-    for name in ("reviewer.md", "summarizer.md"):
-        target = target_dir / name
-        assert target.is_symlink()
-        assert target.resolve() == (source_dir / name).resolve()
-    assert not (target_dir / "notes.txt").exists()
-    assert json.loads((state / "shared-agents.json").read_text()) == [
-        "reviewer.md",
-        "summarizer.md",
-    ]
+    assert [p.name for p in created] == ["a.md", "b.md"] == record_of(state)
+    for name in ("a.md", "b.md"):
+        assert (linked / name).is_symlink()
+        assert (linked / name).resolve() == (settings.home / "agents" / name).resolve()
+    assert not (linked / "notes.txt").exists()
+    unlink_shared_agents(settings, project, state)
+    assert list(linked.iterdir()) == []
+    assert not (state / "shared-agents.json").exists()
+    unlink_shared_agents(settings, project, state)  # Without a record, nothing happens.
 
 
 def test_link_shared_agents_skips_conflicting_regular_file(
-    settings: Settings, project: Project, tmp_path: Path
+    settings: Settings, project: Project, tmp_path: Path, linked: Path
 ) -> None:
-    source_dir = settings.home / "agents"
-    source_dir.mkdir(parents=True)
-    (source_dir / "a.md").write_text("# a\n")
-    (source_dir / "b.md").write_text("# b\n")
-
-    target_dir = project.path / ".opencode" / "agents"
-    target_dir.mkdir(parents=True)
-    (target_dir / "a.md").write_text("# user-owned\n")
-
+    linked.mkdir(parents=True)
+    (linked / "a.md").write_text("# user-owned\n")
     created = link_shared_agents(settings, project, tmp_path / "state")
-
-    assert [p.name for p in created] == ["b.md"]
-    assert (target_dir / "a.md").read_text() == "# user-owned\n"
-    assert (target_dir / "b.md").is_symlink()
+    assert [p.name for p in created] == ["b.md"] == record_of(tmp_path / "state")
+    assert (linked / "a.md").read_text() == "# user-owned\n"
 
 
-def test_link_shared_agents_skips_conflicting_symlink(
-    settings: Settings, project: Project, tmp_path: Path
+def test_links_of_an_earlier_session_are_adopted(
+    settings: Settings, project: Project, tmp_path: Path, linked: Path
 ) -> None:
-    source_dir = settings.home / "agents"
-    source_dir.mkdir(parents=True)
-    (source_dir / "a.md").write_text("# a\n")
-    (source_dir / "b.md").write_text("# b\n")
-
-    target_dir = project.path / ".opencode" / "agents"
-    target_dir.mkdir(parents=True)
-    (target_dir / "a.md").symlink_to(source_dir / "a.md")
-
-    created = link_shared_agents(settings, project, tmp_path / "state")
-
-    assert [p.name for p in created] == ["b.md"]
-    assert (target_dir / "a.md").is_symlink()
+    state = tmp_path / "state"
+    linked.mkdir(parents=True)
+    (linked / "a.md").symlink_to(settings.home / "agents/a.md")  # That session was killed.
+    assert [p.name for p in link_shared_agents(settings, project, state)] == ["b.md"]
+    assert record_of(state) == ["a.md", "b.md"]
+    unlink_shared_agents(settings, project, state)
+    assert list(linked.iterdir()) == []
 
 
 def test_link_shared_agents_refuses_symlink_agents_dir(
-    settings: Settings, project: Project, tmp_path: Path
+    settings: Settings, project: Project, tmp_path: Path, linked: Path
 ) -> None:
-    (settings.home / "agents").mkdir(parents=True)
-    (project.path / ".opencode").mkdir()
-    (project.path / ".opencode" / "agents").symlink_to(
-        tmp_path / "elsewhere", target_is_directory=True
-    )
+    linked.parent.mkdir()
+    linked.symlink_to(tmp_path / "elsewhere", target_is_directory=True)
     with pytest.raises(CcxError, match="symlink"):
         link_shared_agents(settings, project, tmp_path / "state")
 
 
-def test_unlink_shared_agents_no_record_is_noop(
-    settings: Settings, project: Project, tmp_path: Path
+def test_unlink_shared_agents_keeps_user_owned_regular_file(
+    settings: Settings, project: Project, tmp_path: Path, linked: Path
 ) -> None:
-    unlink_shared_agents(settings, project, tmp_path / "state")
-
-
-def test_unlink_shared_agents_removes_recorded_symlinks(
-    settings: Settings, project: Project, tmp_path: Path
-) -> None:
-    source_dir = settings.home / "agents"
-    source_dir.mkdir(parents=True)
-    (source_dir / "a.md").write_text("# a\n")
-
     state = tmp_path / "state"
     link_shared_agents(settings, project, state)
-    target = project.path / ".opencode" / "agents" / "a.md"
-    assert target.is_symlink()
-
+    (linked / "a.md").unlink()  # During the session.
+    (linked / "a.md").write_text("# user-owned\n")
     unlink_shared_agents(settings, project, state)
-
-    assert not target.exists()
-    assert not (state / "shared-agents.json").exists()
-
-
-def test_unlink_shared_agents_keeps_user_owned_regular_file(
-    settings: Settings, project: Project, tmp_path: Path
-) -> None:
-    state = tmp_path / "state"
-    state.mkdir(parents=True)
-    (state / "shared-agents.json").write_text(json.dumps(["a.md"]))
-
-    target_dir = project.path / ".opencode" / "agents"
-    target_dir.mkdir(parents=True)
-    (target_dir / "a.md").write_text("# user-owned\n")
-
-    unlink_shared_agents(settings, project, state)
-
-    assert (target_dir / "a.md").read_text() == "# user-owned\n"
+    assert [p.name for p in linked.iterdir()] == ["a.md"]
+    assert (linked / "a.md").read_text() == "# user-owned\n"
     assert not (state / "shared-agents.json").exists()
 
 
 def test_unlink_shared_agents_keeps_other_links(
-    settings: Settings, project: Project, tmp_path: Path
+    settings: Settings, project: Project, tmp_path: Path, linked: Path
 ) -> None:
-    source_dir = settings.home / "agents"
-    source_dir.mkdir(parents=True)
-    for name in ("a.md", "b.md"):
-        (source_dir / name).write_text("# x\n")
     state = tmp_path / "state"
     link_shared_agents(settings, project, state)
-    target_dir = project.path / ".opencode" / "agents"
-    (target_dir / "a.md").unlink()  # After a session that ended with an error.
-    (target_dir / "a.md").symlink_to("../../team/a.md")
+    (linked / "a.md").unlink()  # After a session that ended with an error.
+    (linked / "a.md").symlink_to("../../team/a.md")
 
     assert link_shared_agents(settings, project, state) == []
-    assert json.loads((state / "shared-agents.json").read_text()) == ["b.md"]
-    (target_dir / "b.md").unlink()  # During the session.
-    (target_dir / "b.md").symlink_to("../../team/b.md")
+    assert record_of(state) == ["b.md"]
+    (linked / "b.md").unlink()  # During the session.
+    (linked / "b.md").symlink_to("../../team/b.md")
     unlink_shared_agents(settings, project, state)
 
-    assert {path.name for path in target_dir.iterdir()} == {"a.md", "b.md"}
+    assert {path.name for path in linked.iterdir()} == {"a.md", "b.md"}
 
 
 def test_link_shared_agents_skips_names_without_rules(
@@ -1080,14 +868,16 @@ def test_link_shared_agents_skips_names_without_rules(
 
 
 def test_unlink_shared_agents_tolerates_missing_symlink(
-    settings: Settings, project: Project, tmp_path: Path
+    settings: Settings, project: Project, tmp_path: Path, linked: Path
 ) -> None:
     state = tmp_path / "state"
-    state.mkdir(parents=True)
-    (state / "shared-agents.json").write_text(json.dumps(["gone.md"]))
-
+    link_shared_agents(settings, project, state)
+    (linked / "a.md").unlink()
     unlink_shared_agents(settings, project, state)
-
+    assert not (state / "shared-agents.json").exists() and not list(linked.iterdir())
+    link_shared_agents(settings, project, state)
+    shutil.rmtree(project.path / ".opencode")  # An error here would skip the end of the session.
+    unlink_shared_agents(settings, project, state)
     assert not (state / "shared-agents.json").exists()
 
 

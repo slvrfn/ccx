@@ -4,10 +4,8 @@ import re
 from pathlib import Path
 from typing import Any
 
-from dotenv import dotenv_values
-
 from ccx.assignments import LEVEL, level_for
-from ccx.config import LEVELS, Settings, asset_root, inputs, valid_directory
+from ccx.config import LEVELS, Settings, asset_root, inputs, shipped_defaults, valid_directory
 from ccx.errors import CcxError
 from ccx.project import ProjectStore
 
@@ -60,7 +58,7 @@ def inspect_config(home: Path, target: str) -> dict[str, Any]:
         ]
     )
     settings = {}
-    for key in dotenv_values(asset_root() / ".env.example", interpolate=False):
+    for key in shipped_defaults():
         action = (
             "ccx deps status; review before rebuild"
             if key.endswith(("_VERSION", "_IMAGE"))

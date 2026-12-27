@@ -6,7 +6,6 @@ that project users do not have.
 """
 
 import argparse
-import hashlib
 import json
 import os
 import shutil
@@ -18,6 +17,7 @@ from typing import Any
 from ccx.errors import CcxError
 from ccx.graph.output import IDENTITY, MARKER, require_owned
 from ccx.io import read_json, safe_child, write_json
+from ccx.project import collection_name
 from ccx.runtime.state import (
     embedding_identity,
     embedding_record,
@@ -30,10 +30,6 @@ from ccx.runtime.state import (
     state_dir,
 )
 from ccx.transfer import create_bundle, extract_bundle
-
-
-def collection_name(path: str) -> str:
-    return "code_chunks_" + hashlib.md5(path.encode(), usedforsecurity=False).hexdigest()[:8]
 
 
 def connect() -> None:
@@ -51,6 +47,8 @@ def export(destination: Path) -> None:
         name = collection_name(str(root()))
         if not utility.has_collection(name):
             raise CcxError("No semantic collection to export. Run ccx reindex first.")
+        embedding = embedding_record() or {}
+        recorded_probe(embedding)  # An import would refuse a bundle without it.
         collection = Collection(name)
         collection.flush()
         collection.load()
@@ -90,7 +88,7 @@ def export(destination: Path) -> None:
                 "source_mount": str(root()),
                 "collection": name,
                 "row_count": rows,
-                "embedding": embedding_record() or embedding_identity(),
+                "embedding": embedding,
                 "graphify_version": os.environ["CCX_GRAPH_VERSION"],
                 "claude_context_version": os.environ["CCX_CONTEXT_VERSION"],
             },
@@ -106,17 +104,9 @@ def restore(source: Path) -> None:
         manifest = extract_bundle(source, directory)
         if manifest["claude_context_version"] != os.environ["CCX_CONTEXT_VERSION"]:
             raise CcxError("Claude Context version mismatch; reindex instead of importing.")
-        probe = probe_vector()
         baseline = recorded_probe(manifest["embedding"])
-        if baseline is None:
-            if manifest["embedding"]["model"] != os.environ["EMBEDDING_MODEL"]:
-                raise CcxError("Embedding model mismatch. Use the same model or rebuild.")
-            # Transfers.restore shows this output to the user.
-            print(
-                "Warning: this bundle has no embedding probe, so only the model name and vector "
-                "size were checked. If search results look wrong, run ccx reindex --full."
-            )
-        elif not same_embedding(baseline, probe):
+        probe = probe_vector()
+        if not same_embedding(baseline, probe):
             raise CcxError(
                 f"Embedding mismatch: this endpoint's vectors differ from the bundle's "
                 f"({manifest['embedding'].get('model')}) "
@@ -167,7 +157,6 @@ def restore(source: Path) -> None:
                         path.write_text(
                             path.read_text().replace(manifest["source_mount"], str(root()))
                         )
-                graph.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copytree(graph_source, graph)
                 graph_installed = True
                 write_json(graph / MARKER, IDENTITY)
@@ -188,9 +177,7 @@ def restore(source: Path) -> None:
                     "lastUpdated": stamp,
                 },
             )
-            write_json(
-                state_dir() / "embedding.json", {**embedding_identity(), "probe": baseline or probe}
-            )
+            write_json(state_dir() / "embedding.json", {**embedding_identity(), "probe": baseline})
             write_json(state_dir() / "imported.json", {"first_refresh_requires_full": True})
         except BaseException:
             if utility.has_collection(name):

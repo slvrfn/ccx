@@ -9,7 +9,7 @@ Guidance for reviewing changes to `ccx` (`code-context-cli`). Use this alongside
 ## Module-boundary discipline
 
 - `src/ccx/graph/` must never import Claude Context/semantic modules (documented contract: "No Claude Context dependency is allowed in this package").
-- `src/ccx/semantic.py` and `src/ccx/graph/backend.py` are independent adapters implementing `ContextBackend` (`src/ccx/integrations.py`).
+- `src/ccx/semantic.py` and `src/ccx/graph/backend.py` are independent adapters. Neither may import the other.
 - External commands go through `src/ccx/process.py` (`SubprocessRunner`); never `shell=True`. The one exception is the detached watcher in `watch.py`.
 - Persisted state uses atomic replace (`src/ccx/io.py:atomic_write` / `write_json`).
 - Output paths use `safe_child` (traversal/root/`.git`/`.opencode`/symlink guards).
@@ -44,7 +44,7 @@ Guidance for reviewing changes to `ccx` (`code-context-cli`). Use this alongside
 - Pinned versions in `.env.example` / config: `CLAUDE_CONTEXT_VERSION` (0.1.15), `GRAPHIFY_VERSION` (0.9.83), `OPENCODE_IMAGE`, Milvus/etcd/MinIO/Attu images, and the digest-pinned proxy and gateway images. `scripts/check-pins.py` checks the first three.
 - Changing package versions alone fails the image build; update adapter, locks, image guards, contracts, and tests together.
 - `scripts/check-upstream.mjs` verifies expected exports of the pinned Node adapter.
-- `scripts/lock.sh` regenerates host/runtime/npm dependency locks.
+- `uv.lock` is the only source of Python versions. `scripts/lock.sh` updates it, exports `requirements-container.txt` from it, and regenerates the npm lock. `check-pins.py` fails if the export has a version that is not in `uv.lock`, or lacks a direct dependency.
 
 ## Async/thread boundary
 
@@ -54,8 +54,8 @@ Guidance for reviewing changes to `ccx` (`code-context-cli`). Use this alongside
 
 ## Test conventions
 
-- `tests/conftest.py`: `FakeRunner` captures `docker` command argv + environments; `settings` and `project` fixtures.
-- `test_service_cli.py` mocks `app.semantic.build` / `app.graph.build`; verifies orchestration without Docker.
+- `tests/conftest.py`: `FakeRunner` captures `docker` command argv + environments; `settings`, `project` and `container_env` fixtures.
+- `test_service_cli.py` runs real commands on recorded Docker calls (`Host`), and mocks `app.semantic.build` / `app.graph.build` for orchestration.
 - Integration tests (`test_graphify_integration.py`, `test_semantic_integration.py`) are opt-in. The proxy parser tests skip when their binaries are missing.
 - Run unit suite: `uv run pytest`. Full verification: `./scripts/test.sh`.
 

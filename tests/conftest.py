@@ -20,6 +20,7 @@ from ccx.io import write_json  # noqa: E402
 from ccx.models import Catalog, Model  # noqa: E402
 from ccx.process import Result  # noqa: E402
 from ccx.project import Project  # noqa: E402
+from ccx.transfer import create_bundle  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -89,6 +90,22 @@ class StubAgent:
         return ["stub"]
 
 
+def configured(settings: Settings, **values: str) -> Settings:
+    """The same settings with some values changed."""
+    return Settings(settings.home, {**settings.values, **values})
+
+
+def write_bundle(directory: Path) -> Path:
+    """The smallest export bundle that passes validation."""
+    staging = directory / "stage"
+    write_json(staging / "vectors/schema.json", {"fields": []})
+    (staging / "vectors/rows.jsonl").write_text("")
+    write_json(staging / "graph/graph.json", {"nodes": []})
+    bundle = directory / "bundle.zip"
+    create_bundle(staging, bundle, {"embedding": {"model": "test"}})
+    return bundle
+
+
 class FakeRunner:
     def __init__(self) -> None:
         self.calls: list[list[str]] = []
@@ -109,6 +126,8 @@ class FakeRunner:
         self.environments.append(env)
         if list(args[:2]) == ["docker", "inspect"] and "{{json .State.Running}}" in args:
             return Result(stdout=self.running)
+        if args[1:2] == ["cp"] and ":" in args[2]:
+            Path(args[3]).write_text("bundle")  # Out of the container, as docker cp does.
         return self.response
 
 
@@ -122,6 +141,32 @@ def project(tmp_path: Path) -> Project:
     repo = tmp_path / "sample repo"
     repo.mkdir()
     return Project.from_path(repo)
+
+
+@pytest.fixture
+def container_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The variables of the agent container. Returns the repository that is mounted there."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    for key, value in {
+        "HOME": str(tmp_path / "home"),
+        "CCX_PROJECT_PATH": str(root),
+        "CCX_GRAPH_OUT": "artifacts/graph",
+        "CCX_GRAPH_SEMANTIC": "false",
+        "CCX_GRAPH_VERSION": "0.9.83",
+        "CCX_CONTEXT_VERSION": "0.1.15",
+        "CCX_INFERENCE_BASE_URL": "http://inference/v1",
+        "CCX_INFERENCE_API_KEY": "inference-key",
+        "CCX_INFERENCE_MODEL": "coder",
+        "CCX_INDEX_TIMEOUT": "5",
+        "OPENAI_BASE_URL": "http://embedding/v1",
+        "OPENAI_API_KEY": "embedding-key",
+        "EMBEDDING_MODEL": "embedder",
+        "EMBEDDING_PROVIDER": "OpenAI",
+        "SAME_EMBEDDING_COSINE": "0.99",
+    }.items():
+        monkeypatch.setenv(key, value)
+    return root
 
 
 @pytest.fixture

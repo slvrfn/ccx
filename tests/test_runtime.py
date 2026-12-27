@@ -21,27 +21,9 @@ from ccx.runtime import graph_build, mcp_server, state
 
 
 @pytest.fixture
-def runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    root = tmp_path / "repo"
-    root.mkdir()
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("CCX_PROJECT_PATH", str(root))
-    for key, value in {
-        "CCX_GRAPH_OUT": "artifacts/graph",
-        "CCX_GRAPH_SEMANTIC": "false",
-        "CCX_INFERENCE_BASE_URL": "http://inference/v1",
-        "CCX_INFERENCE_API_KEY": "inference-key",
-        "CCX_INFERENCE_MODEL": "coder",
-        "CCX_INDEX_TIMEOUT": "5",
-        "OPENAI_BASE_URL": "http://embedding/v1",
-        "OPENAI_API_KEY": "embedding-key",
-        "EMBEDDING_MODEL": "embedder",
-        "SAME_EMBEDDING_COSINE": "0.99",
-        "EMBEDDING_PROVIDER": "OpenAI",
-    }.items():
-        monkeypatch.setenv(key, value)
+def runtime(container_env: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     use_vector(monkeypatch, [1.0, 0.0])
-    return root
+    return container_env
 
 
 def use_vector(monkeypatch: pytest.MonkeyPatch, vector: list[float]) -> None:
@@ -51,7 +33,7 @@ def use_vector(monkeypatch: pytest.MonkeyPatch, vector: list[float]) -> None:
 
 
 def record_index(vector: list[float] | None) -> Path:
-    """Write embedding.json as an index build would; None omits the probe."""
+    """Write embedding.json as an index build does. None omits the probe."""
     path = state.state_dir() / "embedding.json"
     extra = {} if vector is None else {"probe": vector}
     write_json(path, {**state.embedding_identity(), **extra})
@@ -71,10 +53,11 @@ def test_runtime_path_fence(runtime: Path) -> None:
 
 
 def test_embedding_change_blocks_search(runtime: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    write_json(state.state_dir() / "embedding.json", state.embedding_identity())
+    record_index([1.0, 0.0])
     monkeypatch.setenv("EMBEDDING_MODEL", "different")
-    with pytest.raises(CcxError, match="changed"):
-        state.validate_embedding()
+    use_vector(monkeypatch, [0.0, 1.0])
+    with pytest.raises(CcxError, match="changed from embedder to different.*reindex --full"):
+        mcp_server.search_code(str(runtime), "question")
 
 
 def test_graph_initial_code_only(runtime: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -83,19 +66,76 @@ def test_graph_initial_code_only(runtime: Path, monkeypatch: pytest.MonkeyPatch)
     graph_build.build()
     args = mock.call_args_list[0].args[0]
     assert "extract" in args and "--code-only" in args
+    assert "--force" not in args  # A build is a full one only on request.
     assert str(runtime / "artifacts/graph") in args
     assert mock.call_args.kwargs["env"]["OPENAI_API_KEY"] == "inference-key"
 
 
-def test_graph_incremental_and_full(runtime: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    claim_output(runtime / "artifacts/graph")
-    write_json(runtime / "artifacts/graph/graph.json", {"nodes": []})
+# What graphify update adds for a Markdown file, and what semantic extraction adds.
+PAGE = {"file_type": "document", "node_kind": "page"}
+IDEA = {"file_type": "document"}
+
+
+@pytest.mark.parametrize(
+    ("full", "semantic", "node", "options"),
+    [
+        (False, False, PAGE, None),
+        (True, False, PAGE, ["--force", "--code-only"]),
+        (True, True, IDEA, ["--force", "--backend", "openai"]),
+        # --force skips Graphify's cache, so every unchanged file would cost a model call.
+        (False, True, IDEA, ["--backend", "openai"]),
+        # The first semantic build after code-only ones must drop their document nodes.
+        (False, True, PAGE, ["--force", "--backend", "openai"]),
+    ],
+)
+def test_existing_graph_is_rebuilt_only_when_needed(
+    runtime: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    full: bool,
+    semantic: bool,
+    node: dict[str, str],
+    options: list[str] | None,
+) -> None:
+    graph = runtime / "artifacts/graph"
+    claim_output(graph)
+    write_json(graph / "graph.json", {"nodes": [{"file_type": "code"}, node]})
+    monkeypatch.setenv("CCX_GRAPH_SEMANTIC", str(semantic).lower())
     mock = Mock(return_value=Result())
     monkeypatch.setattr(SubprocessRunner, "run", mock)
-    graph_build.build()
-    assert mock.call_args.args[0] == ["graphify", "update", str(runtime)]
-    graph_build.build(full=True)
-    assert "--force" in mock.call_args_list[-2].args[0]
+    graph_build.build(full=full)
+    commands = [call.args[0] for call in mock.call_args_list]
+    if options is None:
+        # update accepts no --out, and writes the report itself.
+        assert commands == [["graphify", "update", str(runtime)]]
+        return
+    extract = ["graphify", "extract", str(runtime), "--out", str(graph), "--allow-dedup-shrink"]
+    assert commands[0] == [*extract, *options]
+    report = ["graphify", "cluster-only", str(runtime), "--graph", str(graph / "graph.json")]
+    assert commands[1:] == [[*report, "--no-label"]]
+
+
+def test_graph_commands_refuse_a_folder_of_the_user(
+    runtime: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = runtime / "artifacts/graph/module.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("important")
+    run = Mock()
+    monkeypatch.setattr(SubprocessRunner, "run", run)
+    with pytest.raises(CcxError, match="unmanaged"):
+        graph_build.build(full=True)
+    with pytest.raises(CcxError, match="unmanaged"):
+        runpy.run_module("ccx.runtime.clear_graph", run_name="__main__")
+    run.assert_not_called()
+    assert source.read_text() == "important"
+
+
+def test_clear_graph_deletes_only_the_graph(runtime: Path) -> None:
+    claim_output(runtime / "artifacts/graph")
+    (runtime / "artifacts/other.py").write_text("important")
+    for _ in range(2):  # Nothing is left the second time.
+        runpy.run_module("ccx.runtime.clear_graph", run_name="__main__")
+        assert [p.name for p in (runtime / "artifacts").iterdir()] == ["other.py"]
 
 
 def test_graph_semantic_uses_inference(runtime: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -115,7 +155,16 @@ def test_index_first_build_and_identity(runtime: Path, monkeypatch: pytest.Monke
     monkeypatch.setattr(mcp_server, "run_upstream", mock)
     assert mcp_server.index_codebase(str(runtime)) == "done"
     assert mock.call_args.kwargs["wait"]
-    assert (state.state_dir() / "embedding.json").exists()
+    # Secrets and ccx's own output must never reach the embedding endpoint.
+    assert set(mock.call_args.args[1]["ignorePatterns"]) >= {
+        ".env",
+        ".env.*",
+        "*.pem",
+        "*.key",
+        ".opencode/**",
+        "artifacts/graph/**",
+    }
+    assert json.loads((state.state_dir() / "embedding.json").read_text())["probe"] == [1.0, 0.0]
 
 
 def test_incremental_uses_one_shot_node(runtime: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -136,10 +185,11 @@ def test_import_forces_first_refresh(runtime: Path, monkeypatch: pytest.MonkeyPa
     assert not (state.state_dir() / "imported.json").exists()
 
 
+@pytest.mark.parametrize("status", ["failed", "indexfailed", "sync_failed"])
 def test_failed_increment_requires_explicit_full(
-    runtime: Path, monkeypatch: pytest.MonkeyPatch
+    runtime: Path, monkeypatch: pytest.MonkeyPatch, status: str
 ) -> None:
-    monkeypatch.setattr(mcp_server, "snapshot_status", lambda: {"status": "indexfailed"})
+    monkeypatch.setattr(mcp_server, "snapshot_status", lambda: {"status": status})
     with pytest.raises(CcxError, match="--full"):
         mcp_server.index_codebase(str(runtime))
 
@@ -149,6 +199,19 @@ def test_search_limit_clamped(runtime: Path, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(mcp_server, "run_upstream", mock)
     mcp_server.search_code(str(runtime), "question", limit=1000)
     assert mock.call_args.args[1]["limit"] == 50
+
+
+def test_clear_index_forgets_the_embedding(runtime: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = record_index([1.0, 0.0])
+    monkeypatch.setattr(mcp_server, "run_upstream", Mock(side_effect=CcxError("failed")))
+    with pytest.raises(CcxError, match="failed"):
+        mcp_server.clear_index(str(runtime))
+    assert path.exists()
+    upstream = Mock(return_value="cleared")
+    monkeypatch.setattr(mcp_server, "run_upstream", upstream)
+    assert mcp_server.clear_index(str(runtime)) == "cleared"
+    upstream.assert_called_once_with("clear_index", {"path": str(runtime)})
+    assert not path.exists()
 
 
 def test_status_reports_snapshot(runtime: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -317,17 +380,22 @@ def test_similarity_threshold_is_configurable(
     assert state.embedding_change() is None
 
 
-def test_index_without_probe_compares_names_and_then_records_one(
+def test_index_without_a_probe_needs_a_full_rebuild(
     runtime: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = record_index(None)
+    upstream = Mock(return_value="done")
+    monkeypatch.setattr(mcp_server, "run_upstream", upstream)
+    monkeypatch.setattr(SubprocessRunner, "run", upstream)
     monkeypatch.setattr(mcp_server, "snapshot_status", lambda: {"status": "indexed"})
-    monkeypatch.setattr(SubprocessRunner, "run", Mock(return_value=Result("{}")))
-    mcp_server.index_codebase(str(runtime))
+    with pytest.raises(CcxError, match="no valid embedding probe.*reindex --full"):
+        mcp_server.search_code(str(runtime), "question")
+    with pytest.raises(CcxError, match="no valid embedding probe.*reindex --full"):
+        mcp_server.index_codebase(str(runtime))
+    upstream.assert_not_called()
+    mcp_server.index_codebase(str(runtime), force=True)
     assert json.loads(path.read_text())["probe"] == [1.0, 0.0]
-    record_index(None)
-    monkeypatch.setenv("EMBEDDING_MODEL", "different")
-    assert "embedder to different" in str(state.embedding_change())
+    assert mcp_server.search_code(str(runtime), "question") == "done"
 
 
 def test_incremental_refresh_keeps_the_first_probe(

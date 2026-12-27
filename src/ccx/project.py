@@ -10,6 +10,11 @@ from ccx.errors import CcxError
 from ccx.io import read_json, write_json
 
 
+def collection_name(path: str) -> str:
+    """The Milvus collection that Claude Context 0.1.15 uses for a codebase path."""
+    return "code_chunks_" + hashlib.md5(path.encode(), usedforsecurity=False).hexdigest()[:8]
+
+
 @dataclass(frozen=True)
 class Project:
     path: Path
@@ -62,10 +67,7 @@ class Project:
 
     @property
     def collection(self) -> str:
-        # Claude Context 0.1.15 truncates MD5 to eight hex characters.
-        return (
-            "code_chunks_" + hashlib.md5(self.mount.encode(), usedforsecurity=False).hexdigest()[:8]
-        )
+        return collection_name(self.mount)
 
 
 class ProjectStore:

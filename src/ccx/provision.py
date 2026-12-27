@@ -40,12 +40,6 @@ class Provisioner(Protocol):
     def provision(self, project: Project) -> Credentials: ...
 
 
-class GraphStore(Protocol):
-    """Remote Graphify service. Data is keyed by project slug and needs a per-project token."""
-
-    def token(self, project: Project) -> str: ...
-
-
 class MilvusAdmin:
     """Minimal Milvus REST v2 client over loopback. Never used inside a container."""
 
@@ -171,14 +165,6 @@ class RemoteProvisionerStub:
             "SIDECAR_MODE=remote needs a Provisioner from the remote owner. Install a package "
             "that publishes the 'ccx.provisioners' entry point named 'remote'. "
             "See docs/architecture.md."
-        )
-
-
-class RemoteGraphStoreStub:
-    def token(self, project: Project) -> str:
-        raise CcxError(
-            "A remote Graphify service is not implemented. The remote owner must supply a "
-            "GraphStore that keys data by project slug and issues a per-project token."
         )
 
 

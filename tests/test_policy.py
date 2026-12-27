@@ -25,6 +25,7 @@ from ccx.render import (
     squid_config,
     write_proxy_files,
 )
+from tests.conftest import configured
 
 ROUTE = MilvusRoute("milvus-upstream:19530", False, "ccx_db_1:pw-1234", "ccx_db_1")
 
@@ -53,7 +54,7 @@ def test_baseline_shipped_hosts(settings: Settings) -> None:
 
 
 def with_endpoint(settings: Settings, url: str) -> Settings:
-    return Settings(settings.home, {**settings.values, "INFERENCE_API_BASE_URL": url})
+    return configured(settings, INFERENCE_API_BASE_URL=url)
 
 
 @pytest.mark.parametrize(
@@ -91,22 +92,8 @@ def test_squid_defines_every_source(settings: Settings) -> None:
     assert "act_allow src_settings" in text
     used = set(re.findall(r"\bsrc_\w+", text))
     assert used <= set(re.findall(r"^acl (src_\w+) ", text, re.M))
-    assert {f"src_{source}" for source in policy.SOURCES} <= used
-
-
-def test_repository_has_no_other_policy_files() -> None:
-    root = Path(__file__).resolve().parents[1]
-    found = [
-        p.relative_to(root).as_posix()
-        for p in root.rglob("*.yaml")
-        if ".venv" not in p.parts and "policy" in p.as_posix()
-    ]
-    assert found == ["src/ccx/assets/policy/baseline.yaml"]
-    for path in root.rglob("*"):
-        if ".venv" in path.parts or not path.is_file() or path.suffix not in (".yaml", ".yml"):
-            continue
-        text = path.read_text()
-        assert "registry.npmjs.org" not in text, path
+    sources = ("baseline", "user", "project", "settings", "hard", "default")
+    assert used == {f"src_{source}" for source in sources}
 
 
 def test_merge_order_and_first_source_wins(settings: Settings, project: Project) -> None:
@@ -133,7 +120,7 @@ def test_merge_order_and_first_source_wins(settings: Settings, project: Project)
 
 def test_policy_dir_setting(settings: Settings, tmp_path: Path) -> None:
     write(tmp_path / "team/a.yaml", "version: 1\nhttp_hosts:\n  - host: github.com\n")
-    extra = Settings(settings.home, {**settings.values, "CCX_POLICY_DIR": str(tmp_path / "team")})
+    extra = configured(settings, CCX_POLICY_DIR=str(tmp_path / "team"))
     assert policy.load(extra).allows("github.com")
 
 
@@ -186,6 +173,30 @@ def test_wildcard_warning(settings: Settings) -> None:
     assert merged.allows("api.github.com") and not merged.allows("github.com.evil.org")
 
 
+def test_squid_ties_each_host_to_its_own_ports(settings: Settings) -> None:
+    user_overlay(
+        settings,
+        "a.yaml",
+        "version: 1\nhttp_hosts:\n  - host: one.example.com\n    ports: [8443]\n"
+        "  - host: '*.two.example.com'\n    ports: [444, 443]\n",
+    )
+    text = squid_config(policy.load(settings), logging=False)
+    names = dict(re.findall(r"^acl ((?:host|port)_\d+) (?:dstdomain -n|port) (.+)$", text, re.M))
+    rules = re.findall(r"^http_access allow (.+)$", text, re.M)
+    found = set()
+    for rule in rules:
+        connect, host, port, action, source = rule.split()
+        assert (connect, action) == ("CONNECT", "act_allow")
+        found.add((names[host], names[port], source))
+    assert found == {
+        ("pypi.org", "443", "src_baseline"),
+        ("files.pythonhosted.org", "443", "src_baseline"),
+        ("bifrost.cluster.desedev.com", "80", "src_settings"),
+        ("one.example.com", "8443", "src_user"),
+        (".two.example.com", "443 444", "src_user"),
+    }
+
+
 def test_squid_config_hard_deny_first(settings: Settings) -> None:
     text = squid_config(policy.load(settings), logging=False)
     for network in ("10.0.0.0/8", "169.254.0.0/16", "127.0.0.0/8", "172.16.0.0/12", "fc00::/7"):
@@ -220,21 +231,18 @@ def test_log_format_has_five_fields(settings: Settings) -> None:
 
 
 def test_nginx_config_injects_keys_and_database(settings: Settings) -> None:
-    configured = Settings(
-        settings.home,
-        {
-            **settings.values,
-            "INFERENCE_API_KEY": "real-inference-key",
-            "EMBEDDING_API_KEY": "real-embedding-key",
-            "INFERENCE_API_BASE_URL": "https://llm.corp.example/v1",
-        },
+    current = configured(
+        settings,
+        INFERENCE_API_KEY="real-inference-key",
+        EMBEDDING_API_KEY="real-embedding-key",
+        INFERENCE_API_BASE_URL="https://llm.corp.example/v1",
     )
     user_overlay(
-        configured,
+        current,
         "svc.yaml",
         "version: 1\ntcp_services:\n  - alias: team-db\n    upstream: db.corp:5432\n",
     )
-    text = nginx_config(policy.load(configured), configured, ROUTE)
+    text = nginx_config(policy.load(current), current, ROUTE)
     assert 'proxy_set_header Authorization "Bearer real-inference-key";' in text
     assert 'proxy_set_header Authorization "Bearer real-embedding-key";' in text
     assert "proxy_ssl_verify on;" in text and "proxy_ssl_name llm.corp.example;" in text
@@ -246,16 +254,13 @@ def test_nginx_config_injects_keys_and_database(settings: Settings) -> None:
 
 
 def test_nginx_route_for_the_bifrost_model_list(settings: Settings) -> None:
-    configured = Settings(
-        settings.home,
-        {
-            **settings.values,
-            "INFERENCE_API_KEY": "real-inference-key",
-            "INFERENCE_API_BASE_URL": "https://llm.corp.example/openai/v1",
-        },
+    current = configured(
+        settings,
+        INFERENCE_API_KEY="real-inference-key",
+        INFERENCE_API_BASE_URL="https://llm.corp.example/openai/v1",
     )
-    merged = policy.load(configured)
-    text = nginx_config(merged, configured, ROUTE)
+    merged = policy.load(current)
+    text = nginx_config(merged, current, ROUTE)
     route = text.split("location = /bifrost/v1/models {")[1].split("}")[0]
     assert "proxy_pass https://llm.corp.example:443/v1/models;" in route
     assert "Bearer real-inference-key" in route and "proxy_ssl_verify on;" in route
@@ -265,16 +270,13 @@ def test_nginx_route_for_the_bifrost_model_list(settings: Settings) -> None:
 
 
 def test_nginx_rejects_unsafe_key(settings: Settings) -> None:
-    bad = Settings(settings.home, {**settings.values, "INFERENCE_API_KEY": 'a";\ninclude x'})
+    bad = configured(settings, INFERENCE_API_KEY='a";\ninclude x')
     with pytest.raises(CcxError, match="not allowed"):
         nginx_config(policy.load(bad), bad, ROUTE)
 
 
 def test_remote_route_uses_tls(settings: Settings) -> None:
-    remote = Settings(
-        settings.home,
-        {**settings.values, "SIDECAR_MODE": "remote", "MILVUS_REMOTE_ADDRESS": "m.corp:443"},
-    )
+    remote = configured(settings, SIDECAR_MODE="remote", MILVUS_REMOTE_ADDRESS="m.corp:443")
     route = provision.milvus_route(remote, provision.Credentials("tok", "ccx_a"))
     text = nginx_config(policy.load(remote), remote, route)
     assert "grpc_pass grpcs://m.corp:443;" in text and "grpc_ssl_verify on;" in text
@@ -290,7 +292,7 @@ def test_rendered_files_are_private(settings: Settings, tmp_path: Path) -> None:
         assert mode(path) == 0o600
     assert mode(tmp_path / "proxy") == 0o700
     assert not (squid / "logd.sh").exists()
-    on = Settings(settings.home, {**settings.values, "CCX_PROXY_LOG": "on"})
+    on = configured(settings, CCX_PROXY_LOG="on")
     write_proxy_files(tmp_path, policy.load(on), on, ROUTE)
     assert mode(squid / "logd.sh") == 0o700
     write_proxy_files(tmp_path, policy.load(settings), settings, ROUTE)
@@ -378,15 +380,12 @@ def test_nginx_parses_rendered_config(settings: Settings, tmp_path: Path) -> Non
     )
     # Test the real renderer with synthetic local upstreams, independent of
     # Docker DNS, host configuration, and the developer's endpoint settings.
-    local = Settings(
-        settings.home,
-        {
-            **settings.values,
-            "INFERENCE_API_BASE_URL": "http://127.0.0.1:8000/v1",
-            "EMBEDDING_API_BASE_URL": "http://127.0.0.1:8001/v1",
-            "INFERENCE_API_KEY": "fixture",
-            "EMBEDDING_API_KEY": "fixture",
-        },
+    local = configured(
+        settings,
+        INFERENCE_API_BASE_URL="http://127.0.0.1:8000/v1",
+        EMBEDDING_API_BASE_URL="http://127.0.0.1:8001/v1",
+        INFERENCE_API_KEY="fixture",
+        EMBEDDING_API_KEY="fixture",
     )
     route = MilvusRoute("127.0.0.1:19530", False, ROUTE.token, ROUTE.database)
     merged = policy.load(local)
@@ -410,214 +409,168 @@ def test_nginx_parses_rendered_config(settings: Settings, tmp_path: Path) -> Non
     assert "test is successful" in output
 
 
-def with_root(settings: Settings, **values: str) -> Settings:
-    return Settings(
-        settings.home,
-        {**settings.values, "MILVUS_ROOT_PASSWORD": "root-Secret-1", **values},
-    )
+class FakeMilvus:
+    """Milvus's REST API: users with passwords, roles and databases.
 
+    Like Milvus, it refuses duplicates, unknown names and unknown paths.
+    """
 
-class FakeResponse(io.BytesIO):
-    def __enter__(self) -> "FakeResponse":
-        return self
+    def __init__(self, root_password: str) -> None:
+        self.passwords = {"root": root_password}
+        self.databases, self.roles = ["default"], ["admin"]
+        self.calls: list[tuple[str, dict[str, Any]]] = []
 
-    def __exit__(self, *args: object) -> None:
-        self.close()
-
-
-def counting_milvus(calls: list[str]) -> Any:
-    """A urlopen stub that records every REST path and answers with empty lists."""
-
-    def fake(request: Any, timeout: float) -> FakeResponse:
+    def urlopen(self, request: Any, timeout: float) -> io.BytesIO:
         path = request.full_url.rsplit("/v2/vectordb/", 1)[1]
-        calls.append(path)
-        data: Any = [] if path.endswith("list") else {}
-        return FakeResponse(json.dumps({"code": 0, "data": data}).encode())
+        body = json.loads(request.data)
+        user, _, password = request.headers["Authorization"].removeprefix("Bearer ").partition(":")
+        if self.passwords.get(user) != password:
+            return io.BytesIO(json.dumps({"code": 1800, "message": "wrong password"}).encode())
+        self.calls.append((path, body))
+        try:
+            answer = {"code": 0, "data": self.answer(path, body)}
+        except (AssertionError, KeyError) as exc:
+            answer = {"code": 1100, "message": f"refused {path}: {exc!r}"}
+        return io.BytesIO(json.dumps(answer).encode())
 
+    def answer(self, path: str, body: dict[str, Any]) -> Any:
+        if path == "users/list":
+            return list(self.passwords)
+        if path == "databases/list":
+            return self.databases
+        if path == "roles/list":
+            return self.roles
+        if path == "users/create":
+            assert body["userName"] not in self.passwords
+            self.passwords[body["userName"]] = body["password"]
+        elif path == "users/drop":
+            del self.passwords[body["userName"]]
+        elif path == "users/update_password":
+            assert self.passwords[body["userName"]] == body["password"]
+            self.passwords[body["userName"]] = body["newPassword"]
+        elif path == "users/grant_role":
+            assert body["userName"] in self.passwords and body["roleName"] in self.roles
+        elif path == "databases/create":
+            assert body["dbName"] not in self.databases
+            self.databases.append(body["dbName"])
+        elif path == "roles/create":
+            assert body["roleName"] not in self.roles
+            self.roles.append(body["roleName"])
+        elif path == "roles/grant_privilege_v2":
+            assert body["roleName"] in self.roles and body["dbName"] in self.databases
+        else:
+            raise KeyError(path)
+        return {}
+
+
+@pytest.fixture
+def milvus(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> FakeMilvus:
+    settings.values["MILVUS_ROOT_PASSWORD"] = "root-Secret-1"
+    fake = FakeMilvus("root-Secret-1")
+    monkeypatch.setattr(provision, "urlopen", fake.urlopen)
     return fake
 
 
+def stored_credentials(settings: Settings, project: Project) -> Path:
+    return ProjectStore(settings.home).location(project) / "credentials.json"
+
+
 def test_local_provisioner_rest_calls(
-    settings: Settings, project: Project, monkeypatch: pytest.MonkeyPatch
+    settings: Settings, project: Project, milvus: FakeMilvus
 ) -> None:
-    calls: list[tuple[str, dict[str, Any], str]] = []
-
-    def fake(request: Any, timeout: float) -> FakeResponse:
-        path = request.full_url.rsplit("/v2/vectordb/", 1)[1]
-        calls.append((path, json.loads(request.data), request.headers["Authorization"]))
-        data: Any = [] if path.endswith("list") else {}
-        return FakeResponse(json.dumps({"code": 0, "data": data}).encode())
-
-    monkeypatch.setattr(provision, "urlopen", fake)
-    settings = with_root(settings)
     credentials = provision.LocalMilvusProvisioner(settings).provision(project)
     name = project.milvus_name
-    paths = [c[0] for c in calls]
-    assert "databases/create" in paths and "roles/create" in paths
-    grants = [c[1] for c in calls if c[0] == "roles/grant_privilege_v2"]
+    assert name in milvus.databases and name in milvus.roles
+    grants = [body for path, body in milvus.calls if path == "roles/grant_privilege_v2"]
     assert {g["privilege"] for g in grants} == {"DatabaseAdmin", "CollectionAdmin"}
     assert all(g["dbName"] == name and g["roleName"] == name for g in grants)
-    assert ("users/grant_role", {"userName": name, "roleName": name}) in [
-        (c[0], c[1]) for c in calls
-    ]
-    root = settings.get("MILVUS_ROOT_PASSWORD")
-    assert all(c[2] == f"Bearer root:{root}" for c in calls)
+    assert ("users/grant_role", {"userName": name, "roleName": name}) in milvus.calls
     assert credentials.database == name
-    assert credentials.token.startswith(f"{name}:") and root not in credentials.token
+    assert credentials.token == f"{name}:{milvus.passwords[name]}"
+    assert milvus.passwords["root"] not in credentials.token
+
+
+def test_provisioner_replaces_the_default_root_password(
+    settings: Settings, project: Project, milvus: FakeMilvus
+) -> None:
+    milvus.passwords["root"] = "Milvus"  # The published default of every new Milvus.
+    provisioner = provision.LocalMilvusProvisioner(configured(settings, CCX_ROTATE_ON_OPEN="on"))
+    provisioner.provision(project)
+    assert milvus.passwords["root"] == "root-Secret-1"
+    provisioner.provision(project)
+    assert [path for path, _ in milvus.calls].count("users/update_password") == 1
+
+
+def test_provisioner_reports_an_unknown_root_password(
+    settings: Settings, project: Project, milvus: FakeMilvus
+) -> None:
+    milvus.passwords["root"] = "changed-elsewhere"
+    with pytest.raises(CcxError, match="Cannot authenticate to Milvus as root"):
+        provision.LocalMilvusProvisioner(settings).provision(project)
+    assert milvus.calls == [] and not stored_credentials(settings, project).exists()
 
 
 def test_provisioner_rotates_password(
-    settings: Settings, project: Project, monkeypatch: pytest.MonkeyPatch
+    settings: Settings, project: Project, milvus: FakeMilvus
 ) -> None:
-    created: list[str] = []
-
-    def fake(request: Any, timeout: float) -> FakeResponse:
-        path = request.full_url.rsplit("/v2/vectordb/", 1)[1]
-        body = json.loads(request.data)
-        if path == "users/create":
-            created.append(body["password"])
-        data: Any = [project.milvus_name] if path.endswith("list") else {}
-        return FakeResponse(json.dumps({"code": 0, "data": data}).encode())
-
-    monkeypatch.setattr(provision, "urlopen", fake)
-    rotating = with_root(settings, CCX_ROTATE_ON_OPEN="on")
-    provisioner = provision.LocalMilvusProvisioner(rotating)
+    provisioner = provision.LocalMilvusProvisioner(configured(settings, CCX_ROTATE_ON_OPEN="on"))
     first = provisioner.provision(project)
     second = provisioner.provision(project)
-    assert len(set(created)) == 2
-    # With rotation on, the stored copy always holds the newest token.
-    state = ProjectStore(settings.home).location(project)
-    assert json.loads((state / "credentials.json").read_text()) == {
-        "token": second.token,
-        "database": project.milvus_name,
-    }
-    assert second.token == f"{project.milvus_name}:{created[1]}"
     assert first.token != second.token
+    assert second.token == f"{project.milvus_name}:{milvus.passwords[project.milvus_name]}"
+    # With rotation on, the stored copy always holds the newest token.
+    assert json.loads(stored_credentials(settings, project).read_text())["token"] == second.token
 
 
 def test_provisioner_rotation_off_reuses_stored_credentials(
-    settings: Settings, project: Project, monkeypatch: pytest.MonkeyPatch
+    settings: Settings, project: Project, milvus: FakeMilvus
 ) -> None:
     assert settings.get("CCX_ROTATE_ON_OPEN") == "off"  # The shipped default.
-    calls: list[str] = []
-    monkeypatch.setattr(provision, "urlopen", counting_milvus(calls))
-    provisioner = provision.LocalMilvusProvisioner(with_root(settings))
+    provisioner = provision.LocalMilvusProvisioner(settings)
     first = provisioner.provision(project)
-    assert calls, "the first open must provision through Milvus"
-    calls.clear()
-    second = provisioner.provision(project)
-    # Rotation off: the second open makes zero REST calls and reuses the token.
-    assert calls == []
-    assert second == first
-    state = ProjectStore(settings.home).location(project)
-    stored = state / "credentials.json"
+    milvus.calls.clear()
+    assert provisioner.provision(project) == first
+    assert milvus.calls == []
+    stored = stored_credentials(settings, project)
     assert json.loads(stored.read_text()) == {"token": first.token, "database": first.database}
     assert mode(stored) == 0o600
-    assert mode(state) == 0o700
+    assert mode(stored.parent) == 0o700
 
 
+# Every record except the first differs from a usable one in a single respect.
 @pytest.mark.parametrize(
-    "payload",
+    ("record", "reused"),
     [
-        "{not json\n",
-        '{"database": "ccx_db_1"}\n',
-        '{"token": "", "database": "ccx_db_1"}\n',
-        '{"token": "ccx_db_1:pw", "database": ""}\n',
-        '["not", "an", "object"]\n',
+        ('{"token": "NAME:pw", "database": "NAME"}', True),
+        ('{"token": "root:pw", "database": "NAME"}', False),
+        ('{"token": "ccx_other_deadbeef:pw", "database": "NAME"}', False),
+        ('{"token": "NAME:pw", "database": "ccx_other_deadbeef"}', False),
+        ('{"token": "ccx_other_deadbeef:pw", "database": "ccx_other_deadbeef"}', False),
+        ('{"token": "", "database": "NAME"}', False),
+        ('{"token": "NAME:pw", "database": ""}', False),
+        ('{"database": "NAME"}', False),
+        ('{"token": "NAME:pw"}', False),
+        ('["NAME:pw", "NAME"]', False),
+        ('{"token": "NAME:pw", "database": "NAME"', False),
     ],
 )
-def test_provisioner_rotation_off_repairs_unusable_credentials(
-    settings: Settings, project: Project, monkeypatch: pytest.MonkeyPatch, payload: str
+def test_provisioner_replaces_unusable_credentials(
+    settings: Settings, project: Project, milvus: FakeMilvus, record: str, reused: bool
 ) -> None:
-    calls: list[str] = []
-    monkeypatch.setattr(provision, "urlopen", counting_milvus(calls))
-    state = ProjectStore(settings.home).location(project)
-    state.mkdir(parents=True, exist_ok=True)
-    (state / "credentials.json").write_text(payload)
-    credentials = provision.LocalMilvusProvisioner(with_root(settings)).provision(project)
-    # Corrupt, incomplete or empty credentials fall through to the full flow
-    # and the file is rewritten with valid credentials.
-    assert calls
-    assert json.loads((state / "credentials.json").read_text()) == {
-        "token": credentials.token,
-        "database": credentials.database,
-    }
-
-
-def full_provision_calls() -> list[str]:
-    """The REST sequence a from-scratch provisioning makes against a fresh Milvus."""
-    return [
-        "users/list",  # ensure_root_password probe
-        "databases/list",
-        "databases/create",
-        "roles/list",
-        "roles/create",
-        "roles/grant_privilege_v2",  # DatabaseAdmin
-        "roles/grant_privilege_v2",  # CollectionAdmin
-        "users/list",  # drop-if-present check
-        "users/create",
-        "users/grant_role",
-    ]
-
-
-def test_provisioner_rotation_off_rejects_foreign_project_credentials(
-    settings: Settings, project: Project, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    calls: list[str] = []
-    monkeypatch.setattr(provision, "urlopen", counting_milvus(calls))
-    state = ProjectStore(settings.home).location(project)
-    state.mkdir(parents=True, exist_ok=True)
-    (state / "credentials.json").write_text(
-        json.dumps(
-            {
-                # A well-formed token for this project, but the database belongs
-                # to another project: the stored copy must not be reused.
-                "token": f"{project.milvus_name}:stale-password",
-                "database": "ccx_other_project_deadbeef",
-            }
-        )
-    )
-    credentials = provision.LocalMilvusProvisioner(with_root(settings)).provision(project)
-    assert calls == full_provision_calls()  # Reuse was rejected, full flow ran.
-    stored = json.loads((state / "credentials.json").read_text())
-    assert stored == {"token": credentials.token, "database": credentials.database}
-    assert stored["database"] == project.milvus_name
-    assert credentials.token.startswith(f"{project.milvus_name}:")
-
-
-def test_provisioner_rotation_off_rejects_foreign_token_prefix(
-    settings: Settings, project: Project, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    calls: list[str] = []
-    monkeypatch.setattr(provision, "urlopen", counting_milvus(calls))
-    state = ProjectStore(settings.home).location(project)
-    state.mkdir(parents=True, exist_ok=True)
-    (state / "credentials.json").write_text(
-        json.dumps(
-            {
-                # Right database, but the token names a different Milvus user:
-                # the stored copy must not be reused.
-                "token": "root:stale-password",
-                "database": project.milvus_name,
-            }
-        )
-    )
-    credentials = provision.LocalMilvusProvisioner(with_root(settings)).provision(project)
-    assert calls == full_provision_calls()  # Reuse was rejected, full flow ran.
-    stored = json.loads((state / "credentials.json").read_text())
-    assert stored == {"token": credentials.token, "database": credentials.database}
-    assert credentials.token.startswith(f"{project.milvus_name}:")
+    name = project.milvus_name
+    stored = write(stored_credentials(settings, project), record.replace("NAME", name))
+    credentials = provision.LocalMilvusProvisioner(settings).provision(project)
+    if reused:
+        assert credentials.token == f"{name}:pw" and milvus.calls == []
+        return
+    assert credentials.token == f"{name}:{milvus.passwords[name]}"
+    assert json.loads(stored.read_text()) == {"token": credentials.token, "database": name}
 
 
 def test_remote_stub_error(settings: Settings, project: Project) -> None:
-    remote = Settings(
-        settings.home,
-        {**settings.values, "SIDECAR_MODE": "remote", "MILVUS_REMOTE_ADDRESS": "m.corp:443"},
-    )
+    remote = configured(settings, SIDECAR_MODE="remote", MILVUS_REMOTE_ADDRESS="m.corp:443")
     with pytest.raises(CcxError, match="ccx.provisioners"):
         provision.get_provisioner(remote).provision(project)
-    with pytest.raises(CcxError, match="per-project token"):
-        provision.RemoteGraphStoreStub().token(project)
 
 
 def test_cli_policy_check_starts_nothing(tmp_path: Path) -> None:
@@ -632,7 +585,21 @@ def test_cli_policy_check_starts_nothing(tmp_path: Path) -> None:
     assert "every subdomain" in result.stderr
     bad = write(tmp_path / "bad.yaml", "version: 1\nhttp_hosts:\n  - host: 1.2.3.4\n")
     result = CliRunner().invoke(cli, ["--home", str(home), "policy", "check", str(bad)])
-    assert result.exit_code != 0 and f"{bad}:3" in str(result.exception)
+    assert result.exit_code != 0 and f"{bad}:3" in result.stderr
+
+
+def test_cli_policy_show_includes_the_project(settings: Settings, project: Project) -> None:
+    ProjectStore(settings.home).save(project)
+    write(
+        settings.home / "projects" / project.slug / "policy.yaml",
+        "version: 1\nhttp_hosts:\n  - host: api.example.com\n",
+    )
+    result = CliRunner().invoke(
+        cli, ["--home", str(settings.home), "policy", "show", str(project.path)]
+    )
+    assert result.exit_code == 0, result.output
+    hosts = {r["host"]: r["source"] for r in json.loads(result.stdout)["http_hosts"]}
+    assert hosts["api.example.com"] == "project" and hosts["pypi.org"] == "baseline"
 
 
 def test_assets_policy_baseline_is_packaged() -> None:

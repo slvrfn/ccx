@@ -4,10 +4,15 @@ import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
-from dotenv import dotenv_values
-
 from ccx import __version__
-from ccx.config import PROJECT_PINS, Settings, asset_root, inputs, template_changes
+from ccx.config import (
+    PROJECT_PINS,
+    Settings,
+    asset_root,
+    inputs,
+    shipped_defaults,
+    template_changes,
+)
 from ccx.errors import CcxError
 from ccx.io import read_json, write_json
 from ccx.project import Project
@@ -46,11 +51,6 @@ def fingerprint() -> str:
             digest.update(f"{path.relative_to(root)}\0".encode())
             digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()
-
-
-def shipped_defaults() -> dict[str, str]:
-    values = dotenv_values(asset_root() / ".env.example", interpolate=False)
-    return {key: value or "" for key, value in values.items()}
 
 
 def record(state: Path) -> None:

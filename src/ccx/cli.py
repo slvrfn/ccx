@@ -35,8 +35,6 @@ class Commands(click.Group):
         try:
             return super().invoke(ctx)
         except CcxError as exc:
-            if ctx.invoked_subcommand not in {"agents", "config", "deps", "plugin"}:
-                raise
             raise click.ClickException(str(exc)) from None
         except OSError:
             raise click.ClickException(
@@ -64,11 +62,7 @@ def cli(ctx: click.Context, home: Path | None) -> None:
 def pass_app(fn: Callable[..., None]) -> Callable[..., None]:
     @wraps(fn)
     def invoke(**kwargs: Any) -> None:
-        try:
-            settings = Settings.load(click.get_current_context().obj)
-        except CcxError as exc:
-            raise click.ClickException(str(exc)) from None
-        fn(Application(settings), **kwargs)
+        fn(Application(Settings.load(click.get_current_context().obj)), **kwargs)
 
     return invoke
 
@@ -690,9 +684,7 @@ def import_bundle(app: Application, target: str, source: Path, yes: bool) -> Non
     if yes or click.confirm(
         f"Import {source} into {project.slug}? Existing indexes are never replaced"
     ):
-        warnings = app.transfers.restore(project, source.resolve())
-        if warnings:
-            click.echo(warnings, err=True)
+        app.transfers.restore(project, source.resolve())
         click.echo("Imported. First refresh will rebuild path-dependent indexing snapshots.")
 
 
@@ -764,14 +756,4 @@ def verify(app: Application, target: str) -> None:
 
 
 def main() -> None:
-    try:
-        cli()
-    except CcxError as exc:
-        click.ClickException(str(exc)).show()
-        raise SystemExit(1) from None
-    except KeyboardInterrupt:
-        raise SystemExit(130) from None
-
-
-if __name__ == "__main__":
-    main()
+    cli()

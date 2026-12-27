@@ -4,10 +4,8 @@ import re
 from pathlib import Path
 from typing import Any
 
-from dotenv import dotenv_values
-
 from ccx import __version__
-from ccx.config import Settings, asset_root, inputs
+from ccx.config import Settings, asset_root, inputs, shipped_defaults
 from ccx.errors import CcxError
 from ccx.inspection import display, issue
 
@@ -32,7 +30,7 @@ def check_build(settings: Settings) -> None:
 
 def status(home: Path) -> dict[str, Any]:
     assets = asset_root()
-    defaults = dotenv_values(assets / ".env.example", interpolate=False)
+    defaults = shipped_defaults()
     values, sources, _ = inputs(home)
     locks = guards(home / "Dockerfile")
     rows = []
@@ -57,7 +55,7 @@ def status(home: Path) -> dict[str, Any]:
         )
 
     for key in PINS:
-        expected = defaults[key] or ""
+        expected = defaults[key]
         state = "compatible" if values[key] == expected else REVIEW
         if key in locks and values[key] != locks[key]:
             state = "incompatible"
@@ -79,9 +77,6 @@ def status(home: Path) -> dict[str, Any]:
         "compose.yaml",
         ".dockerignore",
         "milvus-user.yaml",
-        "package.json",
-        "package-lock.json",
-        "requirements-container.txt",
         ".env.example",
     ):
         path = home / name

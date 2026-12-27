@@ -32,7 +32,7 @@ from ccx.overrides import (
 from ccx.permissions import permission_rules, protected_policies
 from ccx.project import Project
 from ccx.service import Application
-from tests.conftest import StubAgent
+from tests.conftest import StubAgent, configured
 from tests.test_service_network import GOOD, ScriptedRunner, app_for
 from tests.test_updates import snapshot
 
@@ -41,7 +41,7 @@ Check = Callable[..., Overrides | None]
 
 
 def with_mode(settings: Settings, mode: str) -> Settings:
-    return Settings(settings.home, {**settings.values, "CCX_AGENT_PERMISSIONS": mode})
+    return configured(settings, CCX_AGENT_PERMISSIONS=mode)
 
 
 def write(root: Path, name: str, content: Any) -> Path:

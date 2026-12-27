@@ -53,7 +53,7 @@ The default pytest suite does not require Docker or model services.
 - Tests live in `tests/`; run with `uv run pytest`.
 - Source layout: `src/ccx/` (`cli.py`, `service.py`, `config.py`, `project.py`,
   `process.py`, `docker.py`, `semantic.py`, `graph/`, `runtime/`, `watch.py`,
-  `models.py`, `transfer.py`, `integrations.py`, `io.py`, `mcp_client.py`, `errors.py`,
+  `models.py`, `transfer.py`, `io.py`, `mcp_client.py`, `errors.py`,
   `agents.py`, `generated.py`, `policy.py`, `render.py`, `provision.py`,
   `plugins.py`, `inspection.py`, `dependencies.py`, `updates.py`, `overrides.py`,
   `permissions.py`, `assignments.py`, `__main__.py`, and `assets/`
@@ -74,7 +74,7 @@ The default pytest suite does not require Docker or model services.
   `ccx open` into the ccx app state directory, not the repository.
 - Generated plugin: `ccx-context.js`, written alongside it by `ccx open`
   (both under `<ccx home>/projects/<slug>/agent/opencode/`). Hand edits do not
-  survive reopening, and `ccx open` deletes copies of either in `.opencode`.
+  survive reopening.
 - Shared agents: `src/ccx/assets/agents/*.md` are installed to `<ccx home>/agents/`
   and linked into `.opencode/agents/` during interactive sessions. Do not commit
   those links.

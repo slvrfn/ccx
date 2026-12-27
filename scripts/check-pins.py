@@ -17,6 +17,7 @@ project = tomllib.loads((root / "pyproject.toml").read_text())
 lock = tomllib.loads((root / "uv.lock").read_text())
 npm = json.loads((assets / "package.json").read_text())
 packages = json.loads((assets / "package-lock.json").read_text())["packages"]
+container = (assets / "requirements-container.txt").read_text()
 mcp = "@zilliz/claude-context-mcp"
 
 
@@ -35,11 +36,16 @@ def graph(text: str) -> str:
 compare(
     "GRAPHIFY_VERSION",
     guards.get("GRAPHIFY_VERSION"),
-    graph((assets / "requirements-container.in").read_text()),
-    graph((assets / "requirements-container.txt").read_text()),
+    graph(container),
     graph("\n".join(project["dependency-groups"]["integration"])),
     next((p["version"] for p in lock["package"] if p["name"] == "graphifyy"), None),
 )
+shipped = set(re.findall(r"^([\w.-]+)==([^\s;]+)", container, re.M))
+locked = {(p["name"], p.get("version")) for p in lock["package"]}
+own = next(p for p in lock["package"] if p["name"] == project["project"]["name"])
+direct = {d["name"] for d in own["dependencies"] + own["dev-dependencies"]["integration"]}
+if shipped - locked or direct - {name for name, _ in shipped}:
+    raise SystemExit("requirements-container.txt differs from uv.lock: run scripts/lock.sh")
 compare(
     "CLAUDE_CONTEXT_VERSION",
     guards.get("CLAUDE_CONTEXT_VERSION"),

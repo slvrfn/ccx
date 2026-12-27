@@ -8,7 +8,7 @@ What the automated checks cover, how to run them, and what they do not prove.
 | --- | --- | --- |
 | `./scripts/test.sh` | uv | Ruff lint and format, strict mypy, ty, the default pytest suite with coverage, Bash syntax |
 | `./scripts/test-integrations.sh` | Node/npm, network for packages | Real Graphify, and the real Claude Context adapter against Milvus Lite with a local embedding stub |
-| `uv run python scripts/check-pins.py` | uv | Graphify, Claude Context, and OpenCode versions agree across defaults, Dockerfile, manifests, and locks; also part of the default suite |
+| `uv run python scripts/check-pins.py` | uv | Graphify, Claude Context, and OpenCode versions agree across defaults, Dockerfile, manifests, and locks, and the container's Python lock has only versions from `uv.lock` and every direct dependency; also part of the default suite |
 | `scripts/check-upstream.mjs` | Node, installed npm lock | The pinned npm packages still export what the adapter uses |
 | `./scripts/build.sh` | uv | Wheel and source distribution build |
 | `ccx verify TARGET` | Docker, a running project | Network isolation and credential scoping |
@@ -62,11 +62,14 @@ smoke test check a running stack.
   models, endpoint failures, each `ccx open` choice, and runs without a terminal.
 - **Model discovery:** unit tests use a local HTTP server and cover the default model,
   the key, redirects, invalid responses, and failures before any container change.
-- **Import:** unit tests cover the embedding probe, promotion, path remapping, and rollback with a fake
-  Milvus. The integration test attempts a real import and checks rollback if Milvus Lite
+- **Import:** unit tests cover the embedding probe, promotion, path remapping, and
+  rollback with a fake Milvus, and the file copies and cleanup on the host. The integration test attempts a real import and checks rollback if Milvus Lite
   does not implement a required call.
 - **Archives:** corruption, traversal, symlinks, extra members, and unknown versions
   are rejected.
+- **Commands:** each command that needs the container runs through the real CLI with
+  recorded Docker calls. Destructive commands are checked for the question, for "no", and
+  for `--yes`.
 - **Watcher:** native watcher tests check that events arriving during a refresh are
   not lost and that the watcher exits when its container is gone. Session-end tests
   check that it stops before the containers are removed, and that a busy watcher keeps

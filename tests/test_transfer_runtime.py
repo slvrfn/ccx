@@ -9,15 +9,21 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
+from ccx.config import Settings
+from ccx.docker import Docker
 from ccx.errors import CcxError
 from ccx.io import write_json
 from ccx.process import Result
+from ccx.project import Project
 from ccx.runtime import transfer
 from ccx.transfer import Transfers, create_bundle, extract_bundle
+from tests.conftest import FakeRunner, write_bundle
 
 
 @pytest.fixture
-def import_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+def import_case(
+    container_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
     staging = tmp_path / "source"
     write_json(
         staging / "vectors/schema.json",
@@ -42,24 +48,10 @@ def import_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, An
     metadata = {
         "source_mount": "/old/path",
         "row_count": 1,
-        "embedding": {"model": "embedder"},
+        "embedding": {"model": "embedder", "probe": [0.1] * 8},
         "claude_context_version": "0.1.15",
     }
     create_bundle(staging, bundle, metadata)
-    root = tmp_path / "repo"
-    root.mkdir()
-    for key, value in {
-        "HOME": str(tmp_path / "home"),
-        "CCX_PROJECT_PATH": str(root),
-        "CCX_GRAPH_OUT": "graph",
-        "CCX_CONTEXT_VERSION": "0.1.15",
-        "OPENAI_BASE_URL": "http://embedding/v1",
-        "OPENAI_API_KEY": "test",
-        "EMBEDDING_MODEL": "embedder",
-        "SAME_EMBEDDING_COSINE": "0.99",
-        "EMBEDDING_PROVIDER": "OpenAI",
-    }.items():
-        monkeypatch.setenv(key, value)
     collection = Mock()
     collection.num_entities = 1
     fake = ModuleType("pymilvus")
@@ -73,7 +65,7 @@ def import_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, An
     monkeypatch.setattr(transfer, "probe_vector", lambda: [0.1] * 8)
     return {
         "bundle": bundle,
-        "root": root,
+        "root": container_env,
         "fake": fake,
         "collection": collection,
         "staging": staging,
@@ -81,7 +73,12 @@ def import_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, An
     }
 
 
-def test_import_promotes_verified_collection_and_remaps_paths(import_case: dict[str, Any]) -> None:
+# The default folder is directly in the repository, so its parent exists already.
+@pytest.mark.parametrize("folder", ["graphify-out", "artifacts/graph"])
+def test_import_promotes_verified_collection_and_remaps_paths(
+    import_case: dict[str, Any], monkeypatch: pytest.MonkeyPatch, folder: str
+) -> None:
+    monkeypatch.setenv("CCX_GRAPH_OUT", folder)
     transfer.restore(import_case["bundle"])
     fake = import_case["fake"]
     # Direct import into the target: RenameCollection needs a cluster-level privilege.
@@ -90,19 +87,19 @@ def test_import_promotes_verified_collection_and_remaps_paths(import_case: dict[
     schema = fake.CollectionSchema.construct_from_dict.call_args.args[0]
     assert schema["description"] == f"codebasePath:{import_case['root']}"
     # Graph artifacts are remapped, but code chunks are not.
-    assert str(import_case["root"]) in (import_case["root"] / "graph/graph.json").read_text()
+    graph = import_case["root"] / folder
+    assert str(import_case["root"]) in (graph / "graph.json").read_text()
     row = import_case["collection"].insert.call_args.args[0][0]
     assert row["content"] == "literal /old/path must stay"
     assert str(import_case["root"]) in row["metadata"]
-    assert (import_case["root"] / "graph/.ccx-generated.json").exists()
+    assert (graph / ".ccx-generated.json").exists()
 
 
-def test_import_dimension_mismatch_has_no_writes(
-    import_case: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(transfer, "probe_vector", lambda: [0.1] * 32)
-    with pytest.raises(CcxError, match="dimension"):
-        transfer.restore(import_case["bundle"])
+def test_import_dimension_mismatch_has_no_writes(import_case: dict[str, Any]) -> None:
+    fields = [{"name": "vector", "params": {"dim": 32}}]
+    write_json(import_case["staging"] / "vectors/schema.json", {"fields": fields})
+    with pytest.raises(CcxError, match="dimension mismatch"):
+        transfer.restore(bundle_with(import_case, model="embedder", probe=[0.1] * 8))
     import_case["fake"].Collection.assert_not_called()
 
 
@@ -126,7 +123,7 @@ def test_import_rolls_back_graph_and_collection(
     with pytest.raises(RuntimeError, match="state write failed"):
         transfer.restore(import_case["bundle"])
     fake.utility.drop_collection.assert_called_once()
-    assert not (import_case["root"] / "graph").exists()
+    assert not (import_case["root"] / "artifacts/graph").exists()
 
 
 def test_import_count_mismatch_drops_target(import_case: dict[str, Any]) -> None:
@@ -143,56 +140,114 @@ def bundle_with(case: dict[str, Any], **embedding: Any) -> Path:
     return path
 
 
-def test_import_accepts_matching_probe_and_keeps_it(
-    import_case: dict[str, Any], capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_import_accepts_matching_probe_and_keeps_it(import_case: dict[str, Any]) -> None:
     # The vectors decide, so another name for the same model is fine.
     transfer.restore(bundle_with(import_case, model="other-name", probe=[0.2] * 8))
     saved = json.loads((transfer.state_dir() / "embedding.json").read_text())
     assert saved["probe"] == [0.2] * 8
     assert saved["model"] == "embedder"
-    assert capsys.readouterr().out == ""
 
 
-@pytest.mark.parametrize("probe,message", [([1.0] + [0.0] * 7, "mismatch"), (["x"], "Invalid")])
+@pytest.mark.parametrize(
+    "probe,message",
+    [([1.0] + [0.0] * 7, "mismatch"), (["x"], "no valid"), (None, "no valid"), ([], "mismatch")],
+)
 def test_import_refuses_bad_probe_before_writing(
-    import_case: dict[str, Any], probe: list[Any], message: str
+    import_case: dict[str, Any], probe: list[Any] | None, message: str
 ) -> None:
     with pytest.raises(CcxError, match=message):
         transfer.restore(bundle_with(import_case, model="embedder", probe=probe))
     import_case["fake"].Collection.assert_not_called()
-    assert not (import_case["root"] / "graph").exists()
-
-
-def test_import_without_probe_warns_and_checks_the_name(
-    import_case: dict[str, Any], capsys: pytest.CaptureFixture[str]
-) -> None:
-    with pytest.raises(CcxError, match="model mismatch"):
-        transfer.restore(bundle_with(import_case, model="other-name"))
-    transfer.restore(import_case["bundle"])
-    assert "Warning" in capsys.readouterr().out
-    saved = json.loads((transfer.state_dir() / "embedding.json").read_text())
-    assert saved["probe"] == [0.1] * 8
+    assert not (import_case["root"] / "artifacts/graph").exists()
 
 
 def test_export_includes_the_recorded_probe(
-    import_case: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    import_case: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("CCX_GRAPH_VERSION", "0.9.83")
+    monkeypatch.delenv("CCX_INDEX_TIMEOUT")  # The lock has its own default.
     write_json(transfer.state_dir() / "embedding.json", {"model": "embedder", "probe": [0.5, 0.5]})
     import_case["fake"].utility.has_collection.return_value = True
     source = MagicMock()
     source.schema.to_dict.return_value = {"fields": []}
     source.query_iterator.return_value.next.return_value = []
     import_case["fake"].Collection.return_value = source
+    # A bundle without a probe could never be imported, so no export creates one.
+    record = transfer.state_dir() / "embedding.json"
+    for content in (None, {"model": "embedder"}):
+        record.unlink() if content is None else write_json(record, content)
+        with pytest.raises(CcxError, match="no valid embedding probe.*reindex --full"):
+            transfer.export(tmp_path / "out.zip")
+        assert not (tmp_path / "out.zip").exists()
+    write_json(record, {"model": "embedder", "probe": [0.5, 0.5]})
     transfer.export(tmp_path / "out.zip")
     manifest = extract_bundle(tmp_path / "out.zip", tmp_path / "extracted")
     assert manifest["embedding"]["probe"] == [0.5, 0.5]
+    root = str(import_case["root"])
+    # What import reads, and what tells a user where a bundle came from.
+    assert manifest["source_mount"] == root and manifest["row_count"] == 0
+    assert manifest["collection"] == transfer.collection_name(root)
+    assert manifest["claude_context_version"] == "0.1.15"
+    assert manifest["graphify_version"] == "0.9.83" and manifest["created_at"]
 
 
-def test_host_import_returns_container_warnings(import_case: dict[str, Any]) -> None:
-    docker = Mock()
-    docker.exec.return_value = Result(stdout="Warning: no probe\n")
-    assert Transfers(docker).restore(Mock(container="c"), import_case["bundle"]) == (
-        "Warning: no probe"
-    )
+class TransferRunner(FakeRunner):
+    """Fails on commands that contain a given word."""
+
+    def __init__(self, fail: str = "") -> None:
+        super().__init__()
+        self.fail = fail
+
+    def run(self, args: Any, **kwargs: Any) -> Result:
+        result = super().run(args, **kwargs)
+        if self.fail and self.fail in args:
+            raise CcxError("container failed")
+        return result
+
+
+@pytest.mark.parametrize("fail", ["", "ccx.runtime.transfer", "cp"])
+def test_host_export(settings: Settings, project: Project, tmp_path: Path, fail: str) -> None:
+    runner = TransferRunner(fail)
+    transfers = Transfers(Docker(settings, runner))
+    destination = tmp_path / "new/out.zip"
+    if fail:
+        with pytest.raises(CcxError, match="container failed"):
+            transfers.export(project, destination)
+        assert not destination.exists()
+    else:
+        transfers.export(project, destination)
+        assert destination.read_text() == "bundle"
+        assert destination.stat().st_mode & 0o777 == 0o600
+    assert [p for p in destination.parent.iterdir() if p != destination] == []
+    remote = runner.calls[0][-1]
+    assert runner.calls[0][-3:] == ["ccx.runtime.transfer", "export", remote]
+    assert runner.calls[-1][-3:] == ["rm", "-f", remote]
+
+
+def test_host_export_never_overwrites(settings: Settings, project: Project, tmp_path: Path) -> None:
+    runner = TransferRunner()
+    destination = tmp_path / "out.zip"
+    destination.write_text("older export")
+    with pytest.raises(CcxError, match="exists"):
+        Transfers(Docker(settings, runner)).export(project, destination)
+    assert destination.read_text() == "older export" and runner.calls == []
+
+
+@pytest.mark.parametrize("fail", ["ccx.runtime.transfer", "cp"])
+def test_host_import_cleans_up_after_a_failure(
+    settings: Settings, project: Project, tmp_path: Path, fail: str
+) -> None:
+    runner = TransferRunner(fail)
+    with pytest.raises(CcxError, match="container failed"):
+        Transfers(Docker(settings, runner)).restore(project, write_bundle(tmp_path))
+    remote = runner.calls[0][-1].partition(":")[2]
+    assert runner.calls[-1][-3:] == ["rm", "-f", remote]
+
+
+def test_host_import_checks_the_bundle_first(
+    settings: Settings, project: Project, tmp_path: Path
+) -> None:
+    runner = TransferRunner()
+    (tmp_path / "bad.zip").write_text("not a bundle")
+    with pytest.raises(CcxError, match="Invalid bundle"):
+        Transfers(Docker(settings, runner)).restore(project, tmp_path / "bad.zip")
+    assert runner.calls == []

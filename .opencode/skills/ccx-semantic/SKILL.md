@@ -28,7 +28,7 @@ Guidance for working with ccx's Claude Context integration. Semantic search is f
 
 - Index names Milvus collection `code_chunks_<md5(mount)[:8]>`; isolated per project via mount path.
 - Incremental refresh is default; `full=True` or a just-imported index forces a full rebuild; a failed status raises an error that asks for `reindex --full`.
-- `embedding.json` records provider, model, base_url, and `probe` (the vector of a fixed phrase). Search and incremental refresh embed the phrase again and refuse to run below `SAME_EMBEDDING_COSINE` (`.env`, default 0.99), until a full rebuild. Names and URLs decide only when no probe is stored.
+- `embedding.json` records provider, model, base_url, and `probe` (the vector of a fixed phrase). Search and incremental refresh embed the phrase again and refuse to run below `SAME_EMBEDDING_COSINE` (`.env`, default 0.99), until a full rebuild. They also refuse an index without a probe. Names and URLs are only recorded.
 - An incremental refresh keeps the original probe; only a first or full build replaces it. An endpoint failure must never be reported as a changed model.
 - `clear_index` clears vectors + semantic snapshots only; leaves graph and source intact. Requires `--yes` or confirmation.
 - Empty-index completion is treated as failure (zero chunks → explicit error), not success.

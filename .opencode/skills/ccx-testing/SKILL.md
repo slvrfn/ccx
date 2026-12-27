@@ -26,9 +26,9 @@ Guidance for testing `ccx` (`code-context-cli`).
 
 ## Test conventions (`tests/`)
 
-- `conftest.py`: `FakeRunner` (captures argv + env), `settings` fixture, `project` fixture, `runner` fixture.
+- `conftest.py`: `FakeRunner` (captures argv + env); fixtures `settings`, `project`, `runner`, and `container_env` (variables of the agent container); helpers `configured` (changed settings) and `write_bundle`.
 - Unit tests mock `Application` adapters (`semantic.build`, `graph.build`, `docker.inspect_running`) to avoid Docker/endpoints.
-- `test_service_cli.py` — CLI command registration/help, refresh orchestration, failure isolation (semantic failure doesn't skip graph), full-reindex approval.
+- `test_service_cli.py` — CLI command registration/help, every container command through the real CLI (`Host`), confirmations, refresh orchestration, failure isolation (semantic failure doesn't skip graph).
 - `test_graphify_integration.py` — real Graphify extract/update/query (`CCX_TEST_GRAPHIFY=1`).
 - `test_semantic_integration.py` — real Claude Context adapter on Milvus Lite (`CCX_TEST_SEMANTIC=1`).
 - `test_generated_docker.py` — generated config, Docker argv, stack reuse, shared agents.
@@ -37,7 +37,7 @@ Guidance for testing `ccx` (`code-context-cli`).
 - `test_policy.py`, `test_service_network.py` — egress policy, rendering, provisioning, `verify`, `close`. Squid/nginx parse tests skip without the binaries.
 - `test_agents.py`, `test_plugins.py`, `test_dependencies.py`, `test_check_pins.py`, `test_config_project.py` — adapters, plugins, reports, pins, settings.
 - `test_guides.py` — commands and links in `docs/guides/`; update it when guides change.
-- `test_runtime.py`, `test_mcp_dispatch.py`, `test_transfer_runtime.py`, `test_watch_transfer.py`, `test_uv_environment.py` — container runtime, MCP threading, transfer, watcher, uv environment.
+- `test_runtime.py`, `test_mcp_dispatch.py`, `test_transfer_runtime.py`, `test_watch_transfer.py` — container runtime, MCP threading, transfer, watcher.
 - `test_gitlab_ci.py` — checks asset paths in `.gitlab-ci.yml`; skips when that file is absent.
 - Integration marker: `pytest.mark.integration` (explicit opt-in through the environment variables above).
 - Run default suite (no Docker/model services): `uv run pytest`.

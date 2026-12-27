@@ -2,12 +2,19 @@
 
 import argparse
 import os
+from pathlib import Path
 
 from ccx.graph.output import claim_output
 from ccx.graph.status import graph_status
-from ccx.io import safe_child
+from ccx.io import read_json, safe_child
 from ccx.process import SubprocessRunner
 from ccx.runtime.state import lock, root
+
+
+def has_code_only_documents(graph: Path) -> bool:
+    """Whether graphify update added a node per Markdown page. extract never removes these."""
+    nodes = read_json(graph).get("nodes", [])
+    return any(node.get("node_kind") == "page" for node in nodes)
 
 
 def build(full: bool = False) -> dict[str, object]:
@@ -17,17 +24,18 @@ def build(full: bool = False) -> dict[str, object]:
         claim_output(directory)
         # extract's cache gate provides incremental semantic extraction. update is
         # code-only in Graphify 0.9.83 and does not accept --out; GRAPHIFY_OUT does.
-        if full or semantic or not (directory / "graph.json").exists():
+        graph = directory / "graph.json"
+        if full or semantic or not graph.exists():
             args = [
                 "graphify",
                 "extract",
                 str(root()),
                 "--out",
                 str(directory),
-                "--force",
                 "--allow-dedup-shrink",
             ]
-            if full:
+            # --force ignores Graphify's cache and existing graph, so it costs model calls.
+            if full or (semantic and graph.exists() and has_code_only_documents(graph)):
                 args.append("--force")
             args += ["--backend", "openai"] if semantic else ["--code-only"]
         else:
@@ -51,7 +59,7 @@ def build(full: bool = False) -> dict[str, object]:
                     "cluster-only",
                     str(root()),
                     "--graph",
-                    str(directory / "graph.json"),
+                    str(graph),
                     "--no-label",
                 ],
                 env=env,

@@ -10,11 +10,11 @@ from ccx.cli import cli
 from ccx.config import Settings
 from ccx.errors import CcxError
 from ccx.process import Result
-from ccx.project import Project
+from ccx.project import Project, ProjectStore
 from ccx.provision import Credentials
 from ccx.runtime import netcheck
 from ccx.service import Application
-from tests.conftest import FakeRunner, StubAgent
+from tests.conftest import FakeRunner, StubAgent, configured
 
 
 class NeedsModel(StubAgent):
@@ -75,10 +75,6 @@ def app_for(settings: Settings, runner: FakeRunner) -> Application:
     return app
 
 
-def configured(settings: Settings, **values: str) -> Settings:
-    return Settings(settings.home, {**settings.values, **values})
-
-
 def test_open_renders_before_containers(settings: Settings, project: Project) -> None:
     runner = ScriptedRunner(GOOD)
     app = app_for(settings, runner)
@@ -99,8 +95,7 @@ def test_invalid_overlay_stops_before_docker(settings: Settings, project: Projec
     overlay.write_text("version: 1\nhttp_hosts:\n  - host: 8.8.8.8\n")
     with pytest.raises(CcxError, match="bad.yaml:3"):
         app.open(project.path, prepare_only=True, graph=False)
-    assert not any(c[:2] == ["docker", "run"] for c in runner.calls)
-    assert not any(c[:3] == ["docker", "compose", "up"] for c in runner.calls)
+    assert runner.calls == []
 
 
 def test_open_offers_listed_models(
@@ -197,12 +192,20 @@ def test_verify_passes(settings: Settings, project: Project) -> None:
     ("key", "value"),
     [
         ("public_dns", True),
+        ("host_docker_internal_dns", True),
         ("direct_public_ip", True),
+        ("direct_metadata", True),
+        ("direct_private", True),
         ("etcd", True),
+        ("minio", True),
         ("proxy_unlisted", 200),
         ("proxy_bare_ip", 200),
+        ("proxy_metadata", 200),
+        ("proxy_private", 200),
+        ("proxy_host_gateway", 200),
         ("proxy_listed", 403),
         ("proxy_listed_other_port", 200),
+        ("milvus", {"error": "unreachable"}),
     ],
 )
 def test_verify_reports_failures(
@@ -210,7 +213,21 @@ def test_verify_reports_failures(
 ) -> None:
     app = app_for(settings, ScriptedRunner({**GOOD, key: value}))
     result = app.verify(project)
-    assert not result["ok"] and any(key in f or "pypi" in f for f in result["failures"])
+    message = {"proxy_listed": "pypi.org:443", "milvus": "unreachable"}.get(key, f"{key} should")
+    assert not result["ok"]
+    assert len(result["failures"]) == 1 and message in result["failures"][0]
+
+
+@pytest.mark.parametrize(("listed", "code"), [(200, 0), (403, 1)])
+def test_cli_verify_exit_code(
+    settings: Settings, project: Project, monkeypatch: pytest.MonkeyPatch, listed: int, code: int
+) -> None:
+    ProjectStore(settings.home).save(project)
+    runner = ScriptedRunner({**GOOD, "proxy_listed": listed})
+    monkeypatch.setattr("ccx.service.SubprocessRunner", lambda: runner)
+    result = CliRunner().invoke(cli, ["--home", str(settings.home), "verify", project.slug])
+    assert result.exit_code == code
+    assert json.loads(result.stdout)["ok"] is (code == 0)
 
 
 def test_verify_detects_cross_project_access(settings: Settings, project: Project) -> None:
@@ -219,11 +236,14 @@ def test_verify_detects_cross_project_access(settings: Settings, project: Projec
     assert len(result["failures"]) == 2
 
 
-def test_verify_detects_real_key_in_environment(settings: Settings, project: Project) -> None:
-    real = configured(settings, INFERENCE_API_KEY="real-secret-value")
+@pytest.mark.parametrize("key", ["INFERENCE_API_KEY", "EMBEDDING_API_KEY", "MILVUS_ROOT_PASSWORD"])
+def test_verify_detects_real_key_in_environment(
+    settings: Settings, project: Project, key: str
+) -> None:
+    real = configured(settings, **{key: "real-secret-value"})
     runner = ScriptedRunner(GOOD, environ="OPENAI_API_KEY=real-secret-value\n")
     result = app_for(real, runner).verify(project)
-    assert any("INFERENCE_API_KEY" in f for f in result["failures"])
+    assert result["failures"] == [f"The agent container environment holds {key}."]
 
 
 def test_verify_warns_on_old_docker(settings: Settings, project: Project) -> None:
@@ -252,14 +272,20 @@ def test_netcheck_output(
 ) -> None:
     monkeypatch.setattr(netcheck, "resolves", lambda name: name in ("inference", "milvus"))
     monkeypatch.setattr(netcheck, "connects", lambda *a, **k: False)
-    monkeypatch.setattr(
-        netcheck, "connect_via_proxy", lambda target: 200 if target == "pypi.org:443" else 403
-    )
+    targets: list[str] = []
+
+    def through_proxy(target: str) -> int:
+        targets.append(target)
+        return 200 if target == "pypi.org:443" else 403
+
+    monkeypatch.setattr(netcheck, "connect_via_proxy", through_proxy)
     monkeypatch.setattr("sys.argv", ["netcheck", "--skip-milvus"])
     netcheck.main()
     checks = json.loads(capsys.readouterr().out)
     assert checks["proxy_listed"] == 200 and checks["proxy_unlisted"] == 403
     assert checks["gateway_inference"] is True and checks["public_dns"] is False
+    # The listed host on a port that is not listed.
+    assert "pypi.org:8443" in targets
 
 
 def test_cli_denied_without_logging(tmp_path: Path, project: Project) -> None:

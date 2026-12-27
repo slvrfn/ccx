@@ -15,6 +15,7 @@ from ccx.io import read_json, write_json
 from ccx.policy import PROXY_ALIAS
 from ccx.process import Result, Runner
 from ccx.project import Project
+from ccx.render import proxy_directory
 
 EGRESS_NETWORK = "ccx-egress"
 PLATFORM_NETWORK = "context-net"
@@ -43,8 +44,8 @@ class Docker:
         self.settings, self.runner = settings, runner
         self.settle = 0.5  # seconds between start checks for proxy, gateway and agent
 
-    def compose(self, *args: str, capture: bool = False) -> Result:
-        return self.runner.run(
+    def compose(self, *args: str) -> None:
+        self.runner.run(
             [
                 "docker",
                 "compose",
@@ -57,7 +58,7 @@ class Docker:
                 *args,
             ],
             env=self.settings.values,
-            capture=capture,
+            capture=False,
             timeout=600,
         )
 
@@ -135,47 +136,21 @@ class Docker:
                 ]
             )
 
-    def _removal_targets(self, project: Project) -> set[str]:
-        """Container ids still to remove: label match plus the name fallback."""
-        ids = set(
-            self.runner.run(
-                [
-                    "docker",
-                    "ps",
-                    "-aq",
-                    "--filter",
-                    "label=ccx.managed=true",
-                    "--filter",
-                    f"label=ccx.slug={project.slug}",
-                ]
-            ).stdout.split()
-        )
-        # Containers from older builds may carry no role label; match them by name,
-        # resolved to an id so the set dedups and rm targets ids only.
-        ids.update(
-            self.runner.run(
-                [
-                    "docker",
-                    "ps",
-                    "-aq",
-                    "--filter",
-                    f"name=^/{project.container}$",
-                    "--format",
-                    "{{.ID}}",
-                ]
-            ).stdout.split()
-        )
-        return ids
+    def _containers(self, project: Project) -> list[str]:
+        """Ids of the project's containers, running or not."""
+        labels = ("ccx.managed=true", f"ccx.slug={project.slug}")
+        filters = [argument for label in labels for argument in ("--filter", f"label={label}")]
+        return self._names("ps", "-aq", *filters)
 
     def remove(self, project: Project) -> None:
         """Remove the project's agent container, proxy, gateway and internal network.
 
         The data volume is kept: project.volume is never touched.
         """
-        found = self._removal_targets(project)
+        found = self._containers(project)
         # Remove one id at a time: a bulk rm fails the whole batch when the
         # daemon is already removing one container, breaking a retried exit.
-        for container in sorted(found):
+        for container in found:
             try:
                 self.runner.run(["docker", "rm", "-f", container])
             except CcxError as exc:
@@ -186,13 +161,13 @@ class Docker:
             # out the daemon instead of racing the next command against it.
             deadline = time.monotonic() + REMOVAL_TIMEOUT_SECONDS
             while True:
-                survivors = self._removal_targets(project)
+                survivors = self._containers(project)
                 if not survivors:
                     break
                 if time.monotonic() >= deadline:
                     raise CcxError(
                         f"Containers still present {REMOVAL_TIMEOUT_SECONDS:.0f}s after"
-                        f" docker rm: {', '.join(sorted(survivors))}"
+                        f" docker rm: {', '.join(survivors)}"
                     )
                 time.sleep(REMOVAL_POLL_SECONDS)
         if project.network in self._names(
@@ -411,16 +386,12 @@ class Docker:
         state: Path,
         rebuild: bool = False,
         *,
-        squid: Path | None = None,
-        gateway: Path | None = None,
-        aliases: Sequence[str] = (),
+        aliases: Sequence[str],
         log_dir: Path | None = None,
     ) -> None:
         self.build(rebuild)
-        proxy_dir = squid or state / "proxy" / "squid"
-        gateway_dir = gateway or state / "proxy" / "gateway"
-        gateway_aliases = aliases or ("inference", "embedding", "milvus")
-        desired = self.stack_hash(project, state, proxy_dir, gateway_dir, gateway_aliases, log_dir)
+        squid, gateway = proxy_directory(state) / "squid", proxy_directory(state) / "gateway"
+        desired = self.stack_hash(project, state, squid, gateway, aliases, log_dir)
         try:
             stored = read_json(state / "stack.json")
         except CcxError:
@@ -432,17 +403,13 @@ class Docker:
         ):
             # Nothing that shapes the stack changed and all three containers are
             # running: reuse them and only refresh the seeded config.
-            target = "/home/ccx/.config/ccx-opencode"
-            self.exec(project, ["rm", "-rf", target])
-            self.exec(project, ["mkdir", "-p", target])
-            self.exec(project, ["cp", "-a", "/ccx-config/opencode/.", target])
-            self.exec(project, ["python", "-m", "ccx.runtime.prepare_home"])
+            self.seed_config(project)
             return
         # Runtime env and policy changes must not silently keep stale secrets or rules.
         self.remove(project)
         self.ensure_network(project)
-        self.start_proxy(project, proxy_dir, log_dir)
-        self.start_gateway(project, gateway_dir, gateway_aliases)
+        self.start_proxy(project, squid, log_dir)
+        self.start_gateway(project, gateway, aliases)
         agents_dir = self.settings.home / "agents"
 
         args = [
@@ -498,9 +465,14 @@ class Docker:
                 "updated": datetime.now(UTC).isoformat(),
             },
         )
-        # Config dir must be writable (OpenCode writes service.json there).
-        # Re-seed from the read-only mount on every start so edits to the
-        # generated plugin and skill still apply.
+        self.seed_config(project)
+
+    def seed_config(self, project: Project) -> None:
+        """Copy the generated agent config into the container on every open.
+
+        Its directory must be writable, because OpenCode writes service.json there. A new
+        copy from the read-only mount applies edits to the generated plugin and skill.
+        """
         target = "/home/ccx/.config/ccx-opencode"
         self.exec(project, ["rm", "-rf", target])
         self.exec(project, ["mkdir", "-p", target])

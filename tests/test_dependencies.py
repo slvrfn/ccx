@@ -20,7 +20,16 @@ def test_local(settings: Settings) -> None:
     assert not home.exists()
     settings.initialize()
     before = {p: p.stat().st_mtime_ns for p in home.rglob("*")}
-    assert run.invoke(cli, args + ["--check"]).exit_code == 0
+    result = run.invoke(cli, args + ["--check"])
+    assert result.exit_code == 0
+    assert {r["component"] for r in json.loads(result.stdout)["components"]} >= {
+        ".env",
+        "Dockerfile",
+        "compose.yaml",
+        ".dockerignore",
+        "milvus-user.yaml",
+        ".env.example",
+    }
     assert before == {p: p.stat().st_mtime_ns for p in home.rglob("*")}
     for key in ("GRAPHIFY_VERSION", "CLAUDE_CONTEXT_VERSION"):
         env = {key: "99.99.99"}

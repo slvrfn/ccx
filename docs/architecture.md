@@ -4,9 +4,8 @@
 
 Click owns argument parsing and presentation. `Application` owns orchestration;
 `Docker`, `ClaudeContext`, and `Graphify` own infrastructure. The `Runner` protocol
-allows command construction to be tested without starting processes. Both
-context integrations implement the small `ContextBackend` protocol, and neither
-depends on the other.
+allows command construction to be tested without starting processes. The two
+context integrations do not depend on each other.
 
 Host state is in `CCX_HOME`, defaulting to `~/.code-context-cli`. Each project
 gets a path-derived slug, a Docker container, a named HOME volume, and a state
@@ -19,7 +18,7 @@ The source path is resolved before slug generation. Symlink aliases therefore
 refer to one project. Relocating a repository changes its identity. The container
 mount is `/workspace/<slug>`, which is also the Claude Context collection key
 input. The collection naming algorithm is version-specific and isolated in
-`Project.collection` and `runtime.transfer.collection_name`.
+`collection_name` in `src/ccx/project.py`.
 
 ## Synchronization
 
@@ -94,16 +93,15 @@ the gateway alias. So the runtime compares vectors:
   This costs one short embedding request.
 - An incremental refresh keeps the original probe, so gradual drift cannot go unnoticed.
 - An unreachable endpoint is reported as such, never as a changed model.
-- Without a stored probe, the provider, model name, and base URL are compared, and the
-  next successful refresh records a probe.
+- An index without a stored probe is refused until `ccx reindex --full`.
 
 `ccx open` runs the check first (`runtime/embedding_check.py`, not an MCP tool) and asks
 the user what to do. The watcher and agent tool calls never ask; they return an error.
 The probe is a sample: a server that treats the phrase the same but differs on other
 input is not detected.
 
-Exports include the probe, and import compares it with the live endpoint. Bundles
-without one fall back to model name and dimension, with a warning.
+Exports include the probe, and import compares it with the live endpoint. Export and
+import refuse an index or bundle without one.
 
 Before preparing or reusing a collection, ccx probes the embedding endpoint and
 compares its vector dimension with an existing schema. An incompatible collection
@@ -119,7 +117,9 @@ Graphify `extract` supports custom output, force, backend, and code-only flags
 The tested package is `graphifyy==0.9.83`; `graphify update <root>` is code-only and
 uses `GRAPHIFY_OUT`, rather than accepting `--out`. Semantic mode therefore uses
 cache-aware `extract --backend openai` on each refresh. Code-only is the default
-and does not require an inference call.
+and does not require an inference call. `update` also adds a node for each Markdown page
+and heading, which `extract` keeps. The first semantic refresh after code-only ones
+therefore passes `--force`, as `--full` does, and rebuilds the graph without them.
 
 The read allowlist is explicit: query, nodes, neighbors, communities, hub nodes,
 statistics, and shortest path. Other Graphify tools and `clear_index` ask at every
@@ -221,7 +221,11 @@ then installs that exact official OpenCode npm release in Debian with Python 3.1
 and Node 22. It asserts the executable's version after installation. This is not
 a byte-for-byte reuse of the official image's musl executable.
 
-Python runtime dependencies are hash-locked in `requirements-container.txt`;
+The image installs the Python packages that `uv.lock` pins for ccx and its `integration`
+group, so the integration tests run the same versions. `scripts/lock.sh` exports them
+with hashes to `requirements-container.txt`, because the image is built from the installed
+ccx package, which does not contain `uv.lock`. `scripts/check-pins.py` fails if the export
+has a version that is not in `uv.lock`, or lacks a direct dependency.
 Node dependencies use `npm ci` and `package-lock.json`. The project base-image
 tags are pinned to versions; the proxy and gateway images are pinned by digest. For production supply-chain hardening, resolve and
 approve multi-architecture image digests in your registry and scan all dependency
@@ -452,8 +456,8 @@ directly into the target collection and drops it on failure.
 `SIDECAR_MODE=local` uses the shared platform. `SIDECAR_MODE=remote` routes the
 `milvus` alias to `MILVUS_REMOTE_ADDRESS` with TLS verification, and does not
 start the platform. The agent configuration is the same in both modes (tested).
-The remote `Provisioner` and remote Graphify `GraphStore` are interfaces with
-stubs in `src/ccx/provision.py`. A remote owner supplies a package with the
+The remote `Provisioner` is an interface with a stub in `src/ccx/provision.py`. A
+remote owner supplies a package with the
 entry point group `ccx.provisioners`, name `remote`. Until then, remote mode
 stops with a clear error.
 
@@ -503,7 +507,7 @@ Known limits:
 - A `.opencode` directory that the user owns in the repository is writable, so
   OpenCode can run `bun install` there. Without npm in the policy this fails
   and OpenCode continues.
-- The remote provisioner and remote Graphify interfaces are stubs.
+- The remote provisioner is a stub.
 - `ccx verify` requires Docker Engine 26 or later and fails on older versions.
 
 Do not expose ports to the internet or mount untrusted repositories with privileged

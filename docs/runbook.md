@@ -276,7 +276,7 @@ should be backed up separately and retained according to your source-code policy
 ## Release procedure
 
 1. Set the ccx version in `pyproject.toml` and `src/ccx/__init__.py`, then update
-   dependency pins in `pyproject.toml`, runtime input files and Docker stages.
+   dependency pins in `pyproject.toml`, `src/ccx/assets/package.json` and Docker stages.
 2. Run `scripts/lock.sh` and review lock diffs.
 3. Run `scripts/test.sh`, optional real Graphify tests, and upstream contracts.
 4. Build the wheel and source archive with `scripts/build.sh`.

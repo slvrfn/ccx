@@ -39,7 +39,7 @@ from ccx.permissions import (
 from ccx.project import Project
 from ccx.service import Application
 from ccx.watch import is_running
-from tests.conftest import StubAgent
+from tests.conftest import StubAgent, configured
 from tests.test_overrides import tool_policy, write
 from tests.test_service_network import GOOD, ScriptedRunner, app_for
 from tests.test_updates import snapshot
@@ -55,7 +55,7 @@ def home(settings: Settings) -> Path:
 
 
 def with_level(settings: Settings, level: str, **values: str) -> Settings:
-    return Settings(settings.home, {**settings.values, "CCX_AGENT_PERMISSIONS": level, **values})
+    return configured(settings, CCX_AGENT_PERMISSIONS=level, **values)
 
 
 def outcomes(
@@ -794,7 +794,9 @@ def test_unattended_open_uses_suggestions(
     files = open_project(reopened(app), project, shared_agents=False)
     assert "orchestrator" in files["agents"]
     app.link_shared_agents(project)  # Again, after a session that ended with an error.
+    assert (state / "shared-agents.json").exists()
     app.unlink_shared_agents(project)
+    assert not (state / "shared-agents.json").exists()
     assert not list((project.path / ".opencode/agents").glob("orchestrator.md"))
 
 

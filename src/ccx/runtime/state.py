@@ -100,13 +100,14 @@ def similarity_detail(first: list[float], second: list[float]) -> str:
     )
 
 
-def recorded_probe(record: dict[str, Any]) -> list[float] | None:
-    """The probe vector stored with an index or bundle, or None if it predates probes."""
+def recorded_probe(record: dict[str, Any]) -> list[float]:
+    """The probe vector stored with an index or bundle."""
     probe = record.get("probe")
-    if probe is None:
-        return None
     if not isinstance(probe, list) or not all(type(v) in (int, float) for v in probe):
-        raise CcxError("Invalid recorded embedding probe. Run ccx reindex --full.")
+        raise CcxError(
+            "The index or bundle has no valid embedding probe, so its vectors cannot be "
+            "compared with the endpoint. Run ccx reindex --full."
+        )
     return [float(v) for v in probe]
 
 
@@ -126,10 +127,6 @@ def embedding_change(probe: list[float] | None = None) -> str | None:
         return None
     current = embedding_identity()
     baseline = recorded_probe(record)
-    if baseline is None:
-        if {key: record.get(key) for key in current} == current:
-            return None
-        return f"The embedding model changed from {record.get('model')} to {current['model']}."
     live = probe if probe is not None else probe_vector()
     if same_embedding(baseline, live):
         return None

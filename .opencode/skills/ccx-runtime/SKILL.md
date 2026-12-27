@@ -16,13 +16,13 @@ Guidance for working with ccx's container-side runtime in `src/ccx/runtime/`. Th
   - All tools async but delegate sync work to AnyIO worker thread; never `asyncio.run()` inside the event loop.
   - `UPSTREAM = upstream.mjs`, `INCREMENTAL = incremental.mjs` — pinned JS seam.
 - `src/ccx/runtime/graph_build.py` — `build(full=False)`:
-  - `graphify extract` (when full, semantic, or no graph exists) with `--out`, `--force`, `--backend openai` or `--code-only`.
+  - `graphify extract` (when full, semantic, or no graph exists) with `--out`, `--force` (only when full; it skips Graphify's cache), `--backend openai` or `--code-only`.
   - `graphify update` (incremental, code-only, uses `GRAPHIFY_OUT` env).
   - Then `graphify cluster-only` for report + HTML when extract ran.
   - Claims output via `claim_output` (ownership marker).
 - `src/ccx/runtime/transfer.py` — Milvus logical snapshots:
   - `export(destination)` — schema + rows (JSONL) + graph artifacts (`.json/.md/.html`, no symlinks) + snapshot + manifest → ZIP bundle via `create_bundle`.
-  - `restore(source)` — validates manifest, embedding probe (model name if the bundle has none, with a printed warning), and vector dimension, creates the target collection, inserts in batches, checks the row count, builds the index, copies the graph, writes snapshot + `embedding.json` + `imported.json`.
+  - `restore(source)` — validates manifest, embedding probe (required), and vector dimension, creates the target collection, inserts in batches, checks the row count, builds the index, copies the graph, writes snapshot + `embedding.json` + `imported.json`.
   - Refuses existing target collection/graph; drops the target collection and copied graph on failure. No staging collection: `RenameCollection` needs a cluster-level privilege that project users lack.
 - `src/ccx/runtime/state.py` — `root()` (`CCX_PROJECT_PATH`), `state_dir()` (`~/.ccx`), `lock()` (`context.lock`), `validate_path()`, `embedding_identity()`, `probe_vector()`, `same_embedding()`, `embedding_change()`, `validate_embedding()`, `snapshot_status()`.
 - `src/ccx/runtime/embedding_check.py` — run by `ccx open` before its refresh; prints `{"change": reason or null}`. Deliberately not an MCP tool.
@@ -36,7 +36,7 @@ Guidance for working with ccx's container-side runtime in `src/ccx/runtime/`. Th
 
 - All semantic, graph, and transfer operations hold the per-project HOME lock (`context.lock`) to serialize with host CLI.
 - `validate_path` restricts MCP access to the registered project mount.
-- An embedding probe mismatch blocks incremental/search until `reindex --full`.
+- A missing or different embedding probe blocks incremental/search until `reindex --full`.
 - Import is not a distributed transaction; a process kill can leave a partial target collection (runbook covers inspection).
 - Export/import validates Claude Context version, embedding probe, and live vector dimension before promotion.
 - Import does not restore path-dependent Merkle snapshots; first refresh after import is a full rebuild.

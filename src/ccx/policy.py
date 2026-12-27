@@ -38,7 +38,6 @@ PROXY_ALIAS = "egress-proxy"
 PROXY_PORT = 3128
 ALIAS = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
-SOURCES = ("baseline", "user", "project", "settings")
 
 
 @dataclass(frozen=True)
@@ -273,7 +272,7 @@ def endpoint_rule(settings: Settings) -> HttpRule | None:
     return None if wildcard else HttpRule(host, port, "settings", origin)
 
 
-def merge(files: list[tuple[Path, str]], settings: Settings | None = None) -> Policy:
+def merge(files: list[tuple[Path, str]], settings: Settings) -> Policy:
     policy = Policy()
     seen: dict[tuple[str, int], HttpRule] = {}
     services: dict[str, TcpService] = {}
@@ -298,16 +297,15 @@ def merge(files: list[tuple[Path, str]], settings: Settings | None = None) -> Po
                     f"({previous.origin}).",
                 )
             services.setdefault(service.alias, service)
-    inference = endpoint_rule(settings) if settings is not None else None
+    inference = endpoint_rule(settings)
     if inference is not None:
         seen.setdefault((inference.host, inference.port), inference)
     policy.http = list(seen.values())
     policy.tcp = list(services.values())
-    if settings is not None:
-        policy.endpoints = [
-            Endpoint("inference", GATEWAY_PORTS["inference"], settings.url("INFERENCE")),
-            Endpoint("embedding", GATEWAY_PORTS["embedding"], settings.url("EMBEDDING")),
-        ]
+    policy.endpoints = [
+        Endpoint("inference", GATEWAY_PORTS["inference"], settings.url("INFERENCE")),
+        Endpoint("embedding", GATEWAY_PORTS["embedding"], settings.url("EMBEDDING")),
+    ]
     used = dict(GATEWAY_PORTS.items())
     for service in policy.tcp:
         for name, port in used.items():

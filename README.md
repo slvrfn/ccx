@@ -896,8 +896,8 @@ ccx search /path/to/target-repository "authentication"
 Import validates the archive, the Claude Context version, and the embedding model
 before writing anything. An export contains the vector of a fixed test phrase, and
 import refuses the bundle if your endpoint returns a different vector for that phrase.
-A bundle without a test vector is checked only by model name and dimension, and
-import prints a warning. Use a compatible source checkout.
+It also refuses a bundle without a valid test vector: rebuild that index with
+`ccx reindex --full` and export it again. Use a compatible source checkout.
 
 The imported index is intended to be searchable before a refresh. Its first
 subsequent semantic refresh is a full rebuild because path-dependent Merkle
@@ -1169,7 +1169,7 @@ credential rotation and service-image upgrades as coordinated platform changes.
 | `CCX_CPUS` | `4` | CPU limit of the agent container |
 | `CCX_PROTECT_GIT_HOOKS` | `true` | Mount `.git/hooks` and `.git/config` read-only in the agent container |
 | `CCX_ROTATE_ON_OPEN` | `off` | `on` issues a new project Milvus password at every `ccx open`; `off` creates it once and reuses it |
-| `CCX_AGENT_PERMISSIONS` | `standard` | How much OpenCode agents ask in new projects: `strict`, `standard` or `open`. `permissive` is the old name of `standard` |
+| `CCX_AGENT_PERMISSIONS` | `standard` | How much OpenCode agents ask in new projects: `strict`, `standard` or `open` |
 | `CCX_REPO_PERMISSIONS` | `ask` | When a repository's OpenCode config allows what the level asks about: `ask` at `ccx open`, always `enforce` the questions, or `allow` it without a check |
 | `CCX_START_AGENT` | `orchestrator` | The agent that OpenCode starts with. Empty for OpenCode's own default |
 | `CCX_AGENT_DELEGATION` | `limited` | How far OpenCode agents may delegate on their own; `full` allows new sessions and automations, and does not hold agents to their role |
@@ -1307,10 +1307,8 @@ than relying on an earlier opening's setting.
 
 ccx compares vectors, not names or URLs. Each refresh and search embeds one short test
 phrase and compares it with the vector saved when the index was built. This also
-detects a server that switches models without changing its address. An index built by
-an older ccx has no saved vector, so only its model name is checked until its next
-successful refresh. If you changed the endpoint before that refresh, run the full
-reindex yourself.
+detects a server that switches models without changing its address. An index without a
+saved vector cannot be checked, so ccx refuses to use it until a full reindex.
 
 If ccx reports a change for what you know is the same model, for example with different
 quantization, set `SAME_EMBEDDING_COSINE` in `.env` slightly below the similarity shown
@@ -1381,6 +1379,7 @@ most often inspect. Replace the home path if using `CCX_HOME` or `--home`.
     policy.yaml                Optional project egress overlay (you create it)
     agent/                     Mounted read-only at /ccx-config in the agent
       opencode.json            Generated provider, MCP, and permission configuration
+      CONTEXT.md               Generated assistant guidance
       opencode/                Skill and plugins; copied into the container on open
       managed/                 OpenCode managed settings; mounted at /etc/opencode
     plugins/                   Imported plugin snapshots and manifests
@@ -1390,7 +1389,6 @@ most often inspect. Replace the home path if using `CCX_HOME` or `--home`.
       squid/squid.conf         Egress proxy rules
       gateway/nginx.conf       Gateway routes; contains the real credentials
     logs/access.log            Only when CCX_PROXY_LOG=on
-    CONTEXT.md                 Generated assistant guidance
     last-refresh.json          Latest refresh results/errors, not an event history
     watch.log                  Appended watcher errors/output
     watch.json                 Watcher metadata while active
@@ -1401,7 +1399,7 @@ most often inspect. Replace the home path if using `CCX_HOME` or `--home`.
 Inside the repository, ccx manages the files below and, by default, adds relevant
 patterns to `.gitignore`. Review those changes just as you would any generated
 project files. The OpenCode skill and plugin are in the state directory, not the
-repository; `ccx open` removes ccx-owned copies found in `.opencode`.
+repository.
 
 ```text
 <repository>/

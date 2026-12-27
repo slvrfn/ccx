@@ -46,7 +46,6 @@ OPENCODE_FLAGS = {
 CROSS_SESSION_PLUGIN = "opencode.tool.cross-session"
 # Built-in plugin that applies the rules of each agent. A repository could turn it off.
 AGENT_RULES_PLUGIN = "opencode.config.agent"
-LEGACY_FILES = ("opencode.json", "CONTEXT.md")
 
 GUIDANCE = """THIS CODEBASE HAS TWO PRE-BUILT MCP TOOLS THAT ARE ALREADY CONNECTED AND COST NO EXTRA MODEL COMPUTE: USE THEM BEFORE GREPPING OR READING MANY FILES TO UNDERSTAND THE CODEBASE. The claude-context MCP server exposes a pre-built semantic index (tools search_code, get_indexing_status, index_codebase). The graphify MCP server exposes a pre-built code graph (tools query_graph, get_node, get_neighbors, get_community, god_nodes, graph_stats, shortest_path). Consult them first.
 Use graphify for dependencies, call/relationship structure, module or community layout, impact analysis (what calls or depends on a symbol), and locating where a symbol lives. Use claude-context for natural-language "where/how is X implemented" discovery.
@@ -177,8 +176,6 @@ def write_project_files(
         servers["graphify"] = graph
     config = state / "agent"
     config.mkdir(parents=True, exist_ok=True, mode=0o700)
-    for name in LEGACY_FILES:  # Older layouts kept these in the state root.
-        (state / name).unlink(missing_ok=True)
     (agent or OpenCode()).configure(
         AgentContext(
             settings,
@@ -279,7 +276,6 @@ def write_opencode_files(context: AgentContext) -> None:
     }
     for relative, content in files.items():
         atomic_write(base / relative, content, 0o644)
-    remove_legacy_opencode_files(project)
 
 
 SKILL = (
@@ -297,31 +293,6 @@ PLUGIN = (
     "  }\n"
     "})\n"
 )
-
-
-def remove_legacy_opencode_files(project: Project) -> None:
-    """Remove files that earlier ccx versions wrote to <repo>/.opencode.
-
-    Keep anything user-owned.
-    """
-    base = project.path / ".opencode"
-    if base.is_symlink() or not base.is_dir():
-        return
-    for relative, markers in (
-        ("skills/ccx-context/SKILL.md", ("name: ccx-context",)),
-        ("plugins/ccx-context.js", ("export const CcxContext", 'id: "ccx-context"')),
-    ):
-        path = base / relative
-        if any(p.is_symlink() for p in (path, path.parent, path.parent.parent)):
-            continue
-        if not path.is_file():
-            continue
-        head = path.read_text(errors="replace")[:200]
-        if any(marker in head for marker in markers):
-            path.unlink()
-    for directory in (base / "skills/ccx-context", base / "skills", base / "plugins", base):
-        if directory.is_dir() and not directory.is_symlink() and not any(directory.iterdir()):
-            directory.rmdir()
 
 
 def update_ignore(project: Project, patterns: list[str]) -> None:

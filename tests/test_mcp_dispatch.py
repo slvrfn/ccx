@@ -14,25 +14,6 @@ from ccx.mcp_client import result_text, session
 from ccx.runtime import mcp_server
 
 
-@pytest.fixture
-def project_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    repo = tmp_path / "repository"
-    repo.mkdir()
-    for key, value in {
-        "HOME": str(tmp_path / "home"),
-        "CCX_PROJECT_PATH": str(repo),
-        "CCX_GRAPH_OUT": "graphify-out",
-        "CCX_INDEX_TIMEOUT": "5",
-        "EMBEDDING_MODEL": "test-embedding",
-        "SAME_EMBEDDING_COSINE": "0.99",
-        "EMBEDDING_PROVIDER": "OpenAI",
-        "OPENAI_BASE_URL": "http://unused.test/v1",
-        "OPENAI_API_KEY": "test",
-    }.items():
-        monkeypatch.setenv(key, value)
-    return repo
-
-
 @pytest.mark.parametrize(
     "tool,extra",
     [
@@ -43,7 +24,7 @@ def project_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path
     ],
 )
 def test_real_dispatch_moves_sync_work_off_server_loop(
-    project_environment: Path,
+    container_env: Path,
     monkeypatch: pytest.MonkeyPatch,
     tool: str,
     extra: dict[str, Any],
@@ -62,7 +43,7 @@ def test_real_dispatch_moves_sync_work_off_server_loop(
     async def dispatch() -> Any:
         return await mcp_server.mcp.call_tool(
             tool,
-            {"path": str(project_environment), **extra},
+            {"path": str(container_env), **extra},
         )
 
     result = asyncio.run(dispatch())
@@ -71,7 +52,7 @@ def test_real_dispatch_moves_sync_work_off_server_loop(
 
 
 def test_blocking_tool_does_not_block_event_loop(
-    project_environment: Path,
+    container_env: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     heartbeat = threading.Event()
@@ -86,14 +67,14 @@ def test_blocking_tool_does_not_block_event_loop(
         asyncio.get_running_loop().call_later(0.05, heartbeat.set)
         await mcp_server.mcp.call_tool(
             "search_code",
-            {"path": str(project_environment), "query": "code"},
+            {"path": str(container_env), "query": "code"},
         )
 
     asyncio.run(dispatch())
 
 
 def test_stdio_facade_all_tools_without_runtime_warnings(
-    project_environment: Path,
+    container_env: Path,
     capfd: pytest.CaptureFixture[str],
 ) -> None:
     fixture = Path(__file__).parent / "fixtures/mcp_stub_server.py"
@@ -118,7 +99,7 @@ def test_stdio_facade_all_tools_without_runtime_warnings(
                 ("get_indexing_status", {}),
                 ("clear_index", {}),
             ):
-                result = await client.call_tool(tool, {"path": str(project_environment), **extra})
+                result = await client.call_tool(tool, {"path": str(container_env), **extra})
                 assert not result.isError
                 assert tool in result_text(result)
 
