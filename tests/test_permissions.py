@@ -209,7 +209,7 @@ WRITES = [
 def test_roles(settings: Settings, project: Project, level: str, enforce: bool) -> None:
     outcome = outcomes(settings, project, level, enforce)
     work = "ask" if level == "strict" else "allow"
-    readers = ("orchestrator", "code-reviewer", "plan", "explore")
+    readers = ("orchestrator", "design-orchestrator", "code-reviewer", "plan", "explore")
     for agent in readers:
         assert outcome(agent, "edit", "app.py") == "deny"
         assert outcome(agent, "edit", "tests/a.py") == "deny"
@@ -226,6 +226,7 @@ def test_roles(settings: Settings, project: Project, level: str, enforce: bool) 
     assert outcome("general", "edit", "app.py") == work
     for agent, targets in {
         "orchestrator": {"general": work, "test-writer": work, "explore": "allow"},
+        "design-orchestrator": {"general": work, "test-writer": work, "explore": "allow"},
         "build": {"general": work, "explore": "allow"},
         "plan": {"general": "deny", "explore": "allow"},
         "general": {"general": "deny", "test-writer": "deny", "code-reviewer": "allow"},
@@ -386,7 +387,7 @@ def test_variables_do_not_reach_the_managed_settings(settings: Settings) -> None
 def test_full_delegation(settings: Settings, project: Project) -> None:
     full = with_level(settings, "standard", CCX_AGENT_DELEGATION="full")
     config = managed_config(full)
-    assert config["plugins"] == ["opencode.config.agent"]
+    assert "-opencode.tool.cross-session" not in config["plugins"]
     assert not {"automations", "experimental"} & config.keys()
     assert "general" not in config["agents"]  # An implementer without any limit.
     assert config["agents"]["explore"]["permissions"]
@@ -450,9 +451,10 @@ def found(home: Path, project: Project, linking: bool = False) -> dict[str, Agen
 
 
 def test_built_in_and_shared_agents(home: Path, project: Project) -> None:
-    assert set(found(home, project)) == {"build", "plan", "general", "explore"}
+    assert set(found(home, project)) == {"build", "plan", "general", "explore", "egm"}
     agents = found(home, project, linking=True)  # Before the first open: the shipped files.
-    assert {"orchestrator", "code-reviewer", "test-writer"} < set(agents)
+    shipped = {"orchestrator", "design-orchestrator", "code-reviewer", "test-writer"}
+    assert shipped < set(agents)
     assert agents["orchestrator"].mode == "primary" and agents["test-writer"].mode == "subagent"
     assert not any(agent.custom for agent in agents.values())
     write(home, "agents/mine.md", "---\nmode: subagent\ndescription: Deploys\n---\nDeploy.")
@@ -492,7 +494,7 @@ def test_repository_agents(home: Path, project: Project) -> None:
     write(project.path, ".opencode/modes/quick.md", "---\nmode: subagent\n---\nx")
     write(project.path, ".opencode/modes/nested/ignored.md", "---\nmode: subagent\n---\nx")
     agents = found(home, project)
-    names = {"build", "plan", "general", "new", "old", "team/lead", "bare", "quick"}
+    names = {"build", "plan", "general", "egm", "new", "old", "team/lead", "bare", "quick"}
     assert set(agents) == names
     assert not agents["build"].custom and agents["build"].source == "built-in"
     assert agents["general"].custom and agents["general"].mode == "subagent"
@@ -510,7 +512,7 @@ def test_shared_agents_count_only_when_linked(home: Path, project: Project) -> N
     agents.mkdir(parents=True)
     (agents / "mine.md").symlink_to(home / "agents/mine.md")  # Left by an earlier session.
     (agents / "code-reviewer.md").symlink_to(agents / "code-reviewer.md")
-    assert set(found(home, project)) == {"build", "plan", "general", "explore", "mine"}
+    assert set(found(home, project)) == {"build", "plan", "general", "explore", "egm", "mine"}
     agents_when_linking = found(home, project, linking=True)
     assert {"mine", "other", "orchestrator"} < agents_when_linking.keys()
     assert "code-reviewer" not in agents_when_linking
@@ -788,7 +790,8 @@ def test_unattended_open_uses_suggestions(
     state = app.store.location(project)
     assert not (state / assignments.RECORD).exists()
     # The shared agents are not linked; OpenCode would create them from ccx's rules.
-    assert files["agents"].keys() == {"build", "plan", "general", "explore", "sql-review"}
+    expected = {"build", "plan", "general", "explore", "egm", "sql-review"}
+    assert files["agents"].keys() == expected
     # Another terminal has a session open, so its agents keep their rules.
     app.link_shared_agents(project)
     files = open_project(reopened(app), project, shared_agents=False)

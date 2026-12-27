@@ -23,7 +23,7 @@ endpoint. Use disposable, non-sensitive code.
 | --- | --- |
 | `tests/test_graphify_integration.py` | `CCX_TEST_GRAPHIFY=1`; set by `test-integrations.sh` |
 | `tests/test_semantic_integration.py` | `CCX_TEST_SEMANTIC=1`; set by `test-integrations.sh` |
-| `tests/test_opencode_permissions.py` | `CCX_RUN_DOCKER_TESTS=1`, and the pinned OpenCode image is on this computer. It runs real tool calls from a scripted model in an offline container. Run it after an OpenCode upgrade |
+| `tests/test_opencode_permissions.py` | `CCX_RUN_DOCKER_TESTS=1`, and the pinned OpenCode image is on this computer. It runs real tool calls from a scripted model in an offline container. Run it after an upgrade of OpenCode or EGM |
 | `tests/test_gitlab_ci.py` | `.gitlab-ci.yml` exists |
 | `test_squid_parses_rendered_config`, `test_nginx_parses_rendered_config` | `squid` or `nginx` is on `PATH`; `CCX_REQUIRE_PROXY_PARSERS=1` makes a missing parser fail instead of skip |
 

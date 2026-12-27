@@ -24,13 +24,14 @@ description: Load when you need to understand the ccx codebase: its source layou
 - `updates.py` — records which ccx build generated a project (`generated.json`) and lists what an older one left out of date.
 - `permissions.py` — permission levels (one table) and agent roles, turned into OpenCode rules. `assignments.py` — which agents a project has, their roles, its level and test files; what `ccx open` asks and remembers.
 - `overrides.py` — reads the repository's OpenCode config, finds rules that loosen ccx's questions, and turns rules into managed policies. Follows OpenCode's own matching; recheck all three on an OpenCode upgrade.
+- `egm.py` — the Elephant-Goldfish Model: design documents, and reviewers that do not see the conversation. `assets/egm/` is upstream's unmodified OpenCode adapter; regenerate it with `scripts/update-egm.sh`.
 - `semantic.py` — `ClaudeContext` host adapter: invoke MCP tools inside the container via `docker exec` + stdio MCP client.
 - `graph/` — Graphify adapter: `backend.py` (build/status/query), `output.py` (ownership marker guard), `serve.py` (read-only MCP allowlist), `status.py`.
 - `runtime/` — Container-side entry points: `mcp_server.py` (FastMCP facade), `graph_build.py`, `clear_graph.py`, `transfer.py` (Milvus export/import), `state.py` (locks, paths, embedding identity), `prepare_home.py` (OpenCode config seeding), `netcheck.py` (`ccx verify` checks), `*.mjs` (Claude Context adapter), `context-sizes/` (OpenCode plugin and store for model context sizes).
 - `watch.py` — Native file watcher: observer queue + debounce foreground loop, one watcher per project; exits when the project container is gone.
 - `transfer.py` — Host-side ZIP bundle creation/validation for export/import.
 - `mcp_client.py` — stdio MCP client session and error wrapping.
-- `assets/` — Dockerfile, Compose, `.env.example`, proxy/gateway templates, baseline policy, shared agents, dependency locks.
+- `assets/` — Dockerfile, Compose, `.env.example`, proxy/gateway templates, baseline policy, shared agents, dependency locks, EGM bundle.
 - `io.py` — Atomic writes, JSON read/write, `safe_child` path traversal guard.
 - `errors.py` — `CcxError` (user-facing failures).
 - `__main__.py`, `__init__.py` — package entry.

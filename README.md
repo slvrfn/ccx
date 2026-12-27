@@ -10,6 +10,7 @@ implementation, not hypothetical upstream features.
 | Goal | Start here |
 |---|---|
 | Set up a repository | [First project](docs/guides/first-project.md) |
+| Design a change and have it reviewed before coding | [Design with EGM](docs/guides/design-with-egm.md) |
 | Add, upgrade and undo an OpenCode plugin | [OpenCode plugins](docs/guides/opencode-plugins.md) |
 | Share a reviewed bundle, not a home directory | [Team setup](docs/guides/team-setup.md) |
 | Resolve version drift or maintain locks | [Dependencies](docs/guides/dependencies.md) |
@@ -33,6 +34,7 @@ inspection errors exit 1, and --check also fails on missing inputs or proven inc
 - [Opening and configuring projects](#opening-and-configuring-projects)
 - [Managing OpenCode plugins](#managing-opencode-plugins)
 - [Shared OpenCode agents](#shared-opencode-agents)
+- [Design documents with EGM](#design-documents-with-egm)
 - [Searching and inspecting context](#searching-and-inspecting-context)
 - [Refreshing context](#refreshing-context)
 - [Watching file changes](#watching-file-changes)
@@ -535,10 +537,11 @@ because OpenCode would save it for every file.
 
 | Role | Edits | Shell | Starts other agents | Agents |
 | --- | --- | --- | --- | --- |
-| `coordinator` | None | Read-only | Any | `orchestrator` |
+| `coordinator` | None | Read-only | Any | `orchestrator`, `design-orchestrator` |
 | `reviewer` | None | Read-only | Read-only ones | `code-reviewer`, `plan`, `explore` |
 | `tester` | Test files | By level | Read-only ones | `test-writer` |
 | `implementer` | By level | By level | Any | `build`, `general` |
+| `designer` | `docs/designs/`, `.egm/` | Read-only | Any; `egm` only its own reviewers | `egm` |
 
 - **Read-only shell:** `git status`, `diff`, `log`, `show`, `blame`, `ls-files`, `rev-parse`,
   `merge-base` and `branch --show-current`, and `ls`, `pwd`, `cat`, `head`, `tail`, `wc` and
@@ -665,9 +668,10 @@ See [OpenCode plugins](docs/guides/opencode-plugins.md) for the full walkthrough
 
 ## Shared OpenCode agents
 
-`ccx init` installs three OpenCode agent definitions in `agents/` under the
-application home: `orchestrator` (primary), `code-reviewer`, and `test-writer`
-(subagents). You can edit them or add your own `*.md` files there. What they may do comes from
+`ccx init` installs four OpenCode agent definitions in `agents/` under the
+application home: `orchestrator` and `design-orchestrator` (primary), `code-reviewer`, and
+`test-writer` (subagents). `orchestrator` plans a change with you in chat and delegates it;
+`design-orchestrator` delegates a finished design document. You can edit them or add your own `*.md` files there. What they may do comes from
 the project's level and their role; see [Agent permissions](#agent-permissions).
 
 You can add permission rules to these files. Because the files are yours, ccx does not ask about
@@ -683,6 +687,28 @@ and removes those links when the session ends normally. An agent that already
 exists in the repository with the same name is never replaced. The links are not
 added to `.gitignore`, so do not commit them during a session.
 `--no-interactive` does not create links, so OpenCode then starts with its own default agent.
+
+## Design documents with EGM
+
+Every OpenCode project includes Google's
+[Elephant-Goldfish Model](https://github.com/google/elephant-goldfish-model) (EGM). It separates
+design from review:
+
+1. The `egm` agent drafts a design document with you.
+2. Fresh, read-only reviewers check the document without seeing your conversation. You choose how
+   many review stages or which reviewers run.
+3. You approve the design, and `design-orchestrator` implements it.
+
+Start with `/egm`, or follow [Design with EGM](docs/guides/design-with-egm.md). `orchestrator` stays
+the starting agent.
+
+- **Files:** designs go in `docs/designs/`, drafts and reports in `.egm/`. `ccx open` adds `/.egm/` to
+  the repository's `.gitignore`. `egm` can edit nothing else.
+- **Commands:** `/egm`, `/egm-brainstorm`, `/egm-draft`, `/egm-review`, `/egm-review-loop`,
+  `/egm-resolve`, `/egm-lite`, `/egm-bootstrap`, and `/egm-drift-report`. The guide lists what does
+  not work in ccx.
+- **Status:** ccx ships upstream's OpenCode adapter without changes. Upstream calls it experimental.
+- **Other harnesses** do not get EGM from ccx.
 
 ## Searching and inspecting context
 
@@ -1564,7 +1590,8 @@ assuming those features exist.
   deployment, real endpoints, credentials, or interactive tool approvals have
   passed acceptance testing.
 - **Licensing:** ccx is released under the [MIT License](LICENSE). Third-party packages
-  retain their own licenses.
+  retain their own licenses. The bundled EGM files are under the
+  [Apache License 2.0](src/ccx/assets/egm/bundle/LICENSE).
 
 Continue with the documents below for implementation details and recorded
 verification boundaries. They complement this command reference rather than

@@ -13,6 +13,7 @@ from typing import Any, Literal
 
 import yaml
 
+from ccx import egm
 from ccx.config import LEVELS, safe_home_root
 from ccx.errors import CcxError
 from ccx.graph.serve import READ_TOOLS
@@ -77,6 +78,8 @@ TABLE: tuple[tuple[str, str, Effects], ...] = (
     ("read", "*.env.example", ALLOW),
     ("webfetch", "*", DENY),
     ("websearch", "*", DENY),
+    # Reviewers read their own instructions there. The files are part of the image.
+    ("external_directory", f"{egm.BUNDLE}/*", ALLOW),
     ("claude-context_search_code", "*", ALLOW),
     ("claude-context_get_indexing_status", "*", ALLOW),
     ("claude-context_index_codebase", "*", ALLOW),
@@ -149,7 +152,10 @@ def permission_rules(level: str, readers: Sequence[str] = ()) -> dict[str, Any]:
     """
     # Validation guarantees a known level; the fallback is defensive only.
     column = LEVELS.index(level) if level in LEVELS else LEVELS.index("standard")
-    starts = (("task", "*", WORK), *(("task", name, ALLOW) for name in readers))
+    starts = (
+        ("task", "*", WORK),
+        *(("task", name, ALLOW) for name in (*readers, *egm.reviewers())),
+    )
     tools: dict[str, dict[str, str]] = {}
     for tool, resource, effects in (*TABLE, *starts):
         entries = tools.setdefault(tool, {})
@@ -215,11 +221,15 @@ ROLES = {
         Role("reviewer", start="read-only"),
         Role("tester", edit="tests", shell="level", start="read-only"),
         Role("implementer", edit=True, shell="level", start="any"),
+        Role("designer", edit=egm.FILES, start="any"),
     )
 }
 # Agents that ccx ships, and OpenCode's built-in ones.
 AGENT_ROLES = {
     "orchestrator": "coordinator",
+    "design-orchestrator": "coordinator",
+    # Upstream's guard limits the agents that it may start to its reviewers.
+    egm.AGENT: "designer",
     "code-reviewer": "reviewer",
     "test-writer": "tester",
     "build": "implementer",

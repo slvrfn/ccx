@@ -12,7 +12,8 @@ from typing import Any
 
 import pytest
 
-from ccx.config import Settings, asset_root, safe_home_root
+from ccx import egm
+from ccx.config import LEVELS, Settings, asset_root, safe_home_root
 from ccx.generated import OPENCODE_CONFIG_DIR
 from ccx.io import read_json, write_json
 from ccx.policy import GATEWAY_PORTS
@@ -265,3 +266,93 @@ def test_sessions_cannot_move(
     (session.project.path / ".opencode").mkdir()
     result = session.run()["move"]["results"][0]
     assert ("Unknown tool" if delegation == "limited" else session.project.mount) in result
+
+
+# --- The Elephant-Goldfish Model. Upstream tests its guard with an older OpenCode. ---
+
+PERSONA = f"{egm.BUNDLE}/agents/zoom_out.md"
+STANDARD = f"{egm.BUNDLE}/resources/document_standards/zoom-out-standard.md"
+UNAVAILABLE = "Tool is not available"
+
+
+@pytest.fixture
+def design(session: OpenCodeSession) -> str:
+    """The path of a design document in the container."""
+    path = session.project.path
+    (path / "docs/designs").mkdir(parents=True)
+    (path / "docs/designs/a.md").write_text("# Design\n\nA design.\n")
+    (path / "AGENTS.md").write_text("PROJECT RULES\n")
+    return f"{session.project.mount}/docs/designs/a.md"
+
+
+def review(design: str, *extra: Call, reads: tuple[str, ...] = (PERSONA, STANDARD)) -> Call:
+    calls = [("read", {"path": path}) for path in (*reads, design)]
+    prompt = (
+        f"{script('goldfish', *calls, *extra)}\n\nEGM required reads:\n- {design}\n- {STANDARD}"
+    )
+    return start("egm-zoom-out", prompt)
+
+
+@pytest.mark.parametrize("choice", ["allow", "enforce"])
+@pytest.mark.parametrize("level", LEVELS)
+def test_goldfish_start_fresh(
+    session: OpenCodeSession, design: str, level: str, choice: str
+) -> None:
+    session.add("egm", "elephant", review(design, write("x.py"), shell("ls")))  # Without --auto.
+    result = session.run(permissions=level, repo_permissions=choice)
+    elephant, goldfish = result["elephant"], result["goldfish"]
+    assert goldfish["tools"] == ["glob", "read"]
+    *reads, wrote, ran = goldfish["results"]
+    assert len(reads) == 3 and all(text.startswith("Read file") for text in reads)
+    assert UNAVAILABLE in wrote and UNAVAILABLE in ran
+    seen = goldfish["system"] + goldfish["user"]
+    for text in ("claude-context", "PROJECT RULES", egm.INSTRUCTIONS.strip()):
+        assert text in elephant["system"] and text not in seen
+    assert 'state="completed"' in elephant["user"]
+    assert "incomplete review" not in elephant["user"]
+
+
+@pytest.mark.parametrize("level", LEVELS)
+def test_elephant_only_writes_designs(session: OpenCodeSession, design: str, level: str) -> None:
+    allowed = [write("docs/designs/b.md"), write(".egm/report.md")]
+    denied = [write("app.py"), write("docs/b.md"), write("tests/test_app.py"), shell("touch x")]
+    session.add("egm", "elephant", *allowed, *denied, start("general", script("never")), auto=True)
+    session.add("egm", "asks", write("docs/designs/c.md"))
+    for agent in ("orchestrator", "design-orchestrator", "build"):
+        session.add(agent, agent, start("egm-zoom-out", script("never")), auto=True)
+    session.add("", "default", shell("ls"))
+    result = session.run(permissions=level)
+    *results, other = result["elephant"]["results"]
+    assert all("Created" in text for text in results[:2])
+    assert len(results) == 6 and all(DENIED in text for text in results[2:])
+    assert "only EGM reviewers" in other and "never" not in result
+    assert ASKED in result["asks"]["results"][0]
+    assert "You are Orchestrator" in result["default"]["system"]
+    assert "You are Design Orchestrator" in result["design-orchestrator"]["system"]
+
+
+def test_incomplete_reviews_block_the_report(session: OpenCodeSession, design: str) -> None:
+    # The guard judges the review, whatever OpenCode itself reports.
+    skipped = review(design, reads=(PERSONA,))
+    session.add("egm", "elephant", skipped, write(".egm/report.md"), auto=True)
+    result = session.run()
+    assert "incomplete review" in result["elephant"]["user"]
+    assert "no report can be written" in result["elephant"]["results"][1]
+    assert not (session.project.path / ".egm/report.md").exists()
+
+
+def test_repository_cannot_loosen_goldfish(session: OpenCodeSession, design: str) -> None:
+    everything = [{"action": "*", "resource": "*", "effect": "allow"}]
+    names = ("egm", "egm-zoom-out")
+    config = {
+        "plugins": ["-egm-guard", f"-{egm.config()['plugins'][0]['package']}"],
+        "agents": {name: {"permissions": everything} for name in names},
+    }
+    write_json(session.project.path / "opencode.json", config)
+    session.add("egm", "elephant", write("app.py"), review(design, write("x.py")), auto=True)
+    session.add("build", "build", start("egm-zoom-out", script("never")), auto=True)
+    result = session.run(repo_permissions="allow")
+    assert DENIED in result["elephant"]["results"][0]
+    assert result["goldfish"]["tools"] == ["glob", "read"]
+    assert UNAVAILABLE in result["goldfish"]["results"][3]
+    assert "never" not in result

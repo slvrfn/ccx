@@ -1,6 +1,6 @@
 // A model endpoint for tests/test_opencode_permissions.py. The user message is a script:
 // {"id": "...", "calls": [{"name": "write", "input": {...}}]}. Each request answers with the next
-// call. Every request is logged with the results so far.
+// call. Every request is logged with the results so far, its tools, and the text the model sees.
 import { appendFileSync } from "node:fs"
 
 const text = (content) =>
@@ -30,11 +30,11 @@ Bun.serve({
     const plan = script(messages)
     const results = messages.filter((item) => item.role === "tool").map((item) => text(item.content))
     const call = tools.length ? plan?.calls[results.length] : undefined
-    if (plan && tools.length)
-      appendFileSync(
-        process.env.MODEL_LOG,
-        JSON.stringify({ id: plan.id, results }) + "\n",
-      )
+    if (plan && tools.length) {
+      const said = (role) => messages.filter((item) => item.role === role).map((item) => text(item.content)).join("\n")
+      const entry = { id: plan.id, results, tools: tools.map((tool) => tool.function.name).sort(), system: said("system"), user: said("user") }
+      appendFileSync(process.env.MODEL_LOG, JSON.stringify(entry) + "\n")
+    }
     const body = call
       ? chunks({ tool_calls: [{ index: 0, id: `call_${plan.id}_${results.length}`, type: "function", function: { name: call.name, arguments: JSON.stringify(call.input) } }] }, "tool_calls")
       : chunks({ content: "done" }, "stop")

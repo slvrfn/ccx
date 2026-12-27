@@ -198,6 +198,33 @@ Configuration and plugin files use the documented OpenCode formats
 ([MCP configuration](https://opencode.ai/docs/mcp-servers/),
 [plugin API](https://opencode.ai/docs/plugins/)).
 
+## Elephant-Goldfish Model
+
+`src/ccx/assets/egm/` is the output of upstream's own installer, made by `scripts/update-egm.sh` from a
+pinned commit. It is not edited: `installation.json` has a digest of every file, and
+`tests/test_egm.py` compares them. The installer writes absolute paths, so the script uses the path
+that the files have in the image, `/opt/ccx/ccx/assets/egm`. They are read-only there.
+
+Upstream's guard plugin registers the reviewers, removes inherited instructions and all tools but
+`read` and `glob` from them, and rejects a review if a required file was not read. ccx connects it as
+follows (`egm.py`, `generated.py`, `permissions.py`):
+
+| What | Where | Why |
+| --- | --- | --- |
+| `skills`, `agents`, `commands` | `agent/opencode.json` | Upstream's `default_agent` is left out, so `CCX_START_AGENT` decides |
+| The guard | Managed `plugins` | A repository could turn off a plugin from `opencode.json`. Managed plugins also load last, so the guard can remove what ccx's and the user's plugins add |
+| Role `designer` for `egm` | Managed `agents` | Limits edits to designs and reports. It does not deny starting agents: that would hide the tool, and the guard allows only its reviewers |
+| Reviewers may start, and read their bundle | Level rules, at every level | Otherwise `strict` asks, and with `enforce` its policies outrank the guard |
+| No rules for the reviewers | | OpenCode would create the agents from them, even without the guard |
+| `EGM artifact directory: .egm` | `agent/EGM.md`, an instruction file | Upstream's setting. Reports must be in the repository, because reviewers cannot read elsewhere |
+
+Upstream pins OpenCode 2.4.5. The guard depends on OpenCode internals, such as the text of the read
+tool and of background results, and earlier OpenCode updates broke it. With 2.6.7, upstream's probe
+passes 48 of 49 checks. The other one expects the guard to reject an empty review itself; OpenCode now
+reports an error first, and the guard rejects the review for that reason. After an upgrade of OpenCode
+or EGM, run `tests/test_opencode_permissions.py`. If it fails, do not patch the bundle silently: keep
+the older version or decide how to replace the adapter.
+
 ## Projects from an older ccx
 
 Each open writes `projects/<slug>/generated.json`: the ccx version, a digest of the

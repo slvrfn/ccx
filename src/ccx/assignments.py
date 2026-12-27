@@ -15,6 +15,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
+from ccx import egm
 from ccx.config import LEVELS, asset_root, inputs
 from ccx.errors import CcxError
 from ccx.io import read_json, write_json
@@ -25,6 +26,7 @@ from ccx.overrides import (
     links_into,
     load,
     matches,
+    native_agent,
     quote,
 )
 from ccx.permissions import (
@@ -128,6 +130,10 @@ def inventory(home: Path, project: Project, linking: bool) -> tuple[list[Agent],
     """
     layers, _ = load(project.path, home / "agents", _linked(home, project, linking))
     found = {name: Agent(name, mode) for name, mode in BUILTIN_MODES.items()}
+    # Its reviewers are not listed: OpenCode would create them from ccx's rules, even without the
+    # guard plugin that holds them to a review.
+    designer = native_agent(egm.AGENT, egm.config()["agents"][egm.AGENT], "built-in")
+    found[egm.AGENT] = Agent(egm.AGENT, designer.mode or "primary", rules=designer.rules)
     for layer in layers:
         name = layer.agent
         if name is None or not PLAIN_NAME.fullmatch(name):

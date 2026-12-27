@@ -344,7 +344,7 @@ def _legacy_agent(name: str, data: dict[str, Any], source: str) -> Layer:
     return _layer(name, data, source, legacy_rules(combined, source), "disable")
 
 
-def _native_agent(name: str, data: dict[str, Any], source: str) -> Layer:
+def native_agent(name: str, data: dict[str, Any], source: str) -> Layer:
     return _layer(name, data, source, _native_rules(data.get("permissions"), source), "disabled")
 
 
@@ -373,7 +373,7 @@ def _config_layers(data: dict[str, Any], source: str) -> list[Layer]:
             ),
         )
     ]
-    for key, read in (("agent", _legacy_agent), ("mode", _legacy_agent), ("agents", _native_agent)):
+    for key, read in (("agent", _legacy_agent), ("mode", _legacy_agent), ("agents", native_agent)):
         agents = data.get(key)
         for name, agent in agents.items() if isinstance(agents, dict) else ():
             if isinstance(agent, dict):
@@ -421,7 +421,7 @@ def markdown_layer(text: str, source: str, default_name: str) -> Layer:
     if not isinstance(data, dict):
         return unclear
     name = data["name"] if isinstance(data.get("name"), str) else default_name
-    read = _native_agent if NATIVE_KEYS & data.keys() else _legacy_agent
+    read = native_agent if NATIVE_KEYS & data.keys() else _legacy_agent
     # Unlike in JSON, OpenCode does not replace variables here.
     return replace(read(name, data, source), redefines=True)
 

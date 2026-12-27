@@ -117,7 +117,8 @@ def test_delegation_is_limited_unless_full(settings: Settings, project: Project)
     assert limited["automations"] is False
     # These tools never request a permission, so only removing their plugin stops them.
     # A repository could switch off the other one, and with it every permission rule.
-    assert limited["plugins"] == ["opencode.config.agent", "-opencode.tool.cross-session"]
+    first, *_, last = limited["plugins"]
+    assert (first, last) == ("opencode.config.agent", "-opencode.tool.cross-session")
     full = configured(settings, CCX_AGENT_DELEGATION="full")
     assert set(managed_config(full)) == {"$schema", "plugins", "policies", "agents"}
     # A repository's config overrides opencode.json, so the limits must not live only there.

@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from ccx import egm
 from ccx.agents import Agent, AgentContext, OpenCode
 from ccx.config import Settings, safe_home_root
 from ccx.errors import CcxError
@@ -92,6 +93,7 @@ def opencode_config(
     model = settings.get("INFERENCE_MODEL")
     start = settings.get("CCX_START_AGENT")
     catalog = catalog or Catalog((Model(model),) if model else ())
+    adapter = egm.config()
     return {
         "$schema": "https://opencode.ai/config.json",
         "autoupdate": False,
@@ -113,11 +115,13 @@ def opencode_config(
             }
         },
         "plugins": [{"package": CONTEXT_SIZES, "options": _size_options(catalog)}],
+        # Its default agent is left out, and its plugin is in the managed settings.
+        **{key: adapter[key] for key in ("skills", "agents", "commands")},
         "mcp": mcp,
         "permission": permission_rules(
             settings.values.get("CCX_AGENT_PERMISSIONS", ""), team.readers
         ),
-        "instructions": ["/ccx-config/CONTEXT.md"],
+        "instructions": ["/ccx-config/CONTEXT.md", "/ccx-config/EGM.md"],
     }
 
 
@@ -138,7 +142,8 @@ def managed_config(
         statements = [item for item in statements if item["action"] == "tool.use"]
     config: dict[str, Any] = {
         "$schema": "https://opencode.ai/config.json",
-        "plugins": [AGENT_RULES_PLUGIN],
+        # EGM's guard is here because a repository could turn it off, too.
+        "plugins": [AGENT_RULES_PLUGIN, *egm.config()["plugins"]],
         "policies": [*statements, *protected_policies(level)],
         "agents": {
             name: {"permissions": native(rules)}
@@ -252,6 +257,8 @@ def write_opencode_files(context: AgentContext) -> None:
 
     render(context.state.parent)
     project = context.project
+    atomic_write(context.state / "EGM.md", egm.INSTRUCTIONS, 0o644)
+    update_ignore(project, [f"/{egm.SCRATCH}/"])
     write_json(
         context.state / "opencode.json",
         opencode_config(

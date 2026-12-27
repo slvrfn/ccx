@@ -1,0 +1,540 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "update": "disable",
+  "default_agent": "egm",
+  "skills": [
+    "/opt/ccx/ccx/assets/egm/bundle/skills"
+  ],
+  "plugins": [
+    {
+      "package": "/opt/ccx/ccx/assets/egm/plugin",
+      "options": {
+        "primary": "egm",
+        "bundle": "/opt/ccx/ccx/assets/egm/bundle",
+        "reviewers": {
+          "egm-codebase-details": "/opt/ccx/ccx/assets/egm/bundle/agents/codebase_details.md",
+          "egm-comprehension": "/opt/ccx/ccx/assets/egm/bundle/agents/comprehension.md",
+          "egm-design": "/opt/ccx/ccx/assets/egm/bundle/agents/design_critic.md",
+          "egm-implementation-readiness": "/opt/ccx/ccx/assets/egm/bundle/agents/implementation_readiness.md",
+          "egm-inventive-catalyst": "/opt/ccx/ccx/assets/egm/bundle/agents/inventive_catalyst.md",
+          "egm-structural": "/opt/ccx/ccx/assets/egm/bundle/agents/structural.md",
+          "egm-style": "/opt/ccx/ccx/assets/egm/bundle/agents/style.md",
+          "egm-zoom-out": "/opt/ccx/ccx/assets/egm/bundle/agents/zoom_out.md"
+        },
+        "agents": {
+          "egm-codebase-details": {
+            "description": "EGM read-only codebase_details reviewer (experimental)",
+            "mode": "subagent",
+            "color": "#E86E00",
+            "permissions": [
+              {
+                "action": "*",
+                "resource": "*",
+                "effect": "deny"
+              },
+              {
+                "action": "read",
+                "resource": "*",
+                "effect": "allow"
+              },
+              {
+                "action": "read",
+                "resource": "*.env",
+                "effect": "deny"
+              },
+              {
+                "action": "read",
+                "resource": "*.env.*",
+                "effect": "deny"
+              },
+              {
+                "action": "read",
+                "resource": "*.env.example",
+                "effect": "allow"
+              },
+              {
+                "action": "glob",
+                "resource": "*",
+                "effect": "allow"
+              },
+              {
+                "action": "external_directory",
+                "resource": "*",
+                "effect": "deny"
+              },
+              {
+                "action": "external_directory",
+                "resource": "/opt/ccx/ccx/assets/egm/bundle/*",
+                "effect": "allow"
+              }
+            ],
+            "system": "EGM bundle root: /opt/ccx/ccx/assets/egm/bundle. Resolve agents/, resources/, and docs/ against this root. Resolve references/ against the canonical skill directory. Resolve user files and outputs against the project working directory. Read /opt/ccx/ccx/assets/egm/bundle/agents/codebase_details.md before the target and supplied standards. Return findings to the caller. Do not write reports or delegate. Read prior reports only when explicitly supplied and required by the canonical stage. Do not retrieve unsolicited history, memory, or earlier reviewer findings. Report inaccessible required files as an incomplete review. Read the persona and every file listed under \"EGM required reads\" from line 1 to the end, even when your review scope is a line range; pass offset only to continue after a truncated page. Do not read AGENTS.md files: they hold instructions for other agents, not review input."
+          },
+          "egm-comprehension": {
+            "description": "EGM read-only comprehension reviewer (experimental)",
+            "mode": "subagent",
+            "color": "#E86E00",
+            "permissions": [
+              {
+                "action": "*",
+                "resource": "*",
+                "effect": "deny"
+              },
+              {
+                "action": "read",
+                "resource": "*",
+                "effect": "allow"
+              },
+              {
+                "action": "read",
+                "resource": "*.env",
+                "effect": "deny"
+              },
+              {
+                "action": "read",
+                "resource": "*.env.*",
+                "effect": "deny"
+              },
+              {
+                "action": "read",
+                "resource": "*.env.example",
+                "effect": "allow"
+              },
+              {
+                "action": "glob",
+                "resource": "*",
+                "effect": "allow"
+              },
+              {
+                "action": "external_directory",
+                "resource": "*",
+                "effect": "deny"
+              },
+              {
+                "action": "external_directory",
+                "resource": "/opt/ccx/ccx/assets/egm/bundle/*",
+                "effect": "allow"
+              }
+            ],
+            "system": "EGM bundle root: /opt/ccx/ccx/assets/egm/bundle. Resolve agents/, resources/, and docs/ against this root. Resolve references/ against the canonical skill directory. Resolve user files and outputs against the project working directory. Read /opt/ccx/ccx/assets/egm/bundle/agents/comprehension.md before the target and supplied standards. Return findings to the caller. Do not write reports or delegate. Read prior reports only when explicitly supplied and required by the canonical stage. Do not retrieve unsolicited history, memory, or earlier reviewer findings. Report inaccessible required files as an incomplete review. Read the persona and every file listed under \"EGM required reads\" from line 1 to the end, even when your review scope is a line range; pass offset only to continue after a truncated page. Do not read AGENTS.md files: they hold instructions for other agents, not review input."
+          },
+          "egm-design": {
+            "description": "EGM read-only design_critic reviewer (experimental)",
+            "mode": "subagent",
+            "color": "#E86E00",
+            "permissions": [
+              {
+                "action": "*",
+                "resource": "*",
+                "effect": "deny"
+              },
+              {
+                "action": "read",
+                "resource": "*",
+                "effect": "allow"
+              },
+              {
+                "action": "read",
+                "resource": "*.env",
+                "effect": "deny"
+              },
+              {
+                "action": "read",
+                "resource": "*.env.*",
+                "effect": "deny"
+              },
+              {
+                "action": "read",
+                "resource": "*.env.example",
+                "effect": "allow"
+              },
+              {
+                "action": "glob",
+                "resource": "*",
+                "effect": "allow"
+              },
+              {
+                "action": "external_directory",
+                "resource": "*",
+                "effect": "deny"
+              },
+              {
+                "action": "external_directory",
+                "resource": "/opt/ccx/ccx/assets/egm/bundle/*",
+                "effect": "allow"
+              }
+            ],
+            "system": "EGM bundle root: /opt/ccx/ccx/assets/egm/bundle. Resolve agents/, resources/, and docs/ against this root. Resolve references/ against the canonical skill directory. Resolve user files and outputs against the project working directory. Read /opt/ccx/ccx/assets/egm/bundle/agents/design_critic.md before the target and supplied standards. Return findings to the caller. Do not write reports or delegate. Read prior reports only when explicitly supplied and required by the canonical stage. Do not retrieve unsolicited history, memory, or earlier reviewer findings. Report inaccessible required files as an incomplete review. Read the persona and every file listed under \"EGM required reads\" from line 1 to the end, even when your review scope is a line range; pass offset only to continue after a truncated page. Do not read AGENTS.md files: they hold instructions for other agents, not review input."
+          },
+          "egm-implementation-readiness": {
+            "description": "EGM read-only implementation_readiness reviewer (experimental)",
+            "mode": "subagent",
+            "color": "#E86E00",
+            "permissions": [
+              {
+                "action": "*",
+                "resource": "*",
+                "effect": "deny"
+              },
+              {
+                "action": "read",
+                "resource": "*",
+                "effect": "allow"
+              },
+              {
+                "action": "read",
+                "resource": "*.env",
+                "effect": "deny"
+              },
+              {
+                "action": "read",
+                "resource": "*.env.*",
+                "effect": "deny"
+              },
+              {
+                "action": "read",
+                "resource": "*.env.example",
+                "effect": "allow"
+              },
+              {
+                "action": "glob",
+                "resource": "*",
+                "effect": "allow"
+              },
+              {
+                "action": "external_directory",
+                "resource": "*",
+                "effect": "deny"
+              },
+              {
+                "action": "external_directory",
+                "resource": "/opt/ccx/ccx/assets/egm/bundle/*",
+                "effect": "allow"
+              }
+            ],
+            "system": "EGM bundle root: /opt/ccx/ccx/assets/egm/bundle. Resolve agents/, resources/, and docs/ against this root. Resolve references/ against the canonical skill directory. Resolve user files and outputs against the project working directory. Read /opt/ccx/ccx/assets/egm/bundle/agents/implementation_readiness.md before the target and supplied standards. Return findings to the caller. Do not write reports or delegate. Read prior reports only when explicitly supplied and required by the canonical stage. Do not retrieve unsolicited history, memory, or earlier reviewer findings. Report inaccessible required files as an incomplete review. Read the persona and every file listed under \"EGM required reads\" from line 1 to the end, even when your review scope is a line range; pass offset only to continue after a truncated page. Do not read AGENTS.md files: they hold instructions for other agents, not review input."
+          },
+          "egm-inventive-catalyst": {
+            "description": "EGM read-only inventive_catalyst reviewer (experimental)",
+            "mode": "subagent",
+            "color": "#E86E00",
+            "permissions": [
+              {
+                "action": "*",
+                "resource": "*",
+                "effect": "deny"
+              },
+              {
+                "action": "read",
+                "resource": "*",
+                "effect": "allow"
+              },
+              {
+                "action": "read",
+                "resource": "*.env",
+                "effect": "deny"
+              },
+              {
+                "action": "read",
+                "resource": "*.env.*",
+                "effect": "deny"
+              },
+              {
+                "action": "read",
+                "resource": "*.env.example",
+                "effect": "allow"
+              },
+              {
+                "action": "glob",
+                "resource": "*",
+                "effect": "allow"
+              },
+              {
+                "action": "external_directory",
+                "resource": "*",
+                "effect": "deny"
+              },
+              {
+                "action": "external_directory",
+                "resource": "/opt/ccx/ccx/assets/egm/bundle/*",
+                "effect": "allow"
+              }
+            ],
+            "system": "EGM bundle root: /opt/ccx/ccx/assets/egm/bundle. Resolve agents/, resources/, and docs/ against this root. Resolve references/ against the canonical skill directory. Resolve user files and outputs against the project working directory. Read /opt/ccx/ccx/assets/egm/bundle/agents/inventive_catalyst.md before the target and supplied standards. Return findings to the caller. Do not write reports or delegate. Read prior reports only when explicitly supplied and required by the canonical stage. Do not retrieve unsolicited history, memory, or earlier reviewer findings. Report inaccessible required files as an incomplete review. Read the persona and every file listed under \"EGM required reads\" from line 1 to the end, even when your review scope is a line range; pass offset only to continue after a truncated page. Do not read AGENTS.md files: they hold instructions for other agents, not review input."
+          },
+          "egm-structural": {
+            "description": "EGM read-only structural reviewer (experimental)",
+            "mode": "subagent",
+            "color": "#E86E00",
+            "permissions": [
+              {
+                "action": "*",
+                "resource": "*",
+                "effect": "deny"
+              },
+              {
+                "action": "read",
+                "resource": "*",
+                "effect": "allow"
+              },
+              {
+                "action": "read",
+                "resource": "*.env",
+                "effect": "deny"
+              },
+              {
+                "action": "read",
+                "resource": "*.env.*",
+                "effect": "deny"
+              },
+              {
+                "action": "read",
+                "resource": "*.env.example",
+                "effect": "allow"
+              },
+              {
+                "action": "glob",
+                "resource": "*",
+                "effect": "allow"
+              },
+              {
+                "action": "external_directory",
+                "resource": "*",
+                "effect": "deny"
+              },
+              {
+                "action": "external_directory",
+                "resource": "/opt/ccx/ccx/assets/egm/bundle/*",
+                "effect": "allow"
+              }
+            ],
+            "system": "EGM bundle root: /opt/ccx/ccx/assets/egm/bundle. Resolve agents/, resources/, and docs/ against this root. Resolve references/ against the canonical skill directory. Resolve user files and outputs against the project working directory. Read /opt/ccx/ccx/assets/egm/bundle/agents/structural.md before the target and supplied standards. Return findings to the caller. Do not write reports or delegate. Read prior reports only when explicitly supplied and required by the canonical stage. Do not retrieve unsolicited history, memory, or earlier reviewer findings. Report inaccessible required files as an incomplete review. Read the persona and every file listed under \"EGM required reads\" from line 1 to the end, even when your review scope is a line range; pass offset only to continue after a truncated page. Do not read AGENTS.md files: they hold instructions for other agents, not review input."
+          },
+          "egm-style": {
+            "description": "EGM read-only style reviewer (experimental)",
+            "mode": "subagent",
+            "color": "#E86E00",
+            "permissions": [
+              {
+                "action": "*",
+                "resource": "*",
+                "effect": "deny"
+              },
+              {
+                "action": "read",
+                "resource": "*",
+                "effect": "allow"
+              },
+              {
+                "action": "read",
+                "resource": "*.env",
+                "effect": "deny"
+              },
+              {
+                "action": "read",
+                "resource": "*.env.*",
+                "effect": "deny"
+              },
+              {
+                "action": "read",
+                "resource": "*.env.example",
+                "effect": "allow"
+              },
+              {
+                "action": "glob",
+                "resource": "*",
+                "effect": "allow"
+              },
+              {
+                "action": "external_directory",
+                "resource": "*",
+                "effect": "deny"
+              },
+              {
+                "action": "external_directory",
+                "resource": "/opt/ccx/ccx/assets/egm/bundle/*",
+                "effect": "allow"
+              }
+            ],
+            "system": "EGM bundle root: /opt/ccx/ccx/assets/egm/bundle. Resolve agents/, resources/, and docs/ against this root. Resolve references/ against the canonical skill directory. Resolve user files and outputs against the project working directory. Read /opt/ccx/ccx/assets/egm/bundle/agents/style.md before the target and supplied standards. Return findings to the caller. Do not write reports or delegate. Read prior reports only when explicitly supplied and required by the canonical stage. Do not retrieve unsolicited history, memory, or earlier reviewer findings. Report inaccessible required files as an incomplete review. Read the persona and every file listed under \"EGM required reads\" from line 1 to the end, even when your review scope is a line range; pass offset only to continue after a truncated page. Do not read AGENTS.md files: they hold instructions for other agents, not review input."
+          },
+          "egm-zoom-out": {
+            "description": "EGM read-only zoom_out reviewer (experimental)",
+            "mode": "subagent",
+            "color": "#E86E00",
+            "permissions": [
+              {
+                "action": "*",
+                "resource": "*",
+                "effect": "deny"
+              },
+              {
+                "action": "read",
+                "resource": "*",
+                "effect": "allow"
+              },
+              {
+                "action": "read",
+                "resource": "*.env",
+                "effect": "deny"
+              },
+              {
+                "action": "read",
+                "resource": "*.env.*",
+                "effect": "deny"
+              },
+              {
+                "action": "read",
+                "resource": "*.env.example",
+                "effect": "allow"
+              },
+              {
+                "action": "glob",
+                "resource": "*",
+                "effect": "allow"
+              },
+              {
+                "action": "external_directory",
+                "resource": "*",
+                "effect": "deny"
+              },
+              {
+                "action": "external_directory",
+                "resource": "/opt/ccx/ccx/assets/egm/bundle/*",
+                "effect": "allow"
+              }
+            ],
+            "system": "EGM bundle root: /opt/ccx/ccx/assets/egm/bundle. Resolve agents/, resources/, and docs/ against this root. Resolve references/ against the canonical skill directory. Resolve user files and outputs against the project working directory. Read /opt/ccx/ccx/assets/egm/bundle/agents/zoom_out.md before the target and supplied standards. Return findings to the caller. Do not write reports or delegate. Read prior reports only when explicitly supplied and required by the canonical stage. Do not retrieve unsolicited history, memory, or earlier reviewer findings. Report inaccessible required files as an incomplete review. Read the persona and every file listed under \"EGM required reads\" from line 1 to the end, even when your review scope is a line range; pass offset only to continue after a truncated page. Do not read AGENTS.md files: they hold instructions for other agents, not review input."
+          }
+        }
+      }
+    }
+  ],
+  "agents": {
+    "egm": {
+      "description": "EGM orchestrator (experimental OpenCode V2)",
+      "mode": "primary",
+      "color": "#1B6EF3",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "ask"
+        },
+        {
+          "action": "read",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "*.env",
+          "effect": "ask"
+        },
+        {
+          "action": "read",
+          "resource": "*.env.*",
+          "effect": "ask"
+        },
+        {
+          "action": "read",
+          "resource": "*.env.example",
+          "effect": "allow"
+        },
+        {
+          "action": "glob",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "grep",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "question",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "skill",
+          "resource": "egm",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "egm-*",
+          "effect": "allow"
+        },
+        {
+          "action": "subagent",
+          "resource": "*",
+          "effect": "ask"
+        },
+        {
+          "action": "external_directory",
+          "resource": "*",
+          "effect": "ask"
+        },
+        {
+          "action": "external_directory",
+          "resource": "/opt/ccx/ccx/assets/egm/bundle/*",
+          "effect": "allow"
+        }
+      ],
+      "system": "Read /opt/ccx/ccx/assets/egm/bundle/docs/opencode_v2.md first. EGM bundle root: /opt/ccx/ccx/assets/egm/bundle. Resolve agents/, resources/, and docs/ against this root. Resolve references/ against the canonical skill directory. Resolve user files and outputs against the project working directory. Follow the canonical skill. Dispatch reviewers directly with the subagent tool: set agent to the registered persona name and supply description and prompt. Never pass sessionID or background; every review starts a fresh child session. OpenCode 2.3.0 and later return from the dispatch while the reviewer runs: wait for each reviewer's <background-result> message before you synthesize, and never write a report from a dispatch that has not reported back. Pass only the task, absolute resource paths, target, standards, and selected reading list, not conversation history. End every reviewer prompt with a line \"EGM required reads:\" followed by one \"- <absolute path>\" line for each file the canonical stage requires that reviewer to read: the target, standards, and any supplied report. Do not list the persona. Keep the line with an empty list when there is no such file, as in a brainstorm whose concept is in the prompt. Stop if delegation or a required completion is missing, or if a reviewer result starts with \"EGM: incomplete review\". When running brainstorm before draft, complete all seven brainstorm reviewers and synthesize their findings into concepts_brief.md before drafting. In review, write each completed stage report before starting the next stage. Before Step 8, verify zoom_out_report.md exists in the artifact directory and pass its absolute path to the reviewer; stop if it is missing. Write reports yourself. Preserve every human approval gate."
+    }
+  },
+  "commands": {
+    "egm": {
+      "description": "Run egm (experimental)",
+      "agent": "egm",
+      "template": "Read /opt/ccx/ccx/assets/egm/bundle/docs/opencode_v2.md first. EGM bundle root: /opt/ccx/ccx/assets/egm/bundle. Resolve agents/, resources/, and docs/ against this root. Resolve references/ against the canonical skill directory. Resolve user files and outputs against the project working directory. Read and execute /opt/ccx/ccx/assets/egm/bundle/skills/egm/SKILL.md.\nUser request: $ARGUMENTS"
+    },
+    "egm-bootstrap": {
+      "description": "Run egm-bootstrap (experimental)",
+      "agent": "egm",
+      "template": "Read /opt/ccx/ccx/assets/egm/bundle/docs/opencode_v2.md first. EGM bundle root: /opt/ccx/ccx/assets/egm/bundle. Resolve agents/, resources/, and docs/ against this root. Resolve references/ against the canonical skill directory. Resolve user files and outputs against the project working directory. Read and execute /opt/ccx/ccx/assets/egm/bundle/skills/egm-bootstrap/SKILL.md.\nUser request: $ARGUMENTS"
+    },
+    "egm-brainstorm": {
+      "description": "Run egm-brainstorm (experimental)",
+      "agent": "egm",
+      "template": "Read /opt/ccx/ccx/assets/egm/bundle/docs/opencode_v2.md first. EGM bundle root: /opt/ccx/ccx/assets/egm/bundle. Resolve agents/, resources/, and docs/ against this root. Resolve references/ against the canonical skill directory. Resolve user files and outputs against the project working directory. Read and execute /opt/ccx/ccx/assets/egm/bundle/skills/egm-brainstorm/SKILL.md.\nUser request: $ARGUMENTS"
+    },
+    "egm-draft": {
+      "description": "Run egm-draft (experimental)",
+      "agent": "egm",
+      "template": "Read /opt/ccx/ccx/assets/egm/bundle/docs/opencode_v2.md first. EGM bundle root: /opt/ccx/ccx/assets/egm/bundle. Resolve agents/, resources/, and docs/ against this root. Resolve references/ against the canonical skill directory. Resolve user files and outputs against the project working directory. Read and execute /opt/ccx/ccx/assets/egm/bundle/skills/egm-draft/SKILL.md.\nUser request: $ARGUMENTS"
+    },
+    "egm-drift-report": {
+      "description": "Run egm-drift-report (experimental)",
+      "agent": "egm",
+      "template": "Read /opt/ccx/ccx/assets/egm/bundle/docs/opencode_v2.md first. EGM bundle root: /opt/ccx/ccx/assets/egm/bundle. Resolve agents/, resources/, and docs/ against this root. Resolve references/ against the canonical skill directory. Resolve user files and outputs against the project working directory. Read and execute /opt/ccx/ccx/assets/egm/bundle/skills/egm-drift-report/SKILL.md.\nUser request: $ARGUMENTS"
+    },
+    "egm-lite": {
+      "description": "Run egm-lite (experimental)",
+      "agent": "egm",
+      "template": "Read /opt/ccx/ccx/assets/egm/bundle/docs/opencode_v2.md first. EGM bundle root: /opt/ccx/ccx/assets/egm/bundle. Resolve agents/, resources/, and docs/ against this root. Resolve references/ against the canonical skill directory. Resolve user files and outputs against the project working directory. Read and execute /opt/ccx/ccx/assets/egm/bundle/skills/egm-lite/SKILL.md.\nUser request: $ARGUMENTS"
+    },
+    "egm-resolve": {
+      "description": "Run egm-resolve (experimental)",
+      "agent": "egm",
+      "template": "Read /opt/ccx/ccx/assets/egm/bundle/docs/opencode_v2.md first. EGM bundle root: /opt/ccx/ccx/assets/egm/bundle. Resolve agents/, resources/, and docs/ against this root. Resolve references/ against the canonical skill directory. Resolve user files and outputs against the project working directory. Read and execute /opt/ccx/ccx/assets/egm/bundle/skills/egm-resolve/SKILL.md.\nUser request: $ARGUMENTS"
+    },
+    "egm-review": {
+      "description": "Run egm-review (experimental)",
+      "agent": "egm",
+      "template": "Read /opt/ccx/ccx/assets/egm/bundle/docs/opencode_v2.md first. EGM bundle root: /opt/ccx/ccx/assets/egm/bundle. Resolve agents/, resources/, and docs/ against this root. Resolve references/ against the canonical skill directory. Resolve user files and outputs against the project working directory. Read and execute /opt/ccx/ccx/assets/egm/bundle/skills/egm-review/SKILL.md.\nUser request: $ARGUMENTS"
+    },
+    "egm-review-loop": {
+      "description": "Run egm-review-loop (experimental)",
+      "agent": "egm",
+      "template": "Read /opt/ccx/ccx/assets/egm/bundle/docs/opencode_v2.md first. EGM bundle root: /opt/ccx/ccx/assets/egm/bundle. Resolve agents/, resources/, and docs/ against this root. Resolve references/ against the canonical skill directory. Resolve user files and outputs against the project working directory. Read and execute /opt/ccx/ccx/assets/egm/bundle/skills/egm-review-loop/SKILL.md.\nUser request: $ARGUMENTS"
+    }
+  }
+}

@@ -9,6 +9,7 @@ Developers need the approved wheel and access to their own home. Maintainers als
 | Python packages, host and container | Maintainer, pyproject.toml and uv.lock | Review constraints, use `uv lock --upgrade-package NAME`, run `./scripts/lock.sh` to update the container's lock, test and rebuild. |
 | Graphify | Maintainer, integration group in pyproject.toml, Dockerfile and .env.example | Align pins, regenerate locks, test adapter and rebuild. |
 | Claude Context MCP | Maintainer, assets/package.json, package-lock.json, overrides, guard and .env.example | Align, lock and integration-test. This is not a plugin catalog. |
+| EGM | Maintainer, the commit in scripts/update-egm.sh | Change the commit, run the script, then run tests/test_opencode_permissions.py with Docker. Never edit assets/egm by hand. |
 | OpenCode/service images | Maintainer, Dockerfile, .env.example, Compose | Check the version and interactive plugin startup; coordinate shared services separately. |
 
 Developer diagnosis, from the affected project:

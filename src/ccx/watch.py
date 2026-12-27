@@ -14,12 +14,14 @@ from pathlib import Path
 from filelock import FileLock, Timeout
 from watchfiles import watch
 
+from ccx import egm
 from ccx.errors import CcxError
 from ccx.io import read_json, write_json
 from ccx.project import Project
 
 IGNORED = {
     ".git",
+    egm.SCRATCH,
     ".opencode",
     ".venv",
     "venv",
