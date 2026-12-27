@@ -5,6 +5,7 @@ Opt in with CCX_RUN_DOCKER_TESTS=1. It needs the pinned OpenCode image, but no n
 
 import json
 import os
+import re
 import shlex
 import subprocess
 from pathlib import Path
@@ -266,6 +267,167 @@ def test_sessions_cannot_move(
     (session.project.path / ".opencode").mkdir()
     result = session.run()["move"]["results"][0]
     assert ("Unknown tool" if delegation == "limited" else session.project.mount) in result
+
+
+# --- Scripts that start agents: OpenCode's experimental codemode_agents, and the ultracode agent. ---
+
+
+def execute(code: str) -> Call:
+    return "execute", {"code": code}
+
+
+def by_script(agent: str, prompt: str) -> Call:
+    """Start an agent from a script, once with agent() and once as a reusable worker."""
+    name, text = json.dumps({"agent": agent}), json.dumps(prompt)
+    return execute(
+        f"""const once = async () => await agent({text}, {name})
+const worker = async () => {{
+  const started = await agent.start({name})
+  const reply = await started.ask({text})
+  await started.close()
+  return reply
+}}
+const results = []
+for (const start of [once, worker]) {{
+  try {{ results.push("STARTED " + await start()) }}
+  catch (error) {{ results.push("FAILED " + error.message) }}
+}}
+return results"""
+    )
+
+
+@pytest.fixture
+def scripts(monkeypatch: pytest.MonkeyPatch, session: OpenCodeSession) -> OpenCodeSession:
+    monkeypatch.setenv("CCX_AGENT_SCRIPTS", "true")
+    return session
+
+
+@pytest.mark.parametrize("level", LEVELS)
+def test_roles_hold_for_scripted_agents(scripts: OpenCodeSession, level: str) -> None:
+    never = script("never", write("never.py"))
+    nested = [by_script("general", never), by_script("test-writer", never)]
+    child = script("child", write("child.py"), *nested)
+    reviewer = script("reviewer", write("x.py"), shell("touch x.py"), by_script("general", never))
+    touch = execute('return await tools.shell({command: "touch x.py"})')
+    scripts.add("ultracode", "main", by_script("general", child), touch, auto=True)
+    scripts.add("ultracode", "review", by_script("code-reviewer", reviewer))  # Without --auto.
+    scripts.add("ultracode", "asks", by_script("general", script("asked", write("asked.py"))))
+    scripts.add("plan", "plan", by_script("general", never), auto=True)
+    result = scripts.run(permissions=level)
+    started, touched = result["main"]["results"]
+    assert started.count("STARTED") == 2 and DENIED in touched
+    made, *denied = result["child"]["results"]
+    assert "child.py" in made and all(text.count(DENIED) == 2 for text in denied)
+    assert result["review"]["results"][0].count("STARTED") == 2
+    wrote, ran, delegated = result["reviewer"]["results"]
+    assert MISSING in wrote and DENIED in ran and delegated.count(DENIED) == 2
+    assert result["plan"]["results"][0].count(DENIED) == 2
+    asked = result["asks"]["results"][0]
+    assert asked.count(ASKED if level == "strict" else "STARTED") == 2
+    path = scripts.project.path
+    assert not any((path / name).exists() for name in ("never.py", "x.py"))
+    assert (path / "asked.py").exists() == (level != "strict")
+
+
+@pytest.mark.parametrize("delegation", ["limited", "full"])
+def test_scripted_agents_are_off_by_default(
+    session: OpenCodeSession, delegation: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CCX_AGENT_DELEGATION", delegation)
+    flags = {"codemode_agents": True, "all_flags": True}
+    if delegation == "limited":  # With full, the repository decides.
+        write_json(session.project.path / "opencode.json", {"experimental": flags})
+    session.add("ultracode", "main", by_script("explore", script("never")), auto=True)
+    result = session.run(repo_permissions="allow")
+    assert "Unknown identifier 'agent'" in result["main"]["results"][0]
+    assert "never" not in result
+    assert "`await agent(prompt" not in result["main"]["system"]  # How the agent finds out.
+
+
+def test_guard_holds_for_scripted_agents(session: OpenCodeSession, design: str) -> None:
+    never = script("never", write("never.py"))
+    session.add("egm", "elephant", *(by_script(n, never) for n in ("general", "egm-zoom-out")))
+    session.add("ultracode", "ultracode", by_script("egm-zoom-out", never), auto=True)
+    result = session.run(agent_scripts=True)  # As with ccx open --agent-scripts.
+    assert "never" not in result
+    texts = [*result["elephant"]["results"], *result["ultracode"]["results"]]
+    assert len(texts) == 3 and all(text.count("FAILED") == 2 for text in texts)
+
+
+def ultracode_script(title: str, fake: str, extra: str = "") -> Call:
+    """The helpers and one script from the prompt of ultracode, with a fake agent()."""
+    text = (asset_root() / "agents/ultracode.md").read_text()
+    sections = dict(re.findall(r"^## ([^\n]+)\n(.*?)(?=^#{1,2} |\Z)", text, re.M | re.S))
+    blocks = [re.findall(r"```js\n(.*?)```", sections[name], re.S) for name in ("Helpers", title)]
+    code = "\n".join([*blocks[0], *(blocks[1] if title != "Helpers" else ()), extra])
+    return execute(
+        f"const calls = []\nconst fake = {fake}\n"
+        f"const result = await (async (agent) => {{\n{code}\n}})(fake)\nreturn {{ result, calls }}"
+    )
+
+
+def test_ultracode_scripts(scripts: OpenCodeSession) -> None:
+    # They run in OpenCode's own script runtime, which supports only a part of JavaScript.
+    finder = """async (prompt, options) => {
+  calls.push(options.agent + " " + options.label)
+  if (options.label === "refute") {
+    const batch = JSON.parse(prompt.slice(prompt.indexOf("[")))
+    const verdicts = { "a.py": "confirmed", "b.py": "refuted" }
+    const items = batch.filter((f) => f.file !== "c.py")
+    return { items: [{ id: 99, verdict: "confirmed", reason: "" }].concat(
+      items.map((f) => ({ id: f.id, verdict: verdicts[f.file], reason: "r" }))) }
+  }
+  const round = calls.filter((c) => c.endsWith(options.label)).length
+  const found = (file) => ({ file, line: 1, claim: "x", evidence: "y" })
+  if (options.label === "find: security" && round === 1) throw new Error("offline")
+  if (options.label === "find: wrong results" && round === 1) return { items: [found("a.py"), found("b.py")] }
+  if (options.label === "find: error handling") return { items: [found("a.py")] }
+  if (options.label === "find: security" && round === 2) return { items: [found("c.py")] }
+  return { items: [] }
+}"""
+    noisy = """async (prompt, options) => {
+  calls.push(options.label)
+  if (options.label === "refute") throw new Error("offline")
+  return { items: [{ file: "f" + calls.length, line: 1, claim: "x", evidence: "y" }] }
+}"""
+    worker = """async (prompt, options) => {
+  calls.push(options.agent + " " + options.label)
+  if (options.label === "routes") return { done: false, changed: [], summary: "", problems: ["stuck"] }
+  if (options.label === "tests") throw new Error("offline")
+  return { done: true, changed: ["src/limiter.ts"], summary: "ok", problems: [] }
+}"""
+    width = """let live = 0
+let most = 0
+const done = await pool([...Array(20).keys()], async (n) => {
+  live++
+  most = Math.max(most, live)
+  await llm("x")
+  live--
+  return n
+})
+return { most, values: done.map((r) => r.value) }"""
+    for name, title, fake in (
+        ("find", "Find, refute, repeat", finder),
+        ("noisy", "Find, refute, repeat", noisy),
+        ("change", "Change files", worker),
+    ):
+        scripts.add("ultracode", name, ultracode_script(title, fake))
+    scripts.add("ultracode", "width", ultracode_script("Helpers", "null", width))
+    results = {name: json.loads(e["results"][0]) for name, e in scripts.run().items()}
+    find = results["find"]["result"]
+    assert [f["file"] for f in find["confirmed"]] == ["a.py"] and find["refuted"] == 1
+    assert [(f["file"], f["verdict"]) for f in find["open"]] == [("c.py", "unverified")]
+    assert find["complete"] and find["rounds"] == 4  # Two with findings, then two without.
+    assert find["failures"] == ["find: security: offline"]
+    assert {call.split()[0] for call in results["find"]["calls"]} == {"code-reviewer"}
+    endless = results["noisy"]["result"]
+    assert not endless["complete"] and endless["rounds"] == 5 and not endless["confirmed"]
+    assert len(endless["open"]) == 25 and "refute: offline" in endless["failures"]
+    change = results["change"]
+    assert change["calls"] == ["general limiter", "general routes", "test-writer tests"]
+    assert "did not finish" in change["result"]["stopped"]
+    assert [r["problems"] for r in change["result"]["reports"]] == [[], ["stuck"], ["offline"]]
+    assert results["width"]["result"] == {"most": 6, "values": list(range(20))}
 
 
 # --- The Elephant-Goldfish Model. Upstream tests its guard with an older OpenCode. ---

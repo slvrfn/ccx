@@ -30,6 +30,7 @@ Guidance for reviewing changes to `ccx` (`code-context-cli`). Use this alongside
 - Limits that a repository must not change belong in the managed settings, not in `opencode.json`. Role rules load last, so they must repeat stricter rules of the agent and the repository.
 - Write managed rules only for agents that exist, and only with checked names and patterns: OpenCode replaces `{env:}` and `{file:}` there.
 - `assets/egm/` changes only through `scripts/update-egm.sh`. Its guard plugin stays in the managed settings, and its reviewers get no managed rules.
+- `CCX_AGENT_SCRIPTS` turns on an undocumented OpenCode flag (`codemode_agents`). Do not turn it on by default. The scripts in `assets/agents/ultracode.md` are tested in OpenCode's script runtime; keep their options in line with the pinned version.
 - Unattended opens use remembered choices or ccx's suggestions, print what is unconfirmed, and store only an explicit `--permissions` level.
 
 ## Isolation and credentials

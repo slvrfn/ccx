@@ -11,6 +11,7 @@ implementation, not hypothetical upstream features.
 |---|---|
 | Set up a repository | [First project](docs/guides/first-project.md) |
 | Design a change and have it reviewed before coding | [Design with EGM](docs/guides/design-with-egm.md) |
+| Have many agents work on one task and check each other | [Ultracode](docs/guides/ultracode.md) |
 | Add, upgrade and undo an OpenCode plugin | [OpenCode plugins](docs/guides/opencode-plugins.md) |
 | Share a reviewed bundle, not a home directory | [Team setup](docs/guides/team-setup.md) |
 | Resolve version drift or maintain locks | [Dependencies](docs/guides/dependencies.md) |
@@ -199,7 +200,7 @@ requirements, especially for watcher startup and destructive operations.
 | `ccx platform up` | Start shared services and wait for health checks | `--ui` |
 | `ccx platform status` | Show Compose service status | No command-specific options |
 | `ccx platform down` | Stop shared platform services; retain volumes | `--yes` |
-| `ccx open PATH` | Register/configure/start a project and normally refresh it | `--agent`, `--graph`, `--no-graph`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild`, `--keep-alive`, `--reindex-on-change`, `--update`, `--permissions`, `--repo-permissions` |
+| `ccx open PATH` | Register/configure/start a project and normally refresh it | `--agent`, `--graph`, `--no-graph`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild`, `--keep-alive`, `--reindex-on-change`, `--update`, `--permissions`, `--repo-permissions`, `--agent-scripts`, `--no-agent-scripts` |
 | `ccx status TARGET` | Show project, container, watcher, and context status | No command-specific options |
 | `ccx search TARGET QUERY` | Search indexed code semantically | No command-specific options |
 | `ccx graph-status TARGET` | Read local graph status and counts | No command-specific options |
@@ -416,6 +417,8 @@ it then refreshes semantic context and the enabled graph before launching the ag
 | `--update` | Off | Update a project from an older ccx without asking |
 | `--permissions` | Ask once | `strict`, `standard` or `open`: set and remember how much OpenCode agents ask in this project |
 | `--repo-permissions` | Ask | `enforce` or `allow`: decide without asking if the repository's OpenCode config loosens ccx's permission rules |
+| `--agent-scripts` | Use `CCX_AGENT_SCRIPTS` if neither flag is supplied | Let OpenCode agents [start other agents from scripts](#scripts-that-start-agents), for this opening |
+| `--no-agent-scripts` | Not selected | Turn that off for this opening |
 
 ```bash
 ccx open .                              # Refresh and enter OpenCode
@@ -424,6 +427,7 @@ ccx open . --no-graph                   # Semantic context without graph integra
 ccx open . --keep-alive                 # Keep containers and any watcher after exiting
 ccx open . --graph --watch --interval 2 # Both contexts, interactive, with watching
 ccx open . --watch --no-interactive     # Headless setup with a detached watcher
+ccx open . --agent-scripts              # Let the ultracode agent write scripts in this session
 ccx open . --prepare-only --no-interactive
 ccx open . --rebuild --no-interactive
 ```
@@ -464,7 +468,8 @@ ccx open . --rebuild --no-interactive
   containers when nothing stack-affecting has changed, the recorded `stack.json`
   hash still matches, and all three are still running. Changing between
   `--no-interactive` and an interactive open recreates them, because only the
-  latter has the shared agents and their permission rules. The generated agent
+  latter has the shared agents and their permission rules. So does opening with another choice
+  for `--agent-scripts`. The generated agent
   configuration is still re-seeded and the context refresh still runs. Any
   stack-affecting change, a stopped container, or a missing `stack.json` removes
   and recreates the full stack. Exit active OpenCode sessions and stop its
@@ -537,7 +542,7 @@ because OpenCode would save it for every file.
 
 | Role | Edits | Shell | Starts other agents | Agents |
 | --- | --- | --- | --- | --- |
-| `coordinator` | None | Read-only | Any | `orchestrator`, `design-orchestrator` |
+| `coordinator` | None | Read-only | Any | `orchestrator`, `design-orchestrator`, `ultracode` |
 | `reviewer` | None | Read-only | Read-only ones | `code-reviewer`, `plan`, `explore` |
 | `tester` | Test files | By level | Read-only ones | `test-writer` |
 | `implementer` | By level | By level | Any | `build`, `general` |
@@ -642,6 +647,22 @@ other `experimental` settings in the repository's config. With `full`, the repos
 config decides. Like the permission rules, `limited` is a guardrail: an agent that can
 run shell commands could start another OpenCode process with other settings.
 
+#### Scripts that start agents
+
+With `ccx open . --agent-scripts`, agents can write scripts that start other agents and combine their
+results. The shared agent [`ultracode`](docs/guides/ultracode.md) is made for it. The flag applies to
+one open; `CCX_AGENT_SCRIPTS=true` in `.env` turns it on for every project, and `--no-agent-scripts`
+turns it off again for one open. It uses OpenCode's `codemode_agents`, which OpenCode calls
+experimental, so it is off by default.
+
+- **Limits still hold.** An agent that a script starts has its own role, and the level asks the same
+  questions. A script cannot start an agent that its author could not start directly.
+- **It applies to the whole session,** not only to `ultracode`.
+- **OpenCode does not limit how many agents a script starts at once.** `ultracode` is told to
+  run 6 at a time, but that is an instruction, not a limit that ccx enforces.
+- **A repository** cannot turn it on with `limited`. With `full` it can. If you combine `full` with
+  this setting, OpenCode ignores other `experimental` settings in the repository's config.
+
 ## Managing OpenCode plugins
 
 `ccx plugin add FILE` stores a snapshot of a reviewed, self-contained `.js` file
@@ -668,10 +689,11 @@ See [OpenCode plugins](docs/guides/opencode-plugins.md) for the full walkthrough
 
 ## Shared OpenCode agents
 
-`ccx init` installs four OpenCode agent definitions in `agents/` under the
-application home: `orchestrator` and `design-orchestrator` (primary), `code-reviewer`, and
-`test-writer` (subagents). `orchestrator` plans a change with you in chat and delegates it;
-`design-orchestrator` delegates a finished design document. You can edit them or add your own `*.md` files there. What they may do comes from
+`ccx init` installs five OpenCode agent definitions in `agents/` under the
+application home: `orchestrator`, `design-orchestrator`, and `ultracode` (primary), `code-reviewer`,
+and `test-writer` (subagents). `orchestrator` plans a change with you in chat and delegates it;
+`design-orchestrator` delegates a finished design document; `ultracode` runs many agents that check
+each other, and works best with [`--agent-scripts`](#scripts-that-start-agents). You can edit them or add your own `*.md` files there. What they may do comes from
 the project's level and their role; see [Agent permissions](#agent-permissions).
 
 You can add permission rules to these files. Because the files are yours, ccx does not ask about
@@ -1199,6 +1221,7 @@ credential rotation and service-image upgrades as coordinated platform changes.
 | `CCX_REPO_PERMISSIONS` | `ask` | When a repository's OpenCode config allows what the level asks about: `ask` at `ccx open`, always `enforce` the questions, or `allow` it without a check |
 | `CCX_START_AGENT` | `orchestrator` | The agent that OpenCode starts with. Empty for OpenCode's own default |
 | `CCX_AGENT_DELEGATION` | `limited` | How far OpenCode agents may delegate on their own; `full` allows new sessions and automations, and does not hold agents to their role |
+| `CCX_AGENT_SCRIPTS` | `false` | `true` lets agents start other agents from scripts, for `ultracode`. Experimental in OpenCode; can use many model requests at once. `ccx open --agent-scripts` or `--no-agent-scripts` replaces it for one open |
 
 `CCX_PROXY_IMAGE` and `CCX_GATEWAY_IMAGE` must include an `@sha256:` digest. API keys
 must not contain whitespace, quotes, backslashes, `$`, `;`, or braces, because the

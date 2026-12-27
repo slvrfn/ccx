@@ -175,6 +175,28 @@ The managed settings are in `agent/managed/`, mounted read-only at `/etc/opencod
 That plugin's tools create and prompt sessions without requesting a permission, so an `ask` rule
 would not cover them. `full` keeps OpenCode's defaults.
 
+### Scripts that start agents
+
+`CCX_AGENT_SCRIPTS=true`, or `--agent-scripts` for one open, sets `experimental.codemode_agents` in
+the managed settings. OpenCode then
+offers `agent()`, `agent.start()`, and `llm()` inside its `execute` tool. The flag is not in
+OpenCode's documentation, so ccx relies on what `tests/test_opencode_permissions.py` shows for 2.6.7:
+
+- `agent()` and `agent.start()` check the same `subagent` rules as the tool, including the question
+  that `strict` asks. The new session gets the rules of its own agent.
+- EGM's guard rejects them in both directions: `egm` cannot start other agents from a script, and
+  other agents cannot start its reviewers.
+- Tools inside a script, such as `tools.shell`, follow the rules of the agent that runs it.
+- OpenCode starts all agents at once: 40 in a manual check. The limit of 6 is only in the prompt of
+  `ultracode`. The script blocks its agent until it ends; one that ran for 150 seconds completed.
+
+With `limited`, ccx writes the flag also when it is `false`. With `full`, it writes an `experimental`
+block only when the setting is on, because OpenCode then ignores the repository's block.
+
+The prompt of `ultracode` contains scripts for the agent to adapt. The tests run them in OpenCode's script
+runtime, which supports only a part of JavaScript. After an upgrade, check that `agent()` still has
+the options that the prompt uses.
+
 `overrides.py` finds looser rules before `ccx open` writes anything. It reads the repository's
 config in OpenCode's order and compares results, not text: for each pair of a ccx question and
 a looser repository rule it builds commands that both match, and evaluates them with and

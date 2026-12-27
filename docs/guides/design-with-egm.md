@@ -6,6 +6,7 @@ For developers with a configured [first project](first-project.md) who want a ch
 |---|---|
 | A small, clear change | Use the `orchestrator` agent. It plans in chat. |
 | A change with real design decisions | Follow this guide. |
+| A review or bug hunt, or many agents on one task | Follow [Ultracode](ultracode.md). |
 | An existing design document | Start at step 3. |
 | An approved design with an implementation plan | Start at step 5. |
 

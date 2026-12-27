@@ -4,7 +4,7 @@ import json
 import sys
 import traceback
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -79,10 +79,10 @@ class Application:
         self.settings.initialize(force, update)
         self._use(Settings.load(self.settings.home))
 
-    def _use(self, settings: Settings, level: str | None = None) -> None:
-        """Apply settings everywhere, with the project's permission level if there is one."""
-        if level is not None:
-            settings = Settings(settings.home, {**settings.values, assignments.LEVEL: level})
+    def _use(self, settings: Settings, changes: Mapping[str, str] | None = None) -> None:
+        """Apply settings everywhere, with changes that hold only for this project or open."""
+        if changes:
+            settings = Settings(settings.home, {**settings.values, **changes})
         self.settings = self.docker.settings = self.semantic.settings = settings
 
     def require_running(self, project: Project) -> None:
@@ -114,6 +114,7 @@ class Application:
         on_permissions: Callable[[Proposal], Proposal | None] | None = None,
         permissions: str | None = None,
         shared_agents: bool = False,
+        agent_scripts: bool | None = None,
     ) -> Project:
         """Register, configure and start a project, then refresh its context.
 
@@ -129,6 +130,7 @@ class Application:
         permissions sets the project's permission level. on_permissions confirms what is new about
         the level, agent roles and test files, or returns None to cancel. Without it, ccx uses its
         suggestions and prints a note. shared_agents tells whether the caller will link them.
+        agent_scripts replaces CCX_AGENT_SCRIPTS for this open.
         """
         enabled = self.settings.boolean("GRAPHIFY_ENABLED") if graph is None else graph
         project = Project.from_path(path, enabled, self.settings.get("GRAPHIFY_OUT_DIR"))
@@ -148,19 +150,25 @@ class Application:
                     "version that generated it."
                 )
         enforce, choice, proposal, team = False, None, None, BUILTIN_TEAM
+        chosen: dict[str, str] = {}
         if agent is None or isinstance(agent, OpenCode):
             proposal = self.check_permissions(
                 project, state, permissions, shared_agents, on_permissions
             )
-            self._use(self.settings, proposal.level)
+            chosen[assignments.LEVEL] = proposal.level
+            if agent_scripts is not None:
+                chosen["CCX_AGENT_SCRIPTS"] = str(agent_scripts).lower()
+            self._use(self.settings, chosen)
             enforce, choice = self.check_repo_permissions(
                 project, state, proposal, repo_permissions, on_repo_permissions
             )
         elif permissions:
             raise CcxError("--permissions applies to OpenCode only.")
+        elif agent_scripts is not None:
+            raise CcxError("--agent-scripts and --no-agent-scripts apply to OpenCode only.")
         self.initialize(update=changes is not None)
         if proposal is not None:
-            self._use(self.settings, proposal.level)
+            self._use(self.settings, chosen)  # initialize read the settings again.
             # An update may just have replaced the shared agents, and with them their own rules.
             team = proposal.refreshed(self.settings.home, project, shared_agents).team()
         self.store.directory(project)

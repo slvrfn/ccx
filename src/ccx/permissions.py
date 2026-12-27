@@ -228,6 +228,7 @@ ROLES = {
 AGENT_ROLES = {
     "orchestrator": "coordinator",
     "design-orchestrator": "coordinator",
+    "ultracode": "coordinator",
     # Upstream's guard limits the agents that it may start to its reviewers.
     egm.AGENT: "designer",
     "code-reviewer": "reviewer",

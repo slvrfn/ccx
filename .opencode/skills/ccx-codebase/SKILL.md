@@ -15,7 +15,7 @@ description: Load when you need to understand the ccx codebase: its source layou
 - `process.py` — `Runner` protocol + `SubprocessRunner`. Boundary for launching external commands; never `shell=True`. (`watch.py` starts its own detached process.)
 - `docker.py` — `Docker` adapter: compose platform, image build/tag, networks, proxy/gateway/agent containers, stack reuse (`stack.json`), `remove`, `exec`, interactive launch.
 - `agents.py` — `Agent` protocol, `AgentContext`, built-in `OpenCode`, and the `ccx.agents` entry point group.
-- `generated.py` — generated agent files, `runtime.env`, managed OpenCode settings (`managed_config`), `GUIDANCE`, shared agent links.
+- `generated.py` — generated agent files, `runtime.env`, managed OpenCode settings (`managed_config`: role limits, delegation, agent scripts), `GUIDANCE`, shared agent links.
 - `policy.py` — egress policy loading, validation, and merging; adds the `INFERENCE_API_BASE_URL` host. `render.py` — Squid and nginx configuration from the policy.
 - `models.py` — loads the inference model list on the host and resolves the default model; reads Bifrost's model details (`Catalog`, `Model`).
 - `provision.py` — per-project Milvus database, role, user, and stored credential.

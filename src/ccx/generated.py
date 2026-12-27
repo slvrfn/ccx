@@ -137,6 +137,8 @@ def managed_config(
     level = settings.values.get("CCX_AGENT_PERMISSIONS", "")
     # Anything but an explicit "full" stays limited.
     limited = settings.values.get("CCX_AGENT_DELEGATION") != "full"
+    # OpenCode's agent() in scripts. It checks the same rules and depth as the subagent tool.
+    scripts = settings.values.get("CCX_AGENT_SCRIPTS", "").lower() == "true"
     statements = policies(legacy_rules(permission_rules(level, team.readers)))
     if not enforce:
         statements = [item for item in statements if item["action"] == "tool.use"]
@@ -155,7 +157,13 @@ def managed_config(
         config["automations"] = False
         # Two levels; roles let only read-only agents start on the second. OpenCode uses only this
         # "experimental" block, except for all_flags, which would turn on the other experiments.
-        config["experimental"] = {"subagent_depth": 2, "all_flags": False}
+        config["experimental"] = {
+            "subagent_depth": 2,
+            "all_flags": False,
+            "codemode_agents": scripts,
+        }
+    elif scripts:  # Otherwise the repository's own block counts.
+        config["experimental"] = {"codemode_agents": True}
     return config
 
 

@@ -449,6 +449,12 @@ def ask_output_limit(limit: OutputLimit) -> int | None:
     default=None,
     help="Set and remember how much OpenCode agents ask in this project.",
 )
+@click.option(
+    "--agent-scripts/--no-agent-scripts",
+    default=None,
+    help="Let OpenCode agents start other agents from scripts, for this open only (experimental; "
+    "default from CCX_AGENT_SCRIPTS).",
+)
 @pass_app
 def open_project(
     app: Application,
@@ -465,6 +471,7 @@ def open_project(
     update: bool,
     repo_permissions: RepoPermissions | None,
     permissions: str | None,
+    agent_scripts: bool | None,
 ) -> None:
     if not prepare_only:
         click.echo("Setting up project and indexing (semantic search + knowledge graph)...")
@@ -504,6 +511,7 @@ def open_project(
         on_permissions=ask_permissions if can_ask else None,
         permissions=permissions,
         shared_agents=not no_interactive,
+        agent_scripts=agent_scripts,
     )
     click.echo(f"Project: {project.slug}")
     if skipped:

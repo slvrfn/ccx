@@ -83,7 +83,7 @@ def inspect_config(home: Path, target: str) -> dict[str, Any]:
         "stored": {"graph_enabled": project.graph_enabled, "graph_out": "[hidden]"}
         if registered
         else None,
-        "precedence": "open --graph/--no-graph > environment > .env > shipped defaults; stored preferences describe the last open. Permission level: open --permissions > environment > this project > .env",
+        "precedence": "open --graph/--no-graph and --agent-scripts/--no-agent-scripts > environment > .env > shipped defaults; stored preferences describe the last open. Permission level: open --permissions > environment > this project > .env",
         "paths": [
             {"owner": owner, "path": str(path), "exists": path.exists(), "action": action}
             for owner, path, action in locations

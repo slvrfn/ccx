@@ -209,7 +209,8 @@ WRITES = [
 def test_roles(settings: Settings, project: Project, level: str, enforce: bool) -> None:
     outcome = outcomes(settings, project, level, enforce)
     work = "ask" if level == "strict" else "allow"
-    readers = ("orchestrator", "design-orchestrator", "code-reviewer", "plan", "explore")
+    coordinators = ("orchestrator", "design-orchestrator", "ultracode")
+    readers = (*coordinators, "code-reviewer", "plan", "explore")
     for agent in readers:
         assert outcome(agent, "edit", "app.py") == "deny"
         assert outcome(agent, "edit", "tests/a.py") == "deny"
@@ -225,8 +226,7 @@ def test_roles(settings: Settings, project: Project, level: str, enforce: bool) 
     assert outcome("test-writer", "shell", "pytest") == work
     assert outcome("general", "edit", "app.py") == work
     for agent, targets in {
-        "orchestrator": {"general": work, "test-writer": work, "explore": "allow"},
-        "design-orchestrator": {"general": work, "test-writer": work, "explore": "allow"},
+        **dict.fromkeys(coordinators, {"general": work, "test-writer": work, "explore": "allow"}),
         "build": {"general": work, "explore": "allow"},
         "plan": {"general": "deny", "explore": "allow"},
         "general": {"general": "deny", "test-writer": "deny", "code-reviewer": "allow"},
@@ -453,7 +453,8 @@ def found(home: Path, project: Project, linking: bool = False) -> dict[str, Agen
 def test_built_in_and_shared_agents(home: Path, project: Project) -> None:
     assert set(found(home, project)) == {"build", "plan", "general", "explore", "egm"}
     agents = found(home, project, linking=True)  # Before the first open: the shipped files.
-    shipped = {"orchestrator", "design-orchestrator", "code-reviewer", "test-writer"}
+    shipped = {path.stem for path in (asset_root() / "agents").glob("*.md")}
+    assert {"orchestrator", "ultracode", "code-reviewer", "test-writer"} < shipped
     assert shipped < set(agents)
     assert agents["orchestrator"].mode == "primary" and agents["test-writer"].mode == "subagent"
     assert not any(agent.custom for agent in agents.values())
@@ -858,6 +859,37 @@ def test_level_precedence(
     assert level_of(open_project(reopened(app), project)) == "open"
 
 
+def test_agent_scripts_for_one_open(app: Application, project: Project) -> None:
+    home, state = app.settings.home, app.store.location(project)
+    hashes = []
+
+    def enabled(**options: Any) -> bool:
+        current = reopened(app)
+        flag: bool = open_project(current, project, **options)["experimental"]["codemode_agents"]
+        assert current.settings.boolean("CCX_AGENT_SCRIPTS") == flag
+        assert current.docker.settings.boolean("CCX_AGENT_SCRIPTS") == flag
+        hashes.append(read_json(state / "stack.json")["hash"])
+        return flag
+
+    assert enabled(agent_scripts=True, permissions="strict")
+    assert not enabled()  # Not remembered, unlike the level.
+    assert reopened(app).settings.get("CCX_AGENT_SCRIPTS") == "false"
+    write(home, ".env", (home / ".env").read_text() + "\nCCX_AGENT_SCRIPTS=true\n")
+    assert enabled()
+    assert not enabled(agent_scripts=False)
+    on, off, on_again, off_again = hashes
+    assert on == on_again != off == off_again  # A running OpenCode keeps no old value.
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_agent_scripts_need_opencode(app: Application, project: Project, value: bool) -> None:
+    before = snapshot(app.settings.home)
+    with pytest.raises(CcxError, match="OpenCode only"):
+        app.open(project.path, agent=StubAgent(), prepare_only=True, agent_scripts=value)
+    after = snapshot(app.settings.home)
+    assert {path: text for path, text in after.items() if path.suffix != ".lock"} == before
+
+
 def test_new_level_recreates_the_containers(app: Application, project: Project) -> None:
     state = app.store.location(project)
     hashes = []
@@ -1041,5 +1073,8 @@ def test_open_option(app: Application, project: Project, monkeypatch: pytest.Mon
     assert run(app.settings.home, *args, "strict")[0] == 0
     options = opened.call_args.kwargs
     assert options["permissions"] == "strict" and options["on_permissions"] is None
-    assert options["shared_agents"] is False
+    assert options["shared_agents"] is False and options["agent_scripts"] is None
     assert run(app.settings.home, *args, "permissive")[0] == 2
+    for flag, value in (("--agent-scripts", True), ("--no-agent-scripts", False)):
+        assert run(app.settings.home, *args, "strict", flag)[0] == 0
+        assert opened.call_args.kwargs["agent_scripts"] is value

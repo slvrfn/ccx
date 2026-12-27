@@ -113,7 +113,8 @@ def test_only_the_local_plugin_is_configured(
 def test_delegation_is_limited_unless_full(settings: Settings, project: Project) -> None:
     assert settings.get("CCX_AGENT_DELEGATION") == "limited"
     limited = managed_config(settings)
-    assert limited["experimental"] == {"subagent_depth": 2, "all_flags": False}
+    assert limited["experimental"]["subagent_depth"] == 2
+    assert limited["experimental"]["all_flags"] is False
     assert limited["automations"] is False
     # These tools never request a permission, so only removing their plugin stops them.
     # A repository could switch off the other one, and with it every permission rule.
@@ -123,6 +124,19 @@ def test_delegation_is_limited_unless_full(settings: Settings, project: Project)
     assert set(managed_config(full)) == {"$schema", "plugins", "policies", "agents"}
     # A repository's config overrides opencode.json, so the limits must not live only there.
     assert not {"automations", "experimental"} & set(opencode_config(settings, project, {}, {}))
+
+
+def test_agent_scripts_are_off_unless_chosen(settings: Settings) -> None:
+    def experimental(**changes: str) -> Any:
+        return managed_config(configured(settings, **changes)).get("experimental")
+
+    # Written also when off, so that a repository cannot turn it on.
+    assert experimental()["codemode_agents"] is False
+    limited = experimental(CCX_AGENT_SCRIPTS="true")
+    assert limited == {"subagent_depth": 2, "all_flags": False, "codemode_agents": True}
+    # With full, the repository's config decides about the rest.
+    full = experimental(CCX_AGENT_SCRIPTS="true", CCX_AGENT_DELEGATION="full")
+    assert full == {"codemode_agents": True}
 
 
 def test_managed_settings_are_mounted_for_opencode_only(
@@ -537,6 +551,7 @@ def test_ensure_reuses_untouched_stack(
         {"CCX_PIDS_LIMIT": "2048"},
         {"CCX_AGENT_PERMISSIONS": "strict"},
         {"CCX_AGENT_DELEGATION": "full"},
+        {"CCX_AGENT_SCRIPTS": "true"},
         {"CCX_START_AGENT": "build"},
         {"CCX_PROXY_LOG": "on"},
         {"SIDECAR_MODE": "remote", "MILVUS_REMOTE_ADDRESS": "m.corp:443"},

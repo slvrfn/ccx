@@ -147,7 +147,12 @@ class Settings:
         return result
 
     def validate(result: "Settings") -> None:
-        for key in ("GRAPHIFY_ENABLED", "GRAPHIFY_SEMANTIC_EXTRACTION", "GRAPHIFY_COMMIT_OUTPUT"):
+        for key in (
+            "GRAPHIFY_ENABLED",
+            "GRAPHIFY_SEMANTIC_EXTRACTION",
+            "GRAPHIFY_COMMIT_OUTPUT",
+            "CCX_AGENT_SCRIPTS",
+        ):
             result.boolean(key)
         for key in ("WATCH_DEBOUNCE_SECONDS", "INDEX_TIMEOUT_SECONDS", "COMMAND_TIMEOUT_SECONDS"):
             if result.number(key) <= 0:
