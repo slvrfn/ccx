@@ -56,8 +56,8 @@ The default pytest suite does not require Docker or model services.
   `models.py`, `transfer.py`, `io.py`, `mcp_client.py`, `errors.py`,
   `agents.py`, `agent_files.py`, `generated.py`, `policy.py`, `render.py`, `provision.py`,
   `plugins.py`, `inspection.py`, `dependencies.py`, `updates.py`, `overrides.py`,
-  `permissions.py`, `assignments.py`, `egm.py`, `__main__.py`, and `assets/`
-  with Docker/Compose, proxy, gateway, policy, and agent templates, dependency
+  `compatibility.py`, `conflicts.py`, `permissions.py`, `assignments.py`, `egm.py`,
+  `__main__.py`, and `assets/` with Docker/Compose, proxy, gateway, policy, and agent templates, dependency
   locks, and the EGM bundle), `scripts/`, `docs/`.
 - Tests check documentation: `tests/test_guides.py` runs the `ccx` commands and
   resolves the links in `docs/guides/`.
@@ -76,8 +76,9 @@ The default pytest suite does not require Docker or model services.
   (both under `<ccx home>/projects/<slug>/agent/opencode/`). Hand edits do not
   survive reopening.
 - Shared agents: `src/ccx/assets/agents/*.md` are installed to `<ccx home>/agents/`
-  rendered for each project, and linked into `.opencode/agents/` during interactive sessions. Do not
-  commit those links. Put text about claude-context or graphify between `{{ccx:NAME}}` and
+  rendered for each project, and given to OpenCode in its global config folder during interactive
+  sessions. Write an agent's name only in backticks or quotes, because ccx may rename it
+  (`src/ccx/conflicts.py`). Put text about claude-context or graphify between `{{ccx:NAME}}` and
   `{{ccx:end}}`, because projects can leave out either tool (`src/ccx/agent_files.py`).
   Do not add permission rules to them: their roles in `src/ccx/permissions.py` decide what they
   may do. Tell an agent in its prompt what its role denies.

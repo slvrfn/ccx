@@ -1,6 +1,5 @@
 import json
 import os
-import shutil
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -15,13 +14,13 @@ from ccx.errors import CcxError
 from ccx.generated import (
     DUMMY_KEY,
     guidance,
-    link_shared_agents,
     managed_config,
     opencode_config,
     unlink_shared_agents,
     write_project_files,
 )
 from ccx.graph.backend import Graphify
+from ccx.io import write_json
 from ccx.models import Catalog, Model
 from ccx.permissions import permission_rules
 from ccx.process import Result
@@ -770,134 +769,19 @@ def test_graph_build_streams_and_reads_host_status(settings: Settings, project: 
     assert "ccx.runtime.graph_build" in runner.run.call_args.args[0]
 
 
-@pytest.fixture
-def linked(project: Project, tmp_path: Path) -> Path:
-    """The folder that shared agents are linked into. Two agents are installed."""
-    source = tmp_path / "state" / RENDERED
-    source.mkdir(parents=True)
-    for name in ("a.md", "b.md", "notes.txt"):
-        (source / name).write_text(f"# {name}\n")
-    return project.path / ".opencode/agents"
-
-
-def record_of(state: Path) -> Any:
-    return json.loads((state / "shared-agents.json").read_text())
-
-
-def test_link_shared_agents_missing_source_dir_returns_empty(
+def test_links_of_an_older_ccx_are_removed(
     settings: Settings, project: Project, tmp_path: Path
 ) -> None:
-    assert link_shared_agents(settings, project, tmp_path / "state") == []
-    assert not (project.path / ".opencode").exists()
-
-
-def test_link_and_unlink_shared_agents(
-    settings: Settings, project: Project, tmp_path: Path, linked: Path
-) -> None:
-    state = tmp_path / "state"
-    created = link_shared_agents(settings, project, state)
-    assert [p.name for p in created] == ["a.md", "b.md"] == record_of(state)
-    for name in ("a.md", "b.md"):
-        assert (linked / name).is_symlink()
-        assert (linked / name).resolve() == (state / RENDERED / name).resolve()
-    assert not (linked / "notes.txt").exists()
-    unlink_shared_agents(settings, project, state)
-    assert list(linked.iterdir()) == []
-    assert not (state / "shared-agents.json").exists()
+    state, folder = tmp_path / "state", project.path / ".opencode/agents"
+    folder.mkdir(parents=True)
     unlink_shared_agents(settings, project, state)  # Without a record, nothing happens.
-
-
-def test_link_shared_agents_skips_conflicting_regular_file(
-    settings: Settings, project: Project, tmp_path: Path, linked: Path
-) -> None:
-    linked.mkdir(parents=True)
-    (linked / "a.md").write_text("# user-owned\n")
-    created = link_shared_agents(settings, project, tmp_path / "state")
-    assert [p.name for p in created] == ["b.md"] == record_of(tmp_path / "state")
-    assert (linked / "a.md").read_text() == "# user-owned\n"
-
-
-def test_links_of_an_earlier_session_are_adopted(
-    settings: Settings, project: Project, tmp_path: Path, linked: Path
-) -> None:
-    state = tmp_path / "state"
-    linked.mkdir(parents=True)
-    # Those sessions were killed. Older versions of ccx linked the file in the ccx home.
-    (linked / "a.md").symlink_to(state / RENDERED / "a.md")
-    (linked / "b.md").symlink_to(settings.home / "agents/b.md")
-    assert [p.name for p in link_shared_agents(settings, project, state)] == ["b.md"]
-    assert record_of(state) == ["a.md", "b.md"]
-    assert (linked / "b.md").resolve() == (state / RENDERED / "b.md").resolve()
+    (folder / "a.md").symlink_to(state / RENDERED / "a.md")
+    (folder / "b.md").symlink_to(settings.home / "agents/b.md")
+    (folder / "own.md").write_text("mine")
+    (folder / "other.md").symlink_to("../../team/other.md")
+    write_json(state / "shared-agents.json", ["a.md", "b.md", "missing.md", "other.md", "own.md"])
     unlink_shared_agents(settings, project, state)
-    assert list(linked.iterdir()) == []
-
-
-def test_link_shared_agents_refuses_symlink_agents_dir(
-    settings: Settings, project: Project, tmp_path: Path, linked: Path
-) -> None:
-    linked.parent.mkdir()
-    linked.symlink_to(tmp_path / "elsewhere", target_is_directory=True)
-    with pytest.raises(CcxError, match="symlink"):
-        link_shared_agents(settings, project, tmp_path / "state")
-
-
-def test_unlink_shared_agents_keeps_user_owned_regular_file(
-    settings: Settings, project: Project, tmp_path: Path, linked: Path
-) -> None:
-    state = tmp_path / "state"
-    link_shared_agents(settings, project, state)
-    (linked / "a.md").unlink()  # During the session.
-    (linked / "a.md").write_text("# user-owned\n")
-    unlink_shared_agents(settings, project, state)
-    assert [p.name for p in linked.iterdir()] == ["a.md"]
-    assert (linked / "a.md").read_text() == "# user-owned\n"
-    assert not (state / "shared-agents.json").exists()
-
-
-def test_unlink_shared_agents_keeps_other_links(
-    settings: Settings, project: Project, tmp_path: Path, linked: Path
-) -> None:
-    state = tmp_path / "state"
-    link_shared_agents(settings, project, state)
-    (linked / "a.md").unlink()  # After a session that ended with an error.
-    (linked / "a.md").symlink_to("../../team/a.md")
-
-    assert link_shared_agents(settings, project, state) == []
-    assert record_of(state) == ["b.md"]
-    (linked / "b.md").unlink()  # During the session.
-    (linked / "b.md").symlink_to("../../team/b.md")
-    unlink_shared_agents(settings, project, state)
-
-    assert {path.name for path in linked.iterdir()} == {"a.md", "b.md"}
-
-
-def test_link_shared_agents_skips_names_without_rules(
-    settings: Settings, project: Project, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    source_dir = tmp_path / "state" / RENDERED
-    source_dir.mkdir(parents=True)
-    (source_dir / "db expert.md").write_text("---\nmode: subagent\n---\nx")
-    (source_dir / "b.md").write_text('---\nname: "x*"\n---\nx')
-    (source_dir / "c.md").write_text("---\nmode: subagent\n---\nx")
-
-    created = link_shared_agents(settings, project, tmp_path / "state")
-
-    assert [path.name for path in created] == ["c.md"]
-    notes = capsys.readouterr().err
-    assert 'cannot limit an agent named "db expert"' in notes and '"x*"' in notes
-
-
-def test_unlink_shared_agents_tolerates_missing_symlink(
-    settings: Settings, project: Project, tmp_path: Path, linked: Path
-) -> None:
-    state = tmp_path / "state"
-    link_shared_agents(settings, project, state)
-    (linked / "a.md").unlink()
-    unlink_shared_agents(settings, project, state)
-    assert not (state / "shared-agents.json").exists() and not list(linked.iterdir())
-    link_shared_agents(settings, project, state)
-    shutil.rmtree(project.path / ".opencode")  # An error here would skip the end of the session.
-    unlink_shared_agents(settings, project, state)
+    assert {path.name for path in folder.iterdir()} == {"own.md", "other.md"}
     assert not (state / "shared-agents.json").exists()
 
 

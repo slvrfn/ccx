@@ -10,6 +10,7 @@ implementation, not hypothetical upstream features.
 | Goal | Start here |
 |---|---|
 | Set up a repository | [First project](docs/guides/first-project.md) |
+| Open a repository that already has OpenCode config | [Existing OpenCode config](docs/guides/existing-opencode-config.md) |
 | Design a change and have it reviewed before coding | [Design with EGM](docs/guides/design-with-egm.md) |
 | Have many agents work on one task and check each other | [Ultracode](docs/guides/ultracode.md) |
 | Add, upgrade and undo an OpenCode plugin | [OpenCode plugins](docs/guides/opencode-plugins.md) |
@@ -203,7 +204,7 @@ requirements, especially for watcher startup and destructive operations.
 | `ccx platform up` | Start shared services and wait for health checks | `--ui` |
 | `ccx platform status` | Show Compose service status | No command-specific options |
 | `ccx platform down` | Stop shared platform services; retain volumes | `--yes` |
-| `ccx open PATH` | Register/configure/start a project and normally refresh it | `--tools`, `--agent`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild`, `--keep-alive`, `--reindex-on-change`, `--update`, `--permissions`, `--repo-permissions`, `--agent-scripts`, `--no-agent-scripts` |
+| `ccx open PATH` | Register/configure/start a project and normally refresh it | `--tools`, `--agent`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild`, `--keep-alive`, `--reindex-on-change`, `--update`, `--permissions`, `--repo-permissions`, `--repo-config`, `--agent-conflicts`, `--agent-scripts`, `--no-agent-scripts` |
 | `ccx status TARGET` | Show project, container, watcher, and context status | No command-specific options |
 | `ccx search TARGET QUERY` | Search indexed code semantically | No command-specific options |
 | `ccx graph-status TARGET` | Read local graph status and counts | No command-specific options |
@@ -419,6 +420,8 @@ Normally it then refreshes the included context tools before launching the agent
 | `--update` | Off | Update a project from an older ccx without asking |
 | `--permissions` | Ask once | `strict`, `standard` or `open`: set and remember how much OpenCode agents ask in this project |
 | `--repo-permissions` | Ask | `enforce` or `allow`: decide without asking if the repository's OpenCode config loosens ccx's permission rules |
+| `--repo-config` | Ask on a conflict | `both`, `ccx` or `repository`: set and remember [whose OpenCode config](#conflicts-with-the-repositorys-opencode-config) to use |
+| `--agent-conflicts` | Ask on a conflict | `ccx`, `repository` or `skip`: with `both`, whose version of an agent ccx's agents call |
 | `--agent-scripts` | Use `CCX_AGENT_SCRIPTS` if neither flag is supplied | Let OpenCode agents [start other agents from scripts](#scripts-that-start-agents), for this opening |
 | `--no-agent-scripts` | Not selected | Turn that off for this opening |
 
@@ -455,6 +458,10 @@ ccx open . --rebuild --no-interactive
 - **Agent permissions:** the first open shows the permission level, new agents with a suggested
   role, and the test files, and asks you to accept or change them; see
   [Agent permissions](#agent-permissions). With `--no-interactive`, ccx uses its suggestions.
+- **Conflicts with the repository's OpenCode config:** if both have an agent with the same name, or
+  start with a different one, ccx asks which to use; see
+  [Conflicts](#conflicts-with-the-repositorys-opencode-config). With `--no-interactive`, it uses
+  both, without your agents that the repository also has, unless you chose earlier.
 - **Looser permission rules in the repository:** if the repository's own OpenCode config
   loosens ccx's permission rules, ccx lists the differences before it changes anything
   and asks what to do; see [Repository permission overrides](#repository-permission-overrides).
@@ -615,8 +622,8 @@ docs-writer:
 ```
 
 OpenCode starts with the `orchestrator` agent, which plans and delegates but does not edit. Set
-`CCX_START_AGENT=build` to start with OpenCode's standard agent. A repository's own
-`default_agent` wins.
+`CCX_START_AGENT=build` to start with OpenCode's standard agent. If a repository
+has its own `default_agent`, ccx [asks which to use](#conflicts-with-the-repositorys-opencode-config).
 
 #### What these rules do not do
 
@@ -635,6 +642,9 @@ policy provide the isolation.
 
 ### Repository permission overrides
 
+For everything else in a repository's OpenCode config, such as models, providers and MCP servers,
+see [Existing OpenCode config](docs/guides/existing-opencode-config.md).
+
 OpenCode adds the rules from a repository's `opencode.json` and `.opencode/` after ccx's
 rules, and the last match wins. ccx locks what the level denies and what each role limits, so a
 repository cannot change those. It can allow what the level only asks about. When it does,
@@ -652,7 +662,8 @@ projects, set `CCX_REPO_PERMISSIONS` to `enforce` or `allow` instead of `ask`.
 
 The question also comes if the repository defines an MCP server that can pass as one of ccx's
 [context tools](#context-tools), such as `graphify`, or `graphify_query`, whose tool `graph` would
-become `graphify_query_graph`:
+become `graphify_query_graph`. It also comes if the repository switches off the server of a tool that
+the project includes; then `enforce` keeps ccx's server on, and `allow` leaves it off:
 
 | Choice | The project includes the tool | It does not |
 | --- | --- | --- |
@@ -748,7 +759,7 @@ them: a rule that allows an edit or command answers what the level would ask, ev
 Only `enforce` keeps those questions. Roles and denials always hold. If you edited an agent that an
 older ccx installed, it still has its old rules; remove its `permission` block to follow the level.
 
-An agent's name may contain only unaccented letters, digits, and `.`, `_` or `-`. ccx does not link
+An agent's name may contain only unaccented letters, digits, and `.`, `_` or `-`. ccx leaves out
 others and prints a note, because it cannot limit them.
 
 ### Text for one context tool
@@ -776,14 +787,44 @@ replaces the shared agent in this project only. Delete it to use the shared agen
 that folder adds an agent for this project. The role of such an agent also applies only to this
 project. The copy does not get later changes of the shared agent.
 
-### How agents reach the repository
+### How agents reach OpenCode
 
 Every `ccx open` writes the project's version of each agent to `projects/<slug>/rendered-agents/`, so an
-edit takes effect at the next open. An interactive `ccx open` links these files into the repository's
-`.opencode/agents/` and removes those links when the session ends normally. An agent that already
-exists in the repository with the same name is never replaced. The links are not
-added to `.gitignore`, so do not commit them during a session.
-`--no-interactive` does not create links, so OpenCode then starts with its own default agent.
+edit takes effect at the next open. An interactive `ccx open` gives them to OpenCode through its global
+config folder in the container. ccx writes nothing into the repository's `.opencode/`, and removes the
+links that an older version left there. With `--no-interactive`, OpenCode does not get these agents and
+starts with its own default agent.
+
+OpenCode loads the repository's config after your agents. So an entry in the repository's
+`opencode.json` can change one of them, such as its `model`. Its role still applies.
+
+### Conflicts with the repository's OpenCode config
+
+`ccx open` asks what to use if:
+
+- the repository has an agent with the name of one of yours, with its own prompt
+- the repository sets another `default_agent` than `CCX_START_AGENT`
+- `.opencode` or `.opencode/agents` is a symbolic link, or not a folder
+
+| Choice | `--repo-config` | Result |
+| --- | --- | --- |
+| Both | `both` | The repository's config and your agents. ccx then asks about agents with the same name |
+| ccx's | `ccx` | OpenCode ignores the repository's settings, agents, commands, skills, plugins, and MCP servers. Its `AGENTS.md`, or `CLAUDE.md` if there is none, still applies |
+| The repository's | `repository` | The repository's config without your agents |
+
+With `both`, the second choice covers all agents with the same name, here `code-reviewer`:
+
+| `--agent-conflicts` | Available | ccx's agents call | OpenCode starts with |
+| --- | --- | --- | --- |
+| `ccx` | `code-reviewer` and yours as `ccx-code-reviewer` | `ccx-code-reviewer` | `CCX_START_AGENT` |
+| `repository` | The same | `code-reviewer` | The repository's `default_agent`, if any |
+| `skip` | Only the repository's | `code-reviewer` | The repository's `default_agent`, if any |
+
+A renamed agent keeps its role. ccx changes its name in your other agents only where it is in backticks
+or quotes, such as `` `code-reviewer` ``; your files stay as they are.
+
+ccx remembers the answer for the project and asks again when the conflicts change. To change it, use the
+options. `ccx open . --repo-config ccx` also works without a conflict.
 
 ## Design documents with EGM
 
@@ -1496,6 +1537,7 @@ most often inspect. Replace the home path if using `CCX_HOME` or `--home`.
     stack.json                 Content hash for container stack reuse
     generated.json             Which ccx build generated the project
     permissions.json           Permission level, agent roles, and test files you confirmed
+    repo-config.json           Your choice between the repository's OpenCode config and ccx's
     repo-permissions.json      Your choice about the repository's looser rules and its MCP servers
     index-dropped.json         Only while the deletion of an index is not finished
     policy.yaml                Optional project egress overlay (you create it)
@@ -1504,10 +1546,9 @@ most often inspect. Replace the home path if using `CCX_HOME` or `--home`.
     agent/                     Mounted read-only at /ccx-config in the agent
       opencode.json            Generated provider, MCP, and permission configuration
       CONTEXT.md               Generated assistant guidance
-      opencode/                Skill and plugins; copied into the container on open
+      opencode/                Skill, plugins, and a link to the agents; copied into the container
       managed/                 OpenCode managed settings; mounted at /etc/opencode
     plugins/                   Imported plugin snapshots and manifests
-    shared-agents.json         Agent links to remove when the session ends
     runtime.env                Generated agent environment; no real credentials
     proxy/                     Mode 0700; never mounted in the agent
       squid/squid.conf         Egress proxy rules
@@ -1532,7 +1573,6 @@ repository.
     graph.json                Queryable graph
     GRAPH_REPORT.md            Generated graph report
     ...                       Other Graphify output/cache/visualization files
-  .opencode/agents/*.md        Links to shared agents, during interactive sessions only
 ```
 
 The repository is mounted at `/workspace/<slug>` in container `ccx-<slug>`, and the

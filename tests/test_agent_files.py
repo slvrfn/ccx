@@ -6,7 +6,7 @@ import pytest
 from click.testing import CliRunner
 
 from ccx import agent_files, assignments
-from ccx.agent_files import render
+from ccx.agent_files import Setup, render
 from ccx.cli import cli
 from ccx.config import Settings, asset_root
 from ccx.errors import CcxError
@@ -130,11 +130,11 @@ def test_the_role_of_an_own_version_is_not_shared(settings: Settings, project: P
     write(home / "agents/db.md", "---\nmode: subagent\n---\nshared")
     write(home / "agents/web.md", "---\nmode: subagent\n---\nshared")
     write(ProjectStore(home).location(project) / "agents/db.md", "---\nmode: subagent\n---\nmine")
-    agents = {agent.name: agent for agent in assignments.inventory(home, project, True)[0]}
+    agents = {agent.name: agent for agent in assignments.inventory(home, project, Setup(True))[0]}
     assert agents["web"].shared and not agents["db"].shared
     assert agents["db"].mine and "this project" in agents["db"].source
     other = Project.from_path(project.path.parent)
-    agents = {agent.name: agent for agent in assignments.inventory(home, other, True)[0]}
+    agents = {agent.name: agent for agent in assignments.inventory(home, other, Setup(True))[0]}
     assert agents["db"].shared
 
 
@@ -148,3 +148,39 @@ def test_text_about_an_absent_tool_is_reported_and_kept(
     assert str(path) in note and "{{ccx:graphify}}" in note and "customize mine" in note
     target = agent_files.folders(settings.home, project)[0]
     assert (target / "mine.md").read_text() == text
+
+
+def test_agents_can_get_another_name(settings: Settings, project: Project) -> None:
+    text = (
+        '---\nname: "db"\ndescription: The db agent\n---\nI am db. Ask `test-writer` or `@db`, '
+        'agent: "db", \'db\', `db-admin`, `db".\n'
+    )
+    write(settings.home / "agents/sql.md", text)
+    renamed = {"db": "ccx-db", "test-writer": "ccx-test-writer"}
+    files = agent_files.rendered(settings.home, project, Setup(True, renamed=renamed, own=True))
+    assert {"ccx-sql.md", "ccx-test-writer.md", "orchestrator.md"} < files.keys()
+    assert not {"sql.md", "test-writer.md"} & files.keys()
+    assert files["ccx-sql.md"].decode() == (
+        '---\nname: "ccx-db"\ndescription: The db agent\n---\nI am db. Ask `ccx-test-writer` or '
+        '`@ccx-db`, agent: "ccx-db", \'ccx-db\', `db-admin`, `db".\n'
+    )
+    for name in ("orchestrator.md", "ultracode.md"):  # Every shipped mention has one of the forms.
+        assert b"ccx-test-writer" in files[name]
+        assert b"test-writer" not in files[name].replace(b"ccx-test-writer", b"")
+    # The others call the repository's agents.
+    files = agent_files.rendered(settings.home, project, Setup(True, renamed=renamed))
+    assert (
+        b"ccx-test" not in files["orchestrator.md"] and b"`test-writer`" in files["orchestrator.md"]
+    )
+    assert b"Ask `test-writer`" in files["ccx-sql.md"] and b'"ccx-db"' in files["ccx-sql.md"]
+    files = agent_files.rendered(settings.home, project, Setup(True, left_out=frozenset(["db"])))
+    assert not {"sql.md", "ccx-sql.md"} & files.keys()
+
+
+def test_names_without_rules_are_left_out(settings: Settings, project: Project) -> None:
+    write(settings.home / "agents/db expert.md", "---\nmode: subagent\n---\nx")
+    write(settings.home / "agents/b.md", '---\nname: "x*"\n---\nx')
+    notes = "\n".join(agent_files.write(settings.home, including(project, "both")))
+    assert 'cannot limit an agent named "db expert"' in notes and '"x*"' in notes
+    names = {path.name for path in agent_files.folders(settings.home, project)[0].iterdir()}
+    assert "orchestrator.md" in names and not {"db expert.md", "b.md"} & names

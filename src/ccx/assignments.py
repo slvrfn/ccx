@@ -15,7 +15,8 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
-from ccx import agent_files, egm
+from ccx import agent_files, conflicts, egm
+from ccx.agent_files import Setup
 from ccx.config import LEVELS, inputs
 from ccx.errors import CcxError
 from ccx.io import read_json, write_json
@@ -23,7 +24,6 @@ from ccx.overrides import (
     PLAIN_NAME,
     Rule,
     covers,
-    links_into,
     load,
     matches,
     native_agent,
@@ -94,6 +94,11 @@ class Agent:
     changed: bool = False  # By the repository.
     custom: bool = False  # Neither ccx nor OpenCode knows what it is for.
     local: bool = False  # From the ccx home, but only for this project.
+    original: str = ""  # Its name in the ccx home, if the repository has an agent with that name.
+
+    @property
+    def known_as(self) -> str:
+        return self.original or self.name
 
     @property
     def shared(self) -> bool:
@@ -107,32 +112,20 @@ class Agent:
         return hashlib.sha256(identity.encode()).hexdigest()
 
 
-def _linked(home: Path, project: Project, linking: bool) -> list[Path]:
-    """The user's agents that are linked into the repository, or will be if linking.
-
-    See generated.link_shared_agents. Links can exist already: another session may be open, or an
-    earlier one may have ended with an error. Those that an older ccx made lead nowhere in the
-    container, unless linking replaces them.
-    """
-    current, old = agent_files.folders(home, project)
-    folder = project.path / ".opencode/agents"
-    return [
-        path
-        for name, path in agent_files.sources(home, project).items()
-        if links_into(folder / name, current)
-        or (linking and (not os.path.lexists(folder / name) or links_into(folder / name, old)))
-    ]
-
-
-def inventory(home: Path, project: Project, linking: bool) -> tuple[list[Agent], tuple[Rule, ...]]:
+def inventory(home: Path, project: Project, setup: Setup) -> tuple[list[Agent], tuple[Rule, ...]]:
     """The project's agents, and the repository's rules for all of them.
 
-    linking tells whether ccx will link the user's shared agents. ccx must not write rules for an
-    agent that does not exist, because OpenCode would create it.
+    ccx must not write rules for an agent that does not exist, because OpenCode would create it.
     """
-    linked, own = _linked(home, project, linking), agent_files.overrides(home, project)
-    layers, _ = load(project.path, agent_files.folders(home, project), linked)
-    local = {shared_layer(path).agent or "" for path in linked if path.name in own}
+    own = agent_files.overrides(home, project)
+    shared = agent_files.names(home, project) if setup.shared else {}
+    shared = {name: path for name, path in shared.items() if name not in setup.left_out}
+    names = {setup.renamed.get(name, name): name for name in shared}
+    # OpenCode loads its global folder, which has the user's agents, before the repository.
+    layers = [replace(shared_layer(shared[old]), agent=new) for new, old in names.items()]
+    if setup.repository:
+        layers += load(project.path, agent_files.folders(home, project))[0]
+    local = {new for new, old in names.items() if shared[old].name in own}
     found = {name: Agent(name, mode) for name, mode in BUILTIN_MODES.items()}
     # Its reviewers are not listed: OpenCode would create them from ccx's rules, even without the
     # guard plugin that holds them to a review.
@@ -159,7 +152,8 @@ def inventory(home: Path, project: Project, linking: bool) -> tuple[list[Agent],
             base.clear and layer.clear,
             base.mine or layer.mine,
             changed,
-            changed or (name not in AGENT_ROLES if layer.mine else base.custom),
+            changed or (names[name] not in AGENT_ROLES if layer.mine else base.custom),
+            original=names[name] if names.get(name, name) != name else "",
         )
     for name in local & found.keys():
         if found[name].mine and not found[name].changed:
@@ -170,8 +164,8 @@ def inventory(home: Path, project: Project, linking: bool) -> tuple[list[Agent],
 
 def suggest(agent: Agent) -> str:
     """A role for an agent. Its own rules can only make the suggestion stricter."""
-    if agent.name in AGENT_ROLES:
-        return AGENT_ROLES[agent.name]
+    if agent.known_as in AGENT_ROLES:
+        return AGENT_ROLES[agent.known_as]
     if not agent.clear:
         return "reviewer"
     texts = (agent.name.replace("_", "-").lower(), agent.description.lower())
@@ -280,7 +274,9 @@ def save_choices(state: Path, choices: Choices) -> None:
 
 def _save_roles(home: Path, choices: Choices, agents: Mapping[Agent, str]) -> Choices:
     """choices with the new roles. Those of the user's own agents apply to all projects."""
-    shared = {agent.name: (role, agent.digest) for agent, role in agents.items() if agent.shared}
+    shared = {
+        agent.known_as: (role, agent.digest) for agent, role in agents.items() if agent.shared
+    }
     if shared:
         record = home / SHARED_RECORD
         write_json(record, _dump(_roles(_read(record)) | shared))
@@ -341,10 +337,10 @@ class Proposal:
         ]
         return Team(tuple(members), self.common, self.tests)
 
-    def refreshed(self, home: Path, project: Project, linking: bool) -> "Proposal":
+    def refreshed(self, home: Path, project: Project, setup: Setup) -> "Proposal":
         """The same choices for the agents as they are now."""
         names = {agent.name: role for agent, role in self.agents.items()}
-        agents, common = inventory(home, project, linking)
+        agents, common = inventory(home, project, setup)
         assigned = {agent: names.get(agent.name) or suggest(agent) for agent in agents}
         return replace(self, agents=assigned, common=common)
 
@@ -373,7 +369,7 @@ def propose(
     state: Path,
     *,
     option: str | None = None,
-    linking: bool = False,
+    setup: Setup | None = None,
     attended: bool = False,
 ) -> Proposal:
     """The remembered choices for a project, with suggestions where there are none.
@@ -384,12 +380,12 @@ def propose(
     level, source = level_for(home, state, option)
     roles = load_roles(home)
     remembered = _roles(_read(home / SHARED_RECORD))
-    agents, common = inventory(home, project, linking)
+    agents, common = inventory(home, project, setup or Setup())
     assigned, new, changed = {}, [], set()
     for agent in agents:
-        entry = (remembered if agent.shared else choices.roles).get(agent.name)
+        entry = remembered.get(agent.known_as) if agent.shared else choices.roles.get(agent.name)
         # After a change to the agent, the earlier answer is still the best suggestion.
-        earlier = entry or (remembered.get(agent.name) if agent.mine else None)
+        earlier = entry or (remembered.get(agent.known_as) if agent.mine else None)
         assigned[agent] = earlier[0] if earlier else suggest(agent)
         if assigned[agent] not in roles:
             raise CcxError(
@@ -461,7 +457,7 @@ def listing(home: Path, path: Path) -> dict[str, Any]:
     """The level and roles that apply at the next interactive open."""
     project = Project.from_path(path)
     state = ProjectStore(home).location(project)
-    proposal = propose(home, project, state, linking=True)
+    proposal = propose(home, project, state, setup=conflicts.next_setup(home, project))
     return {
         "project": project.slug,
         "level": proposal.level,
@@ -487,7 +483,7 @@ def set_role(home: Path, path: Path, name: str, role: str) -> str:
     roles = load_roles(home)
     if role not in roles:
         raise CcxError(f"Unknown role {role!r}. Available: {', '.join(roles)}.")
-    agents, _ = inventory(home, project, linking=True)
+    agents, _ = inventory(home, project, conflicts.next_setup(home, project))
     agent = next((agent for agent in agents if agent.name == name), None)
     if agent is None:
         names = ", ".join(agent.name for agent in agents)

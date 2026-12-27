@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from functools import wraps
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import click
 
@@ -17,6 +17,14 @@ from ccx import policy as policies
 from ccx.agents import agent_names, get_agent
 from ccx.assignments import Proposal
 from ccx.config import LEVELS, Settings, resolve_home
+from ccx.conflicts import (
+    AGENT_CONFLICTS,
+    REPO_CONFIG,
+    AgentConflicts,
+    Choice,
+    Conflicts,
+    RepoConfig,
+)
 from ccx.errors import CcxError
 from ccx.generated import plugin as built_in_plugin
 from ccx.inspection import describe, inspect_config
@@ -412,6 +420,57 @@ def parse_patterns(text: str) -> tuple[str, ...]:
     return patterns
 
 
+def ask_conflicts(found: Conflicts, choice: Choice | None) -> Choice | None:
+    """choice is what the options decided. The rest is a question."""
+    theirs = quote(found.other_start)[1:-1] if found.other_start else ""
+    starts = f", and OpenCode starts with {theirs}" if theirs else ""
+    try:
+        if choice is None:
+            click.echo(
+                f"{found.describe()}\n"
+                "  both        Use the repository's config and your shared agents\n"
+                "  ccx         Ignore the repository's OpenCode config for this project: settings,\n"
+                "              agents, commands, skills, plugins and MCP servers\n"
+                "  repository  Use the repository's config without your shared agents"
+                f"{starts}\n"
+                "  cancel      Stop without a change"
+            )
+            # No default for either question: neither side is the obvious one.
+            use: RepoConfig | Literal["cancel"] = click.prompt(
+                "Choose", type=click.Choice([*REPO_CONFIG, "cancel"])
+            )
+            if use == "cancel":
+                return None
+            choice = Choice(use)
+        if choice.use != "both" or not found.about_agents:
+            return choice
+        if found.renames:
+            start = dict(found.renames).get(found.start, found.start)
+            changed = found.other_start or start != found.start
+            mine = f", and OpenCode starts with {start}" if changed else ""
+            old = ", ".join(name for name, _ in found.renames)
+            new = ", ".join(name for _, name in found.renames)
+            click.echo(
+                f"\nYour {old} can stay available as {new}.\n"
+                "Which should ccx's agents and workflows use?\n"
+                f"  ccx         Keep both. ccx's agents call {new}{mine}\n"
+                f"  repository  Keep both. ccx's agents call the repository's {old}{starts}\n"
+                f"  skip        Do not add {new}. Only the repository's {old} is available{starts}"
+            )
+            options = list(AGENT_CONFLICTS)
+        else:
+            click.echo(
+                "\nWhich agent should OpenCode start with? The others stay available.\n"
+                f"  ccx         {found.start}\n"
+                f"  repository  {theirs}"
+            )
+            options = ["ccx", "repository"]
+        return replace(choice, agents=click.prompt("Choose", type=click.Choice(options)))
+    except click.Abort:
+        click.echo()
+        return None
+
+
 def ask_repo_permissions(found: Overrides) -> RepoPermissions:
     click.echo(
         f"{found.describe()}\n"
@@ -509,6 +568,20 @@ def ask_output_limit(limit: OutputLimit) -> int | None:
     "MCP servers that can pass as ccx's.",
 )
 @click.option(
+    "--repo-config",
+    type=click.Choice(REPO_CONFIG),
+    default=None,
+    help="Set and remember whether to use the repository's OpenCode config, ccx's shared agents, or "
+    "both.",
+)
+@click.option(
+    "--agent-conflicts",
+    type=click.Choice(AGENT_CONFLICTS),
+    default=None,
+    help="With both: whose agent ccx's agents use if the repository has one with the same name. "
+    "Yours becomes ccx-NAME, or is left out with skip.",
+)
+@click.option(
     "--permissions",
     type=click.Choice(LEVELS),
     default=None,
@@ -535,6 +608,8 @@ def open_project(
     reindex_on_change: bool,
     update: bool,
     repo_permissions: RepoPermissions | None,
+    repo_config: RepoConfig | None,
+    agent_conflicts: AgentConflicts | None,
     permissions: str | None,
     agent_scripts: bool | None,
 ) -> None:
@@ -581,6 +656,9 @@ def open_project(
         on_permissions=ask_permissions if can_ask else None,
         permissions=permissions,
         shared_agents=not no_interactive,
+        on_conflicts=ask_conflicts if can_ask else None,
+        repo_config=repo_config,
+        agent_conflicts=agent_conflicts,
         agent_scripts=agent_scripts,
         on_remove_tools=ask_remove_tools if can_ask else None,
     )
@@ -600,14 +678,12 @@ def open_project(
             project,
             interval or app.settings.number("WATCH_DEBOUNCE_SECONDS"),
         )
-    if not no_interactive:
-        app.link_shared_agents(project)
     if no_interactive:
         return
     app.docker.interactive(project, harness.command(app.settings, project))
-    # OpenCode exited (/exit or session end): remove the shared agent symlinks,
-    # then stop the watcher and project containers unless --keep-alive was requested.
-    app.unlink_shared_agents(project)
+    # OpenCode exited (/exit or session end): stop the watcher and project containers, unless
+    # --keep-alive was requested.
+    app.release_shared_agents(project)
     if not keep_alive and not app.end_session(project):
         click.echo(
             "The watcher is still finishing an index update, so the project containers were "

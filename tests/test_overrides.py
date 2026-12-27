@@ -54,10 +54,13 @@ def write(root: Path, name: str, content: Any) -> Path:
 
 @pytest.fixture
 def check(settings: Settings, project: Project) -> Check:
-    def run(files: dict[str, Any], mode: str = "standard") -> Overrides | None:
+    def run(
+        files: dict[str, Any], mode: str = "standard", tools: tuple[str, ...] = ()
+    ) -> Overrides | None:
         for name, content in files.items():
             write(project.path, name, content)
-        return find(project.path, [settings.home / "agents"], permission_rules(mode), mode)
+        rules = permission_rules(mode)
+        return find(project.path, [settings.home / "agents"], rules, mode, tools=tools)
 
     return run
 
@@ -349,6 +352,18 @@ def test_other_servers_are_not_reported(check: Check) -> None:
         assert check({"opencode.json": {"mcp": mcp}}) is None, mcp
 
 
+def test_switched_off_context_servers_are_found(check: Check) -> None:
+    off = {**SERVER, "enabled": False}
+    found = check({"opencode.json": {"mcp": {"graphify": off}}}, tools=("graphify",))
+    assert found is not None and found.servers == ("graphify",) and found.certain
+    assert found.lines == ('opencode.json: MCP server "graphify" switches off ccx\'s graphify',)
+    assert "switches off context tools" in found.describe() and "loosens" not in found.describe()
+    # OpenCode ignores an entry without a type. The others are not the server of an included tool.
+    for mcp in ({"graphify": {"enabled": False}}, {"graphify_x": off}, {"docs": off}):
+        assert check({"opencode.json": {"mcp": mcp}}, tools=("graphify",)) is None, mcp
+    assert check({"opencode.json": {"mcp": {"graphify": off}}}, tools=("claude-context",)) is None
+
+
 @pytest.mark.parametrize(
     "mcp", [{"{env:NAME}": SERVER}, {"servers": {"{file:name}": SERVER}}, "{file:mcp.json}"]
 )
@@ -365,6 +380,18 @@ def test_only_a_posing_server_changes_the_digest(check: Check) -> None:
     plain = digest()
     assert digest(docs=SERVER) == plain
     assert len({plain, digest(graphify=SERVER), digest(graphify_x=SERVER)}) == 3
+
+
+def test_only_a_switched_off_context_server_changes_the_digest(check: Check) -> None:
+    def digest(tools: tuple[str, ...], **mcp: Any) -> str:
+        found = check({"opencode.json": {**PUSH, "mcp": mcp}}, tools=tools)
+        assert found is not None and "loosens" in found.describe()
+        return found.digest
+
+    off = {**SERVER, "enabled": False}
+    plain = digest(())
+    assert digest(("graphify",)) == digest((), graphify=off) == plain
+    assert digest(("graphify",), graphify=off) != plain
 
 
 @pytest.mark.parametrize("mode", LEVELS)
@@ -485,8 +512,8 @@ def test_other_agents_are_not_checked(app: Application, project: Project) -> Non
     ask.assert_not_called()
 
 
-def with_server(settings: Settings, project: Project, name: str) -> Application:
-    write(project.path, "opencode.json", {"mcp": {name: SERVER}})
+def with_server(settings: Settings, project: Project, name: str, **extra: Any) -> Application:
+    write(project.path, "opencode.json", {"mcp": {name: {**SERVER, **extra}}})
     return app_for(settings, ScriptedRunner(GOOD))
 
 
@@ -536,6 +563,17 @@ def test_enforce_keeps_the_servers_of_ccx(
     locked = tool_policy(managed["policies"], "graphify_query_graph", "*")
     assert locked == ("ask" if asks else "allow")
     assert config["permission"]["claude-context_search_code"] == "allow"
+
+
+@pytest.mark.parametrize("choice", ["enforce", "allow"])
+def test_a_context_server_can_stay_switched_off(
+    settings: Settings, project: Project, capsys: pytest.CaptureFixture[str], choice: str
+) -> None:
+    app = with_server(settings, project, "graphify", enabled=False)
+    app.open(project.path, prepare_only=True, tools="both", repo_permissions=choice)
+    managed = read_json(app.store.location(project) / "agent/managed/opencode.json")
+    assert list(managed.get("mcp", {})) == (["graphify"] if choice == "enforce" else [])
+    assert ("switches off ccx's graphify" in capsys.readouterr().err) is (choice == "allow")
 
 
 def test_choice_recreates_the_containers(app: Application, project: Project) -> None:

@@ -18,6 +18,7 @@ import yaml
 from click.testing import CliRunner
 
 from ccx import agent_files, assignments
+from ccx.agent_files import Setup
 from ccx.assignments import Agent, Proposal, detect_tests, inventory, propose, suggest
 from ccx.cli import ask_permissions, change_permissions, cli
 from ccx.config import LEVELS, Settings, asset_root
@@ -68,7 +69,7 @@ def outcomes(
     """The result of a tool call, computed from the generated files as OpenCode does."""
     current = with_level(settings, level)
     state = settings.home / "projects" / project.slug
-    team = team or propose(settings.home, project, state, linking=True).team()
+    team = team or propose(settings.home, project, state, setup=Setup(True)).team()
     managed = json.loads(json.dumps(managed_config(current, enforce, team)))
     config = opencode_config(current, project, {}, {}, team=team)
     own = {member.name: member.rules for member in team.members}
@@ -446,20 +447,20 @@ def test_bad_patterns(pattern: Any) -> None:
 # --- Finding agents ---
 
 
-def found(home: Path, project: Project, linking: bool = False) -> dict[str, Agent]:
-    return {agent.name: agent for agent in inventory(home, project, linking)[0]}
+def found(home: Path, project: Project, setup: Setup = Setup()) -> dict[str, Agent]:  # noqa: B008
+    return {agent.name: agent for agent in inventory(home, project, setup)[0]}
 
 
 def test_built_in_and_shared_agents(home: Path, project: Project) -> None:
     assert set(found(home, project)) == {"build", "plan", "general", "explore", "egm"}
-    agents = found(home, project, linking=True)  # Before the first open: the shipped files.
+    agents = found(home, project, setup=Setup(True))  # Before the first open: the shipped files.
     shipped = {path.stem for path in (asset_root() / "agents").glob("*.md")}
     assert {"orchestrator", "ultracode", "code-reviewer", "test-writer"} < shipped
     assert shipped < set(agents)
     assert agents["orchestrator"].mode == "primary" and agents["test-writer"].mode == "subagent"
     assert not any(agent.custom for agent in agents.values())
     write(home, "agents/mine.md", "---\nmode: subagent\ndescription: Deploys\n---\nDeploy.")
-    mine = found(home, project, linking=True)["mine"]
+    mine = found(home, project, setup=Setup(True))["mine"]
     assert mine.shared and mine.custom and mine.source == "yours"
 
 
@@ -506,30 +507,44 @@ def test_repository_agents(home: Path, project: Project) -> None:
     assert suggest(agents["team/lead"]) == "coordinator"
 
 
-def test_shared_agents_count_only_when_linked(home: Path, project: Project) -> None:
+def test_shared_agents_count_only_in_a_session(home: Path, project: Project) -> None:
     write(home, "agents/mine.md", "---\nmode: subagent\n---\nx")
-    write(home, "agents/other.md", "---\nmode: subagent\n---\nx")
     agents = project.path / ".opencode/agents"
     agents.mkdir(parents=True)
-    current, old = agent_files.folders(home, project)
-    (agents / "mine.md").symlink_to(current / "mine.md")  # Left by an earlier session.
-    (agents / "other.md").symlink_to(old / "other.md")  # By an older ccx; not in the container.
-    (agents / "code-reviewer.md").symlink_to(agents / "code-reviewer.md")
-    assert set(found(home, project)) == {"build", "plan", "general", "explore", "egm", "mine"}
-    agents_when_linking = found(home, project, linking=True)
-    assert {"mine", "other", "orchestrator"} < agents_when_linking.keys()
-    assert "code-reviewer" not in agents_when_linking
+    # An older ccx left links, and removes them at the next open.
+    for folder, name in zip(
+        agent_files.folders(home, project), ("mine.md", "other.md"), strict=True
+    ):
+        (agents / name).symlink_to(folder / name)
+    assert set(found(home, project)) == {"build", "plan", "general", "explore", "egm"}
+    assert {"mine", "orchestrator"} < found(home, project, Setup(True)).keys()
 
 
-def test_shared_agents_load_at_the_place_of_their_link(home: Path, project: Project) -> None:
+def test_the_repository_loads_after_shared_agents(home: Path, project: Project) -> None:
     golden = "---\nmode: subagent\npermission:\n  edit:\n    tests/golden/*: deny\n---\nx"
     write(home, "agents/db.md", golden)
-    write(project.path, ".opencode/agent/db.md", "---\npermission:\n  edit: allow\n---\nx")
-    write(project.path, ".opencode/agent/test-writer.md", "---\ndisable: true\n---\nx")
-    agents = found(home, project, linking=True)
-    assert agents["test-writer"].shared  # The link in "agents" adds it again.
-    assert [rule.effect for rule in agents["db"].rules] == ["allow", "deny"]
+    config = {"db": {"permission": {"edit": "allow"}}, "test-writer": {"disable": True}}
+    write(project.path, "opencode.json", {"agent": config})
+    agents = found(home, project, Setup(True))
+    assert "test-writer" not in agents
+    assert [rule.effect for rule in agents["db"].rules] == ["deny", "allow"]
     assert agents["db"].changed and agents["db"].mode == "subagent"
+    agents = found(home, project, Setup(True, repository=False))
+    assert agents["test-writer"].shared and agents["db"].shared
+
+
+def test_a_renamed_agent_keeps_its_role(home: Path, project: Project) -> None:
+    write(home, "agents/db.md", "---\nmode: subagent\n---\nx")
+    assignments.set_role(home, project.path, "db", "reviewer")
+    for name in ("db", "test-writer"):
+        write(project.path, f".opencode/agents/{name}.md", "---\nmode: subagent\n---\nTheirs.")
+    setup = Setup(True, renamed={"db": "ccx-db", "test-writer": "ccx-test-writer"})
+    proposal = propose(home, project, home / "none", setup=setup)
+    roles = {agent.name: role for agent, role in proposal.agents.items()}
+    assert roles["ccx-db"] == "reviewer" and roles["ccx-test-writer"] == "tester"
+    assert {agent.name for agent in proposal.new} == {"db", "test-writer"}  # The repository's.
+    left_out = found(home, project, Setup(True, left_out=frozenset(["db", "test-writer"])))
+    assert not left_out["db"].mine and "ccx-db" not in left_out
 
 
 @pytest.mark.parametrize(
@@ -537,24 +552,24 @@ def test_shared_agents_load_at_the_place_of_their_link(home: Path, project: Proj
 )
 def test_mode_of_unusual_shared_files(home: Path, project: Project, text: str) -> None:
     write(home, "agents/db.md", text)
-    assert found(home, project, linking=True)["db"].mode == "subagent"
+    assert found(home, project, setup=Setup(True))["db"].mode == "subagent"
 
 
 def test_role_of_a_shared_agent_is_suggested_after_a_change(home: Path, project: Project) -> None:
     write(home, "agents/db.md", "---\nmode: subagent\n---\nx")
     assert "starts no agents" in assignments.set_role(home, project.path, "db", "reviewer")
     write(project.path, "opencode.json", {"agent": {"db": {"description": "Writes SQL"}}})
-    proposal = propose(home, project, home / "none", linking=True)
+    proposal = propose(home, project, home / "none", setup=Setup(True))
     assert [(agent.name, proposal.agents[agent]) for agent in proposal.new] == [("db", "reviewer")]
     assert "changed since you confirmed it" in proposal.describe()
 
 
 def test_shared_agent_that_the_repository_changes(home: Path, project: Project) -> None:
     write(project.path, "opencode.json", {"agent": {"code-reviewer": {"model": "x"}}})
-    agent = found(home, project, linking=True)["code-reviewer"]
+    agent = found(home, project, setup=Setup(True))["code-reviewer"]
     assert agent.shared and not agent.custom and agent.source == "yours"
     write(project.path, "opencode.json", {"agent": {"code-reviewer": {"prompt": "Fix it."}}})
-    agent = found(home, project, linking=True)["code-reviewer"]
+    agent = found(home, project, setup=Setup(True))["code-reviewer"]
     assert agent.custom and not agent.shared  # Its role applies to this project only.
     assert agent.source == "opencode.json (agent code-reviewer)" and agent.mode == "subagent"
 
@@ -589,14 +604,15 @@ def test_agent_files_load_after_the_config(home: Path, project: Project) -> None
     config = {"agent": {"explore": {"disable": True}, "code-reviewer": {"disable": True}}}
     write(project.path, "opencode.json", config)
     write(project.path, ".opencode/agents/explore.md", "---\nmode: subagent\n---\nExplore.")
-    agents = found(home, project, linking=True)
+    agents = found(home, project, setup=Setup(True))
     assert agents["explore"].custom  # Added again, without OpenCode's own rules.
-    assert "code-reviewer" in agents  # The link adds it again as well.
+    assert "code-reviewer" not in agents  # The user's agents load before the config.
 
 
 def test_repository_file_replaces_a_shared_agent(home: Path, project: Project) -> None:
     write(project.path, ".opencode/agents/code-reviewer.md", "---\npermission: allow\n---\nx")
-    agent = found(home, project, linking=True)["code-reviewer"]
+    setup = Setup(True, left_out=frozenset(["code-reviewer"]))
+    agent = found(home, project, setup)["code-reviewer"]
     assert agent.custom and not agent.shared and agent.mode == "primary"
     assert suggest(agent) == "reviewer"  # Its name decides, not its rules.
 
@@ -796,13 +812,12 @@ def test_unattended_open_uses_suggestions(
     expected = {"build", "plan", "general", "explore", "egm", "sql-review"}
     assert files["agents"].keys() == expected
     # Another terminal has a session open, so its agents keep their rules.
-    app.link_shared_agents(project)
+    open_project(reopened(app), project)
     files = open_project(reopened(app), project, shared_agents=False)
     assert "orchestrator" in files["agents"]
-    app.link_shared_agents(project)  # Again, after a session that ended with an error.
-    assert (state / "shared-agents.json").exists()
-    app.unlink_shared_agents(project)
-    assert not (state / "shared-agents.json").exists()
+    app.release_shared_agents(project)
+    files = open_project(reopened(app), project, shared_agents=False)
+    assert "orchestrator" not in files["agents"]
     assert not list((project.path / ".opencode/agents").glob("orchestrator.md"))
 
 
@@ -985,7 +1000,7 @@ def test_prompt(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     write(project.path, ".opencode/agents/db.md", "---\nmode: subagent\n---\nx")
-    proposal = propose(home, project, home / "none", linking=True, attended=True)
+    proposal = propose(home, project, home / "none", setup=Setup(True), attended=True)
     answers(monkeypatch, "accept")
     assert ask_permissions(proposal) == proposal
     answers(monkeypatch, "cancel")
@@ -1016,7 +1031,7 @@ def test_test_patterns_with_spaces(home: Path, project: Project) -> None:
     assignments.set_tests(home, project.path, ["integration tests/*", "it's/*"])
     write(project.path, "a.spec.ts", "")
     state = home / "projects" / project.slug
-    proposal = propose(home, project, state, linking=True, option="strict", attended=True)
+    proposal = propose(home, project, state, setup=Setup(True), option="strict", attended=True)
 
     @click.command()
     def ask() -> None:

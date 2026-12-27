@@ -2,25 +2,22 @@
 
 import json
 import shutil
-import sys
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from ccx import agent_files, egm
+from ccx import agent_files, compatibility, egm
+from ccx.agent_files import Setup
 from ccx.agents import Agent, AgentContext, OpenCode
 from ccx.config import Settings, safe_home_root
 from ccx.errors import CcxError
 from ccx.io import atomic_write, read_json, write_json
 from ccx.models import Catalog, Model
 from ccx.overrides import (
-    PLAIN_NAME,
     legacy_rules,
     links_into,
     policies,
     poses_as,
-    quote,
-    shared_layer,
 )
 from ccx.permissions import (
     BUILTIN_TEAM,
@@ -128,8 +125,10 @@ def opencode_config(
     catalog: Catalog | None = None,
     team: Team = BUILTIN_TEAM,
     trusted: Collection[str] | None = None,
+    guides: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """trusted is as for permission_rules. The default is the project's context tools."""
+    """trusted is as for permission_rules. The default is the project's context tools. guides are
+    files of the repository with instructions, if OpenCode does not read them by itself."""
     mcp = _servers(project, semantic, graph)
     model = settings.get("INFERENCE_MODEL")
     start = settings.get("CCX_START_AGENT")
@@ -138,7 +137,7 @@ def opencode_config(
     return {
         "$schema": "https://opencode.ai/config.json",
         "autoupdate": False,
-        "disabled_providers": ["openai", "anthropic", "gemini", "opencode"],
+        "disabled_providers": list(compatibility.BLOCKED_PROVIDERS),
         "share": "disabled",
         # Without a default, OpenCode uses its own model selection.
         **({"model": f"ccx/{model}"} if model else {}),
@@ -164,7 +163,7 @@ def opencode_config(
             team.readers,
             TOOL_CHOICES[project.tools] if trusted is None else trusted,
         ),
-        "instructions": ["/ccx-config/CONTEXT.md", "/ccx-config/EGM.md"],
+        "instructions": ["/ccx-config/CONTEXT.md", "/ccx-config/EGM.md", *guides],
     }
 
 
@@ -174,6 +173,8 @@ def managed_config(
     team: Team = BUILTIN_TEAM,
     trusted: Collection[str] = CONTEXT_TOOLS,
     pinned: Mapping[str, Any] | None = None,
+    model: str = "",
+    start: str = "",
 ) -> dict[str, Any]:
     """OpenCode's managed settings, mounted at /etc/opencode.
 
@@ -181,6 +182,8 @@ def managed_config(
     hold what the level denies and the limits of each agent's role. With enforce, they also hold
     the level's questions. That is not the default, because OpenCode then offers no "Allow always".
     trusted is as for permission_rules. pinned are MCP servers that a repository cannot replace.
+    model replaces the default model of a repository, if that one is not available, and start its
+    default agent, if the user prefers ccx's.
     """
     level = settings.values.get("CCX_AGENT_PERMISSIONS", "")
     # Anything but an explicit "full" stays limited.
@@ -194,12 +197,19 @@ def managed_config(
         "$schema": "https://opencode.ai/config.json",
         # EGM's guard is here because a repository could turn it off, too.
         "plugins": [AGENT_RULES_PLUGIN, *egm.config()["plugins"]],
-        "policies": [*statements, *protected_policies(level)],
+        # "enabled_providers" in a repository would otherwise deny ccx's provider, the only one.
+        "policies": [
+            {"action": "provider.use", "resource": "ccx", "effect": "allow"},
+            *statements,
+            *protected_policies(level),
+        ],
         "agents": {
             name: {"permissions": native(rules)}
             for name, rules in team.rules(level, limited).items()
         },
         **({"mcp": dict(pinned)} if pinned else {}),
+        **({"model": f"ccx/{model}"} if model else {}),
+        **({"default_agent": start} if start else {}),
     }
     if limited:
         config["plugins"].append(f"-{CROSS_SESSION_PLUGIN}")
@@ -228,6 +238,7 @@ def write_project_files(
     enforce_permissions: bool = False,
     team: Team = BUILTIN_TEAM,
     posing: tuple[str, ...] = (),
+    setup: Setup = Setup(),  # noqa: B008 (frozen)
 ) -> None:
     """Write agent files to state/agent (mounted read-only) and runtime.env to state.
 
@@ -247,6 +258,7 @@ def write_project_files(
             catalog or Catalog(),
             enforce_permissions,
             posing,
+            setup,
             team,
         )
     )
@@ -300,6 +312,7 @@ def write_project_files(
         # Flush python/graphify output per line so the host streams build progress live.
         "PYTHONUNBUFFERED": "1",
         **included,
+        **({} if setup.repository else {"OPENCODE_CONFIG_PROJECT_DISABLE": "1"}),
     }
     for key in (
         "UV_CACHE_DIR",
@@ -325,6 +338,9 @@ def write_opencode_files(context: AgentContext) -> None:
     project = context.project
     # A server with exactly the name of ccx's is replaced. Others can still win over single tools.
     doubtful = {poses_as(name) for name in context.posing if name not in context.servers}
+    replaced = context.setup.repository and compatibility.replaced_model(
+        project.path, context.catalog, context.policy
+    )
     trusted = [tool for tool in TOOL_CHOICES[project.tools] if tool not in doubtful]
     pinned = {name: context.servers[name] for name in context.posing if name in context.servers}
     atomic_write(context.state / "EGM.md", egm.INSTRUCTIONS, 0o644)
@@ -339,22 +355,41 @@ def write_opencode_files(context: AgentContext) -> None:
             context.catalog if context.catalog.models else None,
             context.team,
             trusted,
+            [] if context.setup.repository else guides(project),
         ),
     )
     write_json(
         context.state / "managed/opencode.json",
         managed_config(
-            context.settings, context.enforce_permissions, context.team, trusted, pinned
+            context.settings,
+            context.enforce_permissions,
+            context.team,
+            trusted,
+            pinned,
+            context.settings.get("INFERENCE_MODEL") if replaced else "",
+            context.setup.start,
         ),
     )
     # OPENCODE_CONFIG_DIR is read-only in the container, so OpenCode skips its
     # dependency install there. Nothing is written to the repository's .opencode.
     base = context.state / "opencode"
     atomic_write(base / "plugins/ccx-context.js", plugin(project), 0o644)
+    # OpenCode's global folder in the container is a copy of this one. The link leads to files that
+    # are mounted there read-only, at the same path.
+    (base / "agents").unlink(missing_ok=True)
+    if context.setup.shared:
+        (base / "agents").symlink_to(context.state.parent / agent_files.RENDERED)
     if project.tools == "none":
         shutil.rmtree(base / "skills/ccx-context", ignore_errors=True)
     else:
         atomic_write(base / "skills/ccx-context/SKILL.md", skill(project), 0o644)
+
+
+def guides(project: Project) -> list[str]:
+    """The repository's instructions for agents. OpenCode ignores them with its other config, but
+    they describe the project and not OpenCode."""
+    names = (name for name in ("AGENTS.md", "CLAUDE.md") if (project.path / name).is_file())
+    return [f"{project.mount}/{name}" for name in names][:1]
 
 
 def skill(project: Project) -> str:
@@ -390,50 +425,8 @@ def update_ignore(project: Project, patterns: list[str]) -> None:
         )
 
 
-def link_shared_agents(settings: Settings, project: Project, state: Path) -> list[Path]:
-    """Symlink shared OpenCode agents into the project, never overwriting user-owned ones.
-
-    Reads the agents that :func:`ccx.agent_files.write` rendered for the project and symlinks each
-    ``*.md`` file into ``project.path / ".opencode" / "agents"``. Any agent name
-    that already exists in the project is skipped, and so is one that ccx could
-    not write rules for. Returns the created targets and records them in
-    ``state / "shared-agents.json"``, together with links that an earlier session
-    left behind, for :func:`unlink_shared_agents`.
-    """
-    source_dir, old = state / agent_files.RENDERED, settings.home / "agents"
-    sources = sorted(source_dir.glob("*.md"))
-    if not sources:
-        return []
-    target_dir = project.path / ".opencode" / "agents"
-    if target_dir.is_symlink():
-        raise CcxError(f"Refusing to symlink agents through symlink: {target_dir}")
-    target_dir.mkdir(parents=True, exist_ok=True)
-    created: list[Path] = []
-    left: list[Path] = []
-    for source in sources:
-        target = target_dir / source.name
-        if links_into(target, old):
-            target.unlink()  # Older versions of ccx linked the shared file itself.
-        if target.exists() or target.is_symlink():
-            if links_into(target, source_dir):
-                left.append(target)
-            continue  # conflicting agent name; never overwrite user-owned agent
-        name = shared_layer(source).agent or ""
-        if not PLAIN_NAME.fullmatch(name):
-            print(
-                f"Note: {source} was not linked, because ccx cannot limit an agent named "
-                f"{quote(name)}. Use only unaccented letters, digits, and . _ - in its name.",
-                file=sys.stderr,
-            )
-            continue
-        target.symlink_to(source)
-        created.append(target)
-    write_json(state / "shared-agents.json", sorted(p.name for p in (*created, *left)))
-    return created
-
-
 def unlink_shared_agents(settings: Settings, project: Project, state: Path) -> None:
-    """Remove the shared agent symlinks recorded in state, then drop the record.
+    """Remove the links that an older ccx recorded in state, then drop the record.
 
     Only links to the shared agents are removed; the project's own files and links
     are left alone. Safe to call when no record exists.

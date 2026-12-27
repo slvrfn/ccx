@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from ccx import egm
+from ccx.agent_files import Setup
 from ccx.assignments import inventory
 from ccx.config import LEVELS, Settings, asset_root
 from ccx.generated import managed_config, opencode_config, write_project_files
@@ -76,7 +77,7 @@ def test_elephant_only_edits_designs(
 
 
 def test_agents_and_roles(settings: Settings, project: Project) -> None:
-    agents = {agent.name: agent for agent in inventory(settings.home, project, True)[0]}
+    agents = {agent.name: agent for agent in inventory(settings.home, project, Setup(True))[0]}
     assert agents["egm"].mode == "primary" and not agents["egm"].custom
     assert not agents.keys() & set(egm.reviewers())
     assert ROLES[AGENT_ROLES["egm"]].edit == egm.FILES

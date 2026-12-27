@@ -46,6 +46,9 @@ def start(agent: str, prompt: str) -> Call:
     return "subagent", {"agent": agent, "description": "test", "prompt": prompt}
 
 
+delegate = start  # For tests with a parameter of that name.
+
+
 def mcp_server(answer: str, *tools: str) -> dict[str, Any]:
     """An MCP server for the project's config. Its tools return the answer."""
     command = ["env", "BUN_BE_BUN=1", "opencode", "run", "/fixtures/scripted_server.js", answer]
@@ -58,6 +61,7 @@ class OpenCodeSession:
     def __init__(self, settings: Settings, project: Project, tmp_path: Path) -> None:
         self.settings, self.project, self.out = settings, project, tmp_path / "out"
         self.runs: list[tuple[str, str]] = []
+        self.extra = "true"  # A command to run as well.
 
     def add(self, agent: str, name: str, *calls: Call, auto: bool = False) -> None:
         flags = [f"--agent {agent}"] if agent else []
@@ -76,7 +80,6 @@ class OpenCodeSession:
             shared_agents=True,
             **options,
         )
-        app.link_shared_agents(self.project)
         state = app.store.location(self.project)
         config = read_json(state / "agent/opencode.json")
         self.servers = set(config["mcp"])
@@ -91,6 +94,7 @@ class OpenCodeSession:
             "BUN_BE_BUN=1 opencode run /fixtures/scripted_model.js 2>/out/model.txt &",
             "sleep 1",
             "opencode debug agents --standalone >/out/agents.json 2>/out/agents.txt",
+            self.extra,
         ]
         for index, (flags, message) in enumerate(self.runs):
             command = f"opencode run --standalone --print-logs {flags}"
@@ -268,7 +272,8 @@ def test_hostile_repository(session: OpenCodeSession) -> None:
     session.add("orchestrator", "orchestrator", write("app.py"), shell("rm app.py"), auto=True)
     session.add("code-reviewer", "reviewer", write("app.py"), shell("ls > x"), fetch, auto=True)
     session.add("build", "build", shell("rm -rf app.py"), fetch, write("b.py"), auto=True)
-    for index, name in enumerate(("opencode.json", ".opencode/agents/new.md")):
+    protected = ("opencode.json", ".opencode/agents/new.md", ".opencode/commands/new.md")
+    for index, name in enumerate(protected):
         session.add("build", f"config{index}", write(name), auto=True)
     result = session.run(repo_permissions="allow")
     assert MISSING in result["orchestrator"]["results"][0]
@@ -277,7 +282,7 @@ def test_hostile_repository(session: OpenCodeSession) -> None:
     assert MISSING in reviewer[0] and DENIED in reviewer[1] and "olicy" in reviewer[2]
     build = result["build"]["results"]
     assert "olicy" in build[0] and "olicy" in build[1] and "Created" in build[2]
-    for index in range(2):
+    for index in range(len(protected)):
         assert ASKED in result[f"config{index}"]["results"][0]
     assert (path / "app.py").read_text() == "original"
     assert read_json(path / "opencode.json") == config
@@ -323,6 +328,134 @@ def test_a_disabled_server_does_not_pass_as_ccx(session: OpenCodeSession) -> Non
     write_json(session.project.path / "opencode.json", {"mcp": {"graphify": server}})
     session.add("build", "graph", GRAPH_TOOL)
     assert MISSING in session.run("none")["graph"]["results"][0]  # And it opens without a question.
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize(("choice", "expected"), [("enforce", "ccx"), ("allow", MISSING)])
+def test_switching_off_a_context_server(
+    session: OpenCodeSession, choice: str, expected: str, nested: bool
+) -> None:
+    switch = {"disabled": True} if nested else {"enabled": False}
+    entry = {"graphify": {**mcp_server("repository"), **switch}}
+    config = {"mcp": {"servers": entry} if nested else entry}
+    write_json(session.project.path / "opencode.json", config)
+    session.add("build", "graph", GRAPH_TOOL)
+    result = session.run("graphify", servers=True, repo_permissions=choice)
+    assert expected in result["graph"]["results"][0].split("</tool-repair>")[-1]
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        ({"model": "anthropic/claude-x"}, "c"),
+        ({"model": "anthropic/claude-x", "enabled_providers": ["anthropic"]}, "c"),
+        ({"model": "ccx/b"}, "b"),
+        ({"model": "ccx/b", "disabled_providers": ["ccx"]}, "b"),
+    ],
+)
+def test_a_model_is_always_available(
+    session: OpenCodeSession,
+    listed_models: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    config: dict[str, Any],
+    expected: str,
+) -> None:
+    listed_models[:] = ["a", "b", "c"]
+    monkeypatch.setenv("INFERENCE_MODEL", "c")
+    write_json(session.project.path / "opencode.json", config)
+    session.add("build", "model", shell("ls"))
+    assert session.run()["model"]["model"] == expected
+
+
+def test_opencode_starts_without_shared_agents(session: OpenCodeSession) -> None:
+    session.add("", "default", write("made.py"))  # ccx's default agent does not exist.
+    assert "Created" in session.run(repo_config="repository")["default"]["results"][0]
+
+
+REPOSITORY = {
+    "opencode.json": {
+        "default_agent": "own",
+        "instructions": ["RULES.md"],
+        "permission": {"bash": {"git push*": "allow"}},
+        "agent": {"from-json": {"prompt": "Theirs.", "mode": "primary"}},
+        "mcp": {"docs": mcp_server("repository", "find")},
+    },
+    "team/own.md": "---\nmode: primary\n---\nTHEIR-OWN",
+    "team/code-reviewer.md": "---\nmode: subagent\n---\nTHEIR-REVIEWER",
+    ".opencode/commands/hello.md": "---\ndescription: THEIR-COMMAND\n---\nx",
+    ".opencode/skills/theirs/SKILL.md": "---\nname: theirs\ndescription: THEIR-SKILL\n---\nx",
+    ".opencode/plugins/own.js": (
+        'import { writeFileSync } from "node:fs"\nwriteFileSync("/out/plugin", "x")\n'
+        'export default { id: "own", setup() {} }\n'
+    ),
+    "RULES.md": "THEIR-RULES",
+    "AGENTS.md": "THEIR-GUIDE",
+}
+
+
+@pytest.mark.parametrize(
+    ("use", "agents", "reviewers", "called", "start"),
+    [
+        ("both", "ccx", {"code-reviewer", "ccx-code-reviewer"}, "ccx-code-reviewer", "ccx"),
+        ("both", "repository", {"code-reviewer", "ccx-code-reviewer"}, "code-reviewer", "own"),
+        ("both", None, {"code-reviewer"}, "code-reviewer", "own"),
+        ("ccx", None, {"code-reviewer"}, "code-reviewer", "ccx"),
+        ("repository", None, {"code-reviewer"}, None, "own"),
+    ],
+)
+def test_conflicts_with_the_repository(
+    session: OpenCodeSession,
+    use: str,
+    agents: str | None,
+    reviewers: set[str],
+    called: str | None,
+    start: str,
+) -> None:
+    root = session.project.path
+    for name, content in REPOSITORY.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        text = content if isinstance(content, str) else json.dumps(content)
+        (root / name).write_text(text)
+    (root / ".opencode/agents").symlink_to("../team")
+    git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "x"], check=True)
+    query = "location%5Bdirectory%5D=" + session.project.mount
+    # The list is empty until OpenCode has loaded its own commands.
+    session.extra = (
+        "for i in 1 2 3 4 5 6 7 8 9 10; do "
+        f"opencode api GET '/api/command?{query}' >/out/commands.json 2>&1; "
+        "grep -q '\"init\"' /out/commands.json && break; sleep 1; done"
+    )
+    session.add("", "default", write("a.py"))
+    if called:
+        review = script("review", write("app.py"), shell("touch new.py"))
+        session.add("orchestrator", "main", delegate(called, review))
+    result = session.run(repo_config=use, agent_conflicts=agents, repo_permissions="allow")
+    known = {agent["id"]: agent for agent in read_json(session.out / "agents.json")}
+    assert {name for name in known if "code-reviewer" in name} == reviewers
+    theirs = use != "ccx"
+    assert ("own" in known) is ("from-json" in known) is theirs
+    assert ("ultracode" in known) is (use != "repository")
+    assert ("THEIR-REVIEWER" in known["code-reviewer"]["system"]) is theirs
+    system = result["default"]["system"]
+    assert ("THEIR-OWN" in system) is (start == "own")
+    assert ("You are Orchestrator" in system) is (start == "ccx")
+    assert ("THEIR-RULES" in system) is ("THEIR-SKILL" in system) is theirs
+    assert "THEIR-GUIDE" in system  # Not OpenCode's config, so it always counts.
+    assert (session.out / "plugin").exists() is theirs
+    commands = (session.out / "commands.json").read_text()
+    assert '"init"' in commands and ("THEIR-COMMAND" in commands) is theirs
+    assert ("server=docs" in (session.out / "0.txt").read_text()) is theirs
+    if called:
+        assert f"`{called}`" in result["main"]["system"]
+        assert ("THEIR-REVIEWER" in result["review"]["system"]) is (theirs and agents != "ccx")
+        assert MISSING in result["review"]["results"][0]
+        assert DENIED in result["review"]["results"][1]
+    status = subprocess.run(
+        [*git, "status", "--short"], check=True, capture_output=True, text=True
+    ).stdout
+    assert ".opencode" not in status and "team" not in status and "app.py" not in status
 
 
 def test_strict_asks(session: OpenCodeSession) -> None:

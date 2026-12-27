@@ -12,8 +12,8 @@ gets a path-derived slug, a Docker container, a named HOME volume, and a state
 directory. Repository source is the only writable host bind mount in the agent
 container. Generated agent configuration (`projects/<slug>/agent/`) is mounted
 read-only at `/ccx-config`, and the project's agent definitions
-(`projects/<slug>/rendered-agents/`) are mounted read-only at their host path so that links to them
-resolve. The Docker socket is never mounted in any container.
+(`projects/<slug>/rendered-agents/`) are mounted read-only at their host path so that the link to them
+resolves. The Docker socket is never mounted in any container.
 
 The source path is resolved before slug generation. Symlink aliases therefore
 refer to one project. Relocating a repository changes its identity. The container
@@ -192,9 +192,10 @@ the agent that started it, and "Allow always" is saved for the project, not the 
 | Level | `permission` in `agent/opencode.json` | Only what ccx asks about, after a question at `ccx open` |
 | The level's denials | Managed policies, `tool.use` | No |
 | Limits of a role | Managed `agents.<name>.permissions`, which load last | No |
-| Edits to OpenCode's config, agents, and plugins | Managed policies, `experimental.tool.auto`: always asks and is never saved | No |
+| Edits to OpenCode's config, agents, commands, and plugins | Managed policies, `experimental.tool.auto`: always asks and is never saved | No |
 | The level's questions, with `enforce` | Managed policies, `experimental.tool.auto` | No |
 | Delegation limits | Managed `experimental`, `automations`, and `plugins` | No |
+| ccx's model provider | Managed policy, `provider.use` | No |
 
 The managed settings are in `agent/managed/`, mounted read-only at `/etc/opencode`.
 
@@ -210,8 +211,8 @@ The managed settings are in `agent/managed/`, mounted read-only at `/etc/opencod
 - **Assignment** (`assignments.py`) lists the agents on the host, without running code from the
   repository, and suggests a role from the name and description. An agent's own rules can only make
   the suggestion stricter. ccx writes rules only for agents that exist: OpenCode would create the
-  others. The shared agents therefore count only if they are linked, or will be. They are read at
-  the place of their link, because the order of the files decides which rules apply.
+  others. The shared agents therefore count only in a session that has them. They are read before
+  the repository's config, because the order of the files decides which rules apply.
 - **OpenCode's plugin `opencode.config.agent`** applies the agents' rules. A repository can switch
   it off, so the managed settings always switch it on.
 - **Tools that never ask:** moving a session needs no permission in OpenCode, and edit rules are
@@ -224,6 +225,47 @@ The managed settings are in `agent/managed/`, mounted read-only at `/etc/opencod
 `automations` to `false`, and turns off OpenCode's built-in `opencode.tool.cross-session` plugin.
 That plugin's tools create and prompt sessions without requesting a permission, so an `ask` rule
 would not cover them. `full` keeps OpenCode's defaults.
+
+- **Commands** are protected like agents, because OpenCode runs the shell parts of a command file
+  without checking a permission, also for a read-only agent.
+
+### Repository config that does not work
+
+`overrides.py` asks whether the repository loosens ccx's rules. `compatibility.py` asks whether its
+config works in the container. It only reads, and prints notes in `ccx open`:
+
+- **Providers:** OpenCode turns `enabled_providers` into a denial of all others, which would leave no
+  model. The managed policy allows `ccx` again.
+- **Default model:** the last file that sets `model` wins, so ccx's own is only a default. If the
+  repository's model is certainly not available, ccx repeats `INFERENCE_MODEL` in the managed
+  settings. OpenCode would silently take the first listed model instead.
+- **Models of agents and commands** are only reported. A command or subagent with a model that is not
+  available fails; a primary agent falls back.
+- **"Not available"** means: a `ccx/` model that is not listed, a provider that ccx switches off, a
+  `baseURL` that the egress policy blocks, or any other provider while no overlay allows a host.
+
+### Shared agents and conflicts
+
+`agent/opencode/agents` is a link to `rendered-agents/`. It exists only for a session, and is copied with
+the rest of `agent/opencode/` into OpenCode's global config folder, which OpenCode loads before the
+repository. Do not put these agents in `/etc/opencode/agents`: OpenCode would then apply their own rules
+after the role limits.
+
+`conflicts.py` finds agents that both sides define, another default agent, and linked agent folders. A
+JSON entry without a prompt is not a conflict, because it only changes ccx's agent. The answer becomes an
+`agent_files.Setup`, which decides what is rendered, which agents get rules, and what OpenCode loads:
+
+- **`ccx` for the repository's config** sets `OPENCODE_CONFIG_PROJECT_DISABLE`. OpenCode then also skips
+  the repository's `AGENTS.md`, so ccx adds that file, or `CLAUDE.md`, to its own `instructions`. The
+  checks of the repository's rules and models do not run, because nothing of them is loaded.
+- **`ccx` for the agents** renders `ccx-NAME.md`, changes the name in the other shared agents, and sets
+  `default_agent` in the managed settings, because a repository's would win otherwise.
+- **Roles** of renamed agents are found and saved under the original name (`Agent.original`), so a rename
+  does not ask for a role again.
+
+The question comes before the one about roles, because the answer decides which agents exist. The choice
+and a digest of the conflicts are in `projects/<slug>/repo-config.json`. Without a terminal, ccx uses both
+and leaves out its own version, and does not save that.
 
 ### Scripts that start agents
 
@@ -421,8 +463,8 @@ changes, when any of the three containers is not running, or when `stack.json` i
 missing. Both `ccx close` and the end of an interactive session remove the
 containers but keep `stack.json`, so reuse applies after `--keep-alive` or
 `--no-interactive`. An interactive open after an unattended one, or the reverse, still
-recreates them: the managed settings have rules for the shared agents only when these are
-linked, and a running OpenCode server would keep the earlier settings.
+recreates them: the managed settings have rules for the shared agents only in a session
+that has them, and a running OpenCode server would keep the earlier settings.
 With `CCX_ROTATE_ON_OPEN=on` the password changes on every open, the rendered
 gateway configuration changes with it, and the stack is recreated each time.
 

@@ -1,6 +1,6 @@
 // A model endpoint for tests/test_opencode_permissions.py. The user message is a script:
 // {"id": "...", "calls": [{"name": "write", "input": {...}}]}. Each request answers with the next
-// call. Every request is logged with the results so far, its tools, and the text the model sees.
+// call. Every request is logged with its model, the results so far, its tools, and the text the model sees.
 import { appendFileSync } from "node:fs"
 
 const text = (content) =>
@@ -26,13 +26,13 @@ Bun.serve({
   idleTimeout: 60,
   async fetch(request) {
     if (!request.url.endsWith("/chat/completions")) return Response.json({ data: [{ id: "listed-model" }] })
-    const { messages, tools = [] } = await request.json()
+    const { messages, tools = [], model } = await request.json()
     const plan = script(messages)
     const results = messages.filter((item) => item.role === "tool").map((item) => text(item.content))
     const call = tools.length ? plan?.calls[results.length] : undefined
     if (plan && tools.length) {
       const said = (role) => messages.filter((item) => item.role === role).map((item) => text(item.content)).join("\n")
-      const entry = { id: plan.id, results, tools: tools.map((tool) => tool.function.name).sort(), system: said("system"), user: said("user") }
+      const entry = { id: plan.id, model, results, tools: tools.map((tool) => tool.function.name).sort(), system: said("system"), user: said("user") }
       appendFileSync(process.env.MODEL_LOG, JSON.stringify(entry) + "\n")
     }
     const body = call

@@ -415,7 +415,7 @@ def _invoke_open(
 
 @pytest.mark.parametrize("keep_alive", [False, True])
 @patch("ccx.cli.Application")
-def test_open_unlinks_shared_agents_after_interactive(
+def test_open_releases_shared_agents_after_interactive(
     mock_app_class: Mock,
     settings: Settings,
     project: Project,
@@ -431,9 +431,8 @@ def test_open_unlinks_shared_agents_after_interactive(
 
     app.open.assert_called_once()
     session = [
-        call.link_shared_agents(project),
         call.docker.interactive(project, ["opencode", project.mount]),
-        call.unlink_shared_agents(project),
+        call.release_shared_agents(project),
         call.end_session(project),
     ]
     made = [c for c in app.mock_calls if c in session]
@@ -491,9 +490,8 @@ def test_open_no_interactive_skips_agent_sync(
     result = _invoke_open(settings, project, no_interactive=True)
     assert result.exit_code == 0, result.output
 
-    app.link_shared_agents.assert_not_called()
     app.docker.interactive.assert_not_called()
-    app.unlink_shared_agents.assert_not_called()
+    app.release_shared_agents.assert_not_called()
     app.end_session.assert_not_called()
 
 

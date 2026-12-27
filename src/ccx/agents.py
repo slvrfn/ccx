@@ -5,6 +5,7 @@ from importlib.metadata import entry_points
 from pathlib import Path
 from typing import Any, Protocol, cast
 
+from ccx.agent_files import Setup
 from ccx.config import Settings
 from ccx.errors import CcxError
 from ccx.models import Catalog
@@ -24,6 +25,7 @@ class AgentContext:
     enforce_permissions: bool = False  # hold the repository's own config to ccx's rules
     # The repository's MCP servers that can pass as ccx's, unless the user allowed that.
     posing: tuple[str, ...] = ()
+    setup: Setup = Setup()  # Which agents and config OpenCode gets
     team: Team = BUILTIN_TEAM  # OpenCode's agents and their roles; other adapters ignore it
 
     def allows(self, host: str, port: int = 443) -> bool:

@@ -33,11 +33,15 @@ ROLES_FILE = "roles.yaml"
 ROLE_NAME = re.compile(r"[a-z][a-z0-9-]{0,63}")
 # Used when a repository has no test files yet.
 DEFAULT_TESTS = ("tests/*", "test/*", "*/tests/*", "*/test/*")
-# OpenCode config that could change the rules of a running session.
+# OpenCode config that could change the rules of a running session, or run commands without a rule:
+# OpenCode runs the shell parts of a command file without checking any permission.
 PROTECTED = (
     "opencode.json*",
     ".opencode/opencode.json*",
-    *(f".opencode/{folder}/*" for folder in (*AGENT_FOLDERS, "plugin", "plugins")),
+    *(
+        f".opencode/{folder}/*"
+        for folder in (*AGENT_FOLDERS, "plugin", "plugins", "command", "commands")
+    ),
 )
 # Moves the running session to another folder without asking. Edit rules are relative to the
 # session's folder, so they would no longer match.

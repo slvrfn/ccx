@@ -4,7 +4,9 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ccx import conflicts
 from ccx.assignments import LEVEL, level_for
+from ccx.compatibility import config_files
 from ccx.config import LEVELS, Settings, asset_root, inputs, shipped_defaults, valid_directory
 from ccx.errors import CcxError
 from ccx.project import ProjectStore
@@ -61,6 +63,15 @@ def inspect_config(home: Path, target: str) -> dict[str, Any]:
             ("generated", p / "agent", "do not edit; replaced on open"),
         ]
     )
+    locations += [
+        ("repository OpenCode config", path, "loads after ccx's; see the README")
+        for path in config_files(project.path)
+    ]
+    choice = conflicts.remembered(p, conflicts.find(home, project, values["CCX_START_AGENT"]))
+    if choice:
+        kept = f"{choice.use}, agents: {choice.agents}" if choice.use == "both" else choice.use
+        action = f"{kept}; change with ccx open --repo-config"
+        locations.append(("OpenCode config to use", p / conflicts.RECORD, action))
     settings = {}
     for key in shipped_defaults():
         action = (

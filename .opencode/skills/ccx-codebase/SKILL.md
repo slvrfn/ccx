@@ -15,8 +15,8 @@ description: Load when you need to understand the ccx codebase: its source layou
 - `process.py` — `Runner` protocol + `SubprocessRunner`. Boundary for launching external commands; never `shell=True`. (`watch.py` starts its own detached process.)
 - `docker.py` — `Docker` adapter: compose platform, image build/tag, networks, proxy/gateway/agent containers, stack reuse (`stack.json`), `remove`, `exec`, interactive launch.
 - `agents.py` — `Agent` protocol, `AgentContext`, built-in `OpenCode`, and the `ccx.agents` entry point group.
-- `generated.py` — generated agent files, `runtime.env`, managed OpenCode settings (`managed_config`: role limits, delegation, agent scripts), `guidance()` for the included context tools, shared agent links.
-- `agent_files.py` — renders the user's agents for a project: sections for context tools, versions for one project (`ccx agents customize`).
+- `generated.py` — generated agent files, `runtime.env`, managed OpenCode settings (`managed_config`: role limits, delegation, agent scripts), `guidance()` for the included context tools, the link that gives OpenCode the shared agents.
+- `agent_files.py` — renders the user's agents for a project: sections for context tools, versions for one project (`ccx agents customize`), and other names if the repository has the same agent. `Setup` holds which agents and config a session gets.
 - `policy.py` — egress policy loading, validation, and merging; adds the `INFERENCE_API_BASE_URL` host. `render.py` — Squid and nginx configuration from the policy.
 - `models.py` — loads the inference model list on the host and resolves the default model; reads Bifrost's model details (`Catalog`, `Model`).
 - `provision.py` — per-project Milvus database, role, user, and stored credential.
@@ -24,7 +24,9 @@ description: Load when you need to understand the ccx codebase: its source layou
 - `inspection.py` — `config show` report. `dependencies.py` — `deps status` report and build pin guard.
 - `updates.py` — records which ccx build generated a project (`generated.json`) and lists what an older one left out of date.
 - `permissions.py` — permission levels (one table) and agent roles, turned into OpenCode rules. `assignments.py` — which agents a project has, their roles, its level and test files; what `ccx open` asks and remembers.
-- `overrides.py` — reads the repository's OpenCode config, finds rules that loosen ccx's questions and MCP servers that can pass as ccx's (`poses_as`), and turns rules into managed policies. Follows OpenCode's own matching; recheck all three on an OpenCode upgrade.
+- `overrides.py` — reads the repository's OpenCode config, finds rules that loosen ccx's questions and MCP servers that can pass as ccx's (`poses_as`) or switch one off, and turns rules into managed policies. Follows OpenCode's own matching; recheck all three on an OpenCode upgrade.
+- `compatibility.py` — notes about repository OpenCode config that cannot work in the container (models, MCP servers, npm plugins, variables, parent folders). Reads only; `replaced_model` decides whether ccx's default model goes into the managed settings.
+- `conflicts.py` — agents, default agent, and folders of the repository that conflict with ccx's; the user's choice (`repo-config.json`) and the `Setup` that follows from it.
 - `egm.py` — the Elephant-Goldfish Model: design documents, and reviewers that do not see the conversation. `assets/egm/` is upstream's unmodified OpenCode adapter; regenerate it with `scripts/update-egm.sh`.
 - `semantic.py` — `ClaudeContext` host adapter: invoke MCP tools inside the container via `docker exec` + stdio MCP client.
 - `graph/` — Graphify adapter: `backend.py` (build/status/query), `output.py` (ownership marker guard), `serve.py` (read-only MCP allowlist), `status.py`.

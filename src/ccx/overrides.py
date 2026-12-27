@@ -11,7 +11,7 @@ import json
 import os
 import re
 import secrets
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
@@ -74,27 +74,31 @@ class Layer:
     description: str = ""
     source: str = ""
     redefines: bool = True  # Changes what the agent does, not only its model.
+    prompt: bool = False  # Replaces the agent's prompt, so it is another agent with that name.
     clear: bool = True  # False if the file could not be understood.
     mine: bool = False  # The user's own shared agent, not the repository's.
     servers: tuple[str, ...] = ()  # MCP servers. Only a config file for every agent has them.
+    off: tuple[str, ...] = ()  # MCP servers that it switches off.
 
 
 @dataclass(frozen=True)
 class Overrides:
-    """Repository rules that are looser than ccx's. Lines are ready to print."""
+    """Repository config that conflicts with ccx's rules or servers. Lines are ready to print."""
 
     mode: str
     lines: tuple[str, ...]
     digest: str
     certain: bool = True  # False if every line is a file that cannot be checked
-    servers: tuple[str, ...] = ()  # MCP servers that can pass as ccx's
+    servers: tuple[str, ...] = ()  # MCP servers that can pass as ccx's, or switch one off
+    looser: bool = True  # False if the only conflict is a server of ccx that is switched off
 
     def describe(self) -> str:
         loosens = "loosens" if self.certain else "may loosen"
+        conflict = f"{loosens} ccx's permission rules ({self.mode})"
         return "\n".join(
             [
-                f"This repository's OpenCode config {loosens} ccx's permission rules "
-                f"({self.mode}):",
+                "This repository's OpenCode config "
+                f"{conflict if self.looser else 'switches off context tools of ccx'}:",
                 "",
                 *(f"  {line}" for line in self.lines),
                 "",
@@ -306,7 +310,7 @@ def policies(rules: Sequence[Rule]) -> list[dict[str, str]]:
 # --- Reading the repository's config, in the order OpenCode loads it ---
 
 
-def _strip_comments(text: str) -> str:
+def strip_comments(text: str) -> str:
     def keep_strings(match: re.Match[str]) -> str:
         return match[0] if match[0].startswith('"') else " "
 
@@ -328,6 +332,19 @@ def _servers(data: dict[str, Any]) -> list[str]:
 
 def _switched_off(server: Any) -> bool:
     return isinstance(server, dict) and server.get("enabled") is False
+
+
+def _off(data: dict[str, Any]) -> tuple[str, ...]:
+    """MCP servers that are switched off. The entry still replaces ccx's entry with that name.
+
+    OpenCode ignores an entry that has only "enabled", so that one changes nothing.
+    """
+    servers = data.get("mcp")
+    if not isinstance(servers, dict):
+        return ()
+    return tuple(
+        name for name, server in servers.items() if _switched_off(server) and "type" in server
+    )
 
 
 def poses_as(server: str) -> str | None:
@@ -363,6 +380,7 @@ def _layer(name: str, data: dict[str, Any], source: str, rules: list[Rule], off:
         description if isinstance(description, str) else "",
         source,
         bool(BEHAVIOR_KEYS & data.keys()),
+        prompt=bool({"prompt", "system"} & data.keys()),
     )
 
 
@@ -380,7 +398,7 @@ def native_agent(name: str, data: dict[str, Any], source: str) -> Layer:
 
 def _json_layers(text: str, source: str) -> list[Layer]:
     try:
-        data = json.loads(_strip_comments(text))
+        data = json.loads(strip_comments(text))
     except (ValueError, RecursionError):
         raise Unreadable("it is not valid JSON") from None
     if not isinstance(data, dict):
@@ -403,6 +421,7 @@ def _config_layers(data: dict[str, Any], source: str) -> list[Layer]:
             ),
             source=source,
             servers=tuple(_servers(data)),
+            off=_off(data),
         )
     ]
     for key, read in (("agent", _legacy_agent), ("mode", _legacy_agent), ("agents", native_agent)):
@@ -415,7 +434,7 @@ def _config_layers(data: dict[str, Any], source: str) -> list[Layer]:
     return layers
 
 
-def _header(text: str) -> Any:
+def read_header(text: str) -> Any:
     """The data in a Markdown header. OpenCode accepts an unquoted colon in a value."""
     try:
         return yaml.safe_load(text)
@@ -437,7 +456,7 @@ def _stated_mode(text: str) -> str | None:
 
 def markdown_layer(text: str, source: str, default_name: str) -> Layer:
     """The agent that a Markdown file defines. Any such file defines one."""
-    unclear = Layer(default_name, source=source, clear=False)
+    unclear = Layer(default_name, source=source, prompt=True, clear=False)
     head, _, rest = text.partition("\n")
     if not head.startswith("---"):
         return unclear
@@ -445,7 +464,7 @@ def markdown_layer(text: str, source: str, default_name: str) -> Layer:
         raise Unreadable("its header is not YAML")
     header = re.split(r"^---", rest, maxsplit=1, flags=re.MULTILINE)[0]
     try:
-        data = _header(header)
+        data = read_header(header)
     except (yaml.YAMLError, ValueError, RecursionError):
         if re.search("permission|tools|disable", header):
             raise Unreadable("its header is not valid YAML") from None
@@ -455,7 +474,7 @@ def markdown_layer(text: str, source: str, default_name: str) -> Layer:
     name = data["name"] if isinstance(data.get("name"), str) else default_name
     read = native_agent if NATIVE_KEYS & data.keys() else _legacy_agent
     # Unlike in JSON, OpenCode does not replace variables here.
-    return replace(read(name, data, source), redefines=True)
+    return replace(read(name, data, source), redefines=True, prompt=True)
 
 
 def shared_layer(path: Path) -> Layer:
@@ -480,7 +499,7 @@ def links_into(path: Path, *folders: Path) -> bool:
         return False
 
 
-def _markdown_files(folder: Path, nested: bool) -> Iterator[Path]:
+def markdown_files(folder: Path, nested: bool) -> Iterator[Path]:
     seen = set()
     for directory, folders, files in os.walk(folder, followlinks=True):
         real = Path(directory).resolve()
@@ -493,13 +512,10 @@ def _markdown_files(folder: Path, nested: bool) -> Iterator[Path]:
         yield from (Path(directory) / name for name in files if name.endswith(".md"))
 
 
-def load(
-    root: Path, shared: Sequence[Path], linked: Sequence[Path] = ()
-) -> tuple[list[Layer], dict[str, tuple[str, str]]]:
+def load(root: Path, shared: Sequence[Path]) -> tuple[list[Layer], dict[str, tuple[str, str]]]:
     """The repository's layers, and the files that cannot be checked: reason and digest.
 
-    shared are the folders that links to the user's agents lead to. linked are the files of those
-    agents that have a link in the repository, or will have one. They count at the place of that link.
+    shared are the folders with the user's agents. An older ccx linked them into the repository.
     """
     root, shared = root.resolve(), [folder.resolve() for folder in shared]
     layers: list[Layer] = []
@@ -546,7 +562,7 @@ def load(
                 layers.extend(exc.layers)
             else:
                 stated = mode or _stated_mode(text)
-                layers.append(Layer(agent, mode=stated, source=source, clear=False))
+                layers.append(Layer(agent, mode=stated, source=source, prompt=True, clear=False))
 
     for name in CONFIG_NAMES:
         read(root / name)
@@ -558,18 +574,13 @@ def load(
         (AGENT_FOLDERS[:2], True, None),
         (AGENT_FOLDERS[2:], False, "primary"),
     ):
-        files: dict[Path, Path | None] = {
-            path: None
+        files = {
+            path
             for name in folders
             if inside and usable(base / name)
-            for path in _markdown_files(base / name, nested)
+            for path in markdown_files(base / name, nested)
         }
-        if "agents" in folders:
-            files |= {base / "agents" / path.name: path for path in linked}
         for path in sorted(files):
-            if own := files[path]:
-                layers.append(shared_layer(own))
-                continue
             relative = path.relative_to(base).as_posix()
             read(path, relative.split("/", 1)[1].removesuffix(".md"), mode)
     return layers, unchecked
@@ -592,13 +603,14 @@ def find(
     permission: dict[str, Any],
     mode: str,
     roles: Mapping[str, Sequence[Rule]] | None = None,
+    tools: Collection[str] = (),
 ) -> Overrides | None:
     """Questions of ccx that the repository's rules answer with allow, and its MCP servers that can
-    pass as ccx's. None if there are neither.
+    pass as ccx's or switch one off. None if there are none.
 
     permission holds the level's rules and roles what each agent's role adds, which the repository
     cannot change. Denials are not reported, because ccx locks them. shared are the folders with
-    ccx's shared agents, which are the user's own.
+    ccx's shared agents, which are the user's own. tools are the context tools of the project.
     """
     layers, unchecked = load(root, shared)
     ours = legacy_rules(permission)
@@ -640,12 +652,18 @@ def find(
     servers = dict.fromkeys(
         (layer.source, name) for layer in layers for name in layer.servers if poses_as(name)
     )
-    if not looser and not unchecked and not servers:
+    off = dict.fromkeys((layer.source, name) for layer in layers for name in layer.off)
+    off = {entry: None for entry in off if entry[1] in tools}
+    if not looser and not unchecked and not servers and not off:
         return None
 
     rows = [
         f"{quote(source)[1:-1]}: MCP server {quote(name)} can pass as ccx's {poses_as(name)}"
         for source, name in servers
+    ]
+    rows += [
+        f"{quote(source)[1:-1]}: MCP server {quote(name)} switches off ccx's {name}"
+        for source, name in off
     ]
     for rule, reasons in looser.items():
         first, *others = reasons
@@ -658,7 +676,15 @@ def find(
         sorted((str(k), sorted(v)) for k, v in looser.items()),
         sorted(unchecked.items()),
         *([sorted(servers)] if servers else []),  # Without any, earlier answers stay valid.
+        *([["off", *sorted(off)]] if off else []),
     ]
     digest = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
-    names = tuple(dict.fromkeys(name for _, name in servers))
-    return Overrides(mode, tuple(rows), digest, certain=bool(looser or servers), servers=names)
+    names = tuple(dict.fromkeys(name for _, name in (*servers, *off)))
+    return Overrides(
+        mode,
+        tuple(rows),
+        digest,
+        certain=bool(looser or servers or off),
+        servers=names,
+        looser=bool(looser or servers or unchecked),
+    )

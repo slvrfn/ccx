@@ -11,16 +11,17 @@ from typing import Any, Literal, cast
 
 from filelock import FileLock, Timeout
 
-from ccx import agent_files, assignments, overrides, updates
+from ccx import agent_files, assignments, compatibility, conflicts, overrides, updates
 from ccx import policy as policies
+from ccx.agent_files import Setup
 from ccx.agents import Agent, OpenCode
 from ccx.assignments import Proposal
 from ccx.config import Settings
+from ccx.conflicts import AgentConflicts, Choice, Conflicts, RepoConfig
 from ccx.dependencies import check_dockerfile
 from ccx.docker import Docker
 from ccx.errors import CcxError
 from ccx.generated import (
-    link_shared_agents,
     unlink_shared_agents,
     write_project_files,
 )
@@ -107,11 +108,13 @@ class Application:
                 "Project container is not running. Run ccx open <path> --no-interactive."
             )
 
-    def link_shared_agents(self, project: Project) -> None:
-        link_shared_agents(self.settings, project, self.store.directory(project))
+    def _shared_agents(self, project: Project) -> Path:
+        """The link that gives the user's agents to OpenCode. It exists while a session needs it."""
+        return self.store.location(project) / "agent/opencode/agents"
 
-    def unlink_shared_agents(self, project: Project) -> None:
-        unlink_shared_agents(self.settings, project, self.store.directory(project))
+    def release_shared_agents(self, project: Project) -> None:
+        """After an interactive session: the next unattended open does not need its agents."""
+        self._shared_agents(project).unlink(missing_ok=True)
 
     def open(
         self,
@@ -130,6 +133,9 @@ class Application:
         on_permissions: Callable[[Proposal], Proposal | None] | None = None,
         permissions: str | None = None,
         shared_agents: bool = False,
+        on_conflicts: Callable[[Conflicts, Choice | None], Choice | None] | None = None,
+        repo_config: RepoConfig | None = None,
+        agent_conflicts: AgentConflicts | None = None,
         agent_scripts: bool | None = None,
         on_remove_tools: Callable[[Removal], RemovalDecision] | None = None,
     ) -> Project:
@@ -149,7 +155,11 @@ class Application:
         them, that is an error; cancelling changes nothing.
         permissions sets the project's permission level. on_permissions confirms what is new about
         the level, agent roles and test files, or returns None to cancel. Without it, ccx uses its
-        suggestions and prints a note. shared_agents tells whether the caller will link them.
+        suggestions and prints a note. shared_agents adds the user's agents, for a session.
+        on_conflicts decides what to use if the repository's OpenCode config conflicts with ccx's,
+        unless repo_config and agent_conflicts or an earlier choice do. It gets the part that they
+        decide, and returns None to cancel. Without it, ccx uses both sides, but not the user's
+        agents that the repository also has.
         agent_scripts replaces CCX_AGENT_SCRIPTS for this open.
         """
         tools = self.choose_tools(path, tools)
@@ -188,26 +198,39 @@ class Application:
         enforce, choice, proposal, team = False, None, None, BUILTIN_TEAM
         posing: tuple[str, ...] = ()
         chosen: dict[str, str] = {}
+        setup, start = Setup(), self.settings.get("CCX_START_AGENT")
+        config: Choice | None = None
+        # Another terminal may have a session with these agents. Keep them and their rules.
+        shared_agents = shared_agents or self._shared_agents(project).is_symlink()
         if agent is None or isinstance(agent, OpenCode):
-            proposal = self.check_permissions(
-                project, state, permissions, shared_agents, on_permissions
-            )
+            found = conflicts.find(self.settings.home, project, start)
+            config = self.check_conflicts(state, found, repo_config, agent_conflicts, on_conflicts)
+            setup = found.setup(config, shared_agents)
+            proposal = self.check_permissions(project, state, permissions, setup, on_permissions)
             chosen[assignments.LEVEL] = proposal.level
             if agent_scripts is not None:
                 chosen["CCX_AGENT_SCRIPTS"] = str(agent_scripts).lower()
             self._use(self.settings, chosen)
-            enforce, choice, posing = self.check_repo_permissions(
-                project, state, proposal, repo_permissions, on_repo_permissions
-            )
+            if setup.repository:
+                enforce, choice, posing = self.check_repo_permissions(
+                    project, state, proposal, repo_permissions, on_repo_permissions
+                )
+            else:  # It also covers plugins and the container's home volume.
+                setting = repo_permissions or self.settings.get("CCX_REPO_PERMISSIONS")
+                enforce = setting == "enforce"
         elif permissions:
             raise CcxError("--permissions applies to OpenCode only.")
+        elif repo_config or agent_conflicts:
+            raise CcxError("--repo-config and --agent-conflicts apply to OpenCode only.")
         elif agent_scripts is not None:
             raise CcxError("--agent-scripts and --no-agent-scripts apply to OpenCode only.")
         self.initialize(update=changes is not None)
-        if proposal is not None:
+        if proposal is not None and config is not None:
             self._use(self.settings, chosen)  # initialize read the settings again.
             # An update may just have replaced the shared agents, and with them their own rules.
-            team = proposal.refreshed(self.settings.home, project, shared_agents).team()
+            # A new conflict is not part of the answer, so the next open asks about it.
+            setup = conflicts.find(self.settings.home, project, start).setup(config, shared_agents)
+            team = proposal.refreshed(self.settings.home, project, setup).team()
         self.store.directory(project)
         with FileLock(state / "operation.lock", timeout=30):
             if is_running(state):
@@ -220,6 +243,10 @@ class Application:
                 assignments.remember(self.settings.home, state, proposal, confirmed)
             if choice:
                 write_json(state / overrides.RECORD, choice)
+            if config is not None:
+                if on_conflicts is not None or repo_config or agent_conflicts:
+                    self._remember_config(state, config, found)
+            unlink_shared_agents(self.settings, project, state)
             # An invalid overlay stops here, before any container changes.
             policy = policies.load(self.settings, project.slug, project.semantic_enabled)
             policies.print_warnings(policy)
@@ -245,8 +272,18 @@ class Application:
                 enforce,
                 team,
                 posing,
+                setup,
             )
-            for note in agent_files.write(self.settings.home, project):
+            if proposal is not None and setup.repository:
+                compatibility.report(
+                    project,
+                    policy,
+                    catalog,
+                    self.settings.get("INFERENCE_MODEL"),
+                    state,
+                    [tool for tool in TOOL_CHOICES[project.tools] if tool not in posing],
+                )
+            for note in agent_files.write(self.settings.home, project, setup):
                 print(note, file=sys.stderr)
             updates.record(state)
             route = None
@@ -412,7 +449,7 @@ class Application:
         project: Project,
         state: Path,
         level: str | None,
-        shared_agents: bool,
+        setup: Setup,
         confirm: Callable[[Proposal], Proposal | None] | None,
     ) -> Proposal:
         """The project's level, roles and test files, confirmed if anything about them is new."""
@@ -421,7 +458,7 @@ class Application:
             project,
             state,
             option=level,
-            linking=shared_agents,
+            setup=setup,
             attended=confirm is not None,
         )
         if not proposal.pending:
@@ -433,6 +470,48 @@ class Application:
         if confirmed is None:
             raise CcxError("Cancelled; nothing was changed.")
         return confirmed
+
+    def check_conflicts(
+        self,
+        state: Path,
+        found: Conflicts,
+        use: RepoConfig | None,
+        agents: AgentConflicts | None,
+        decide: Callable[[Conflicts, Choice | None], Choice | None] | None,
+    ) -> Choice:
+        """What the session uses of the repository's OpenCode config and of the user's agents."""
+        if agents and use not in (None, "both"):
+            raise CcxError("--agent-conflicts needs --repo-config both.")
+        if use or agents:
+            if agents or use != "both" or not found.about_agents:
+                return Choice(use or "both", agents or "skip")
+        elif choice := conflicts.remembered(state, found):
+            print(
+                f"Note: using {choice.describe()}, as you chose for this project. Change this "
+                "with ccx open --repo-config.",
+                file=sys.stderr,
+            )
+            return choice
+        elif not found.lines:
+            return Choice()
+        if decide is None:
+            print(
+                f"{found.describe()}\nNote: using both, but not your agents with the same name. To "
+                "choose, run ccx open in a terminal, or use --repo-config and --agent-conflicts.",
+                file=sys.stderr,
+            )
+            return Choice()
+        answer = decide(found, Choice("both") if use else None)
+        if answer is None:
+            raise CcxError("Cancelled; nothing was changed.")
+        return answer
+
+    def _remember_config(self, state: Path, choice: Choice, found: Conflicts) -> None:
+        path = state / conflicts.RECORD
+        if choice != Choice() or found.lines:
+            write_json(path, conflicts.record(choice, found))
+        else:
+            path.unlink(missing_ok=True)
 
     def check_repo_permissions(
         self,
@@ -454,6 +533,7 @@ class Application:
             permission_rules(proposal.level, team.readers, TOOL_CHOICES[project.tools]),
             proposal.level,
             team.rules(proposal.level, proposal.limited),
+            TOOL_CHOICES[project.tools],
         )
         if found is None:
             return (answer or setting) == "enforce", None, ()

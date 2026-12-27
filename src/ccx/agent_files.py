@@ -7,15 +7,23 @@ project's state. A file in ``<ccx home>/projects/<slug>/agents`` replaces the sh
     {{ccx:graphify}}Use graphify for impact analysis.{{ccx:end}}
 
 The conditions are the names in CONDITIONS. Sections can nest and span lines.
+
+OpenCode finds the result in its global config folder, which it loads before the repository's config.
+ccx writes nothing into the repository. If both have an agent with the same name, the user decides in
+conflicts.py, and Setup holds what that means for the files.
 """
 
+import json
+import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from ccx.config import asset_root
 from ccx.errors import CcxError
 from ccx.io import atomic_write
+from ccx.overrides import PLAIN_NAME, quote, shared_layer
 from ccx.plugins import NEXT, editing
 from ccx.project import GRAPH, SEMANTIC, TOOL_CHOICES, Project, ProjectStore
 
@@ -32,9 +40,36 @@ HEADER = re.compile(r"\ufeff?---[^\n]*\n.*?^---[^\n]*(?:\n|\Z)", re.DOTALL | re.
 EMPTY_LINE = re.compile(r"\s*(?:[-*+]|\d+[.)])?\s*")
 
 
+@dataclass(frozen=True)
+class Setup:
+    """Which agents and config OpenCode gets in a session."""
+
+    shared: bool = False  # The user's agents.
+    repository: bool = True  # The repository's own OpenCode config.
+    left_out: frozenset[str] = frozenset()  # The user's agents that the repository replaces.
+    renamed: Mapping[str, str] = field(default_factory=dict)  # Or that get another name.
+    own: bool = False  # The user's agents call the renamed ones, not the repository's.
+    start: str = ""  # The agent to start with, whatever the repository says.
+
+
 def folders(home: Path, project: Project) -> tuple[Path, Path]:
-    """Where links to the user's agents may lead: to rendered files, or as an older ccx made them."""
+    """The rendered agents of the project, and the shared files. An older ccx linked to both."""
     return ProjectStore(home).location(project) / RENDERED, home / "agents"
+
+
+def link_problem(project: Project) -> str | None:
+    """What is unusual about the repository's folder for agents, or None."""
+    for name in (".opencode", ".opencode/agents"):
+        path = project.path / name
+        if path.is_symlink():
+            target = os.readlink(path)
+            # The container has the repository at another path.
+            inside = path.resolve().is_relative_to(project.path) and not os.path.isabs(target)
+            note = "" if inside else ", which the container cannot read"
+            return f"{name} is a symbolic link to {quote(target)[1:-1]}{note}"
+        if path.exists() and not path.is_dir():
+            return f"{name} is not a folder"
+    return None
 
 
 def overrides(home: Path, project: Project) -> dict[str, Path]:
@@ -89,26 +124,56 @@ def render(text: str, project: Project, source: str) -> str:
     return "".join(result)
 
 
-def rendered(home: Path, project: Project) -> dict[str, bytes]:
+def names(home: Path, project: Project) -> dict[str, Path]:
+    """The user's agents by the name that OpenCode gives them."""
+    return {shared_layer(path).agent or path.stem: path for path in sources(home, project).values()}
+
+
+def _placed(home: Path, project: Project, setup: Setup) -> Iterator[tuple[str, Path, str]]:
+    """The file name, source, and new name of each agent that the project gets."""
+    for name, path in names(home, project).items():
+        if name in setup.left_out or not PLAIN_NAME.fullmatch(name):
+            continue
+        new = setup.renamed.get(name, name)
+        yield new.removesuffix(name) + path.name, path, new
+
+
+def _with_name(text: str, name: str, setup: Setup) -> str:
+    """The text with the agent's new name, and those of the agents that it calls."""
+    header = found[0] if (found := HEADER.match(text)) else ""
+    body = text[len(header) :]
+    line = f"name: {json.dumps(name)}"
+    header = re.sub(r"^name[ \t]*:.*$", line.replace("\\", r"\\"), header, flags=re.MULTILINE)
+    for old, new in setup.renamed.items() if setup.own else ():
+        # Only where it is certainly a name. In other places, it may be an ordinary word.
+        body = re.sub(rf"([`\"'])(@?){re.escape(old)}(?=\1)", rf"\g<1>\g<2>{new}", body)
+    return header + body
+
+
+def rendered(home: Path, project: Project, setup: Setup | None = None) -> dict[str, bytes]:
     """The content of each agent in this project. Fails for a section that is not valid."""
     result = {}
-    for name, path in sources(home, project).items():
+    setup = setup or Setup()
+    for file, path, name in _placed(home, project, setup):
         content = path.read_bytes()
         try:
             text = content.decode("utf-8")
         except UnicodeDecodeError:
-            result[name] = content  # ccx cannot read its rules either, and says so.
+            result[file] = content  # ccx cannot read its rules either, and says so.
             continue
-        result[name] = render(text, project, str(path)).encode()
+        text = render(text, project, str(path))
+        result[file] = (_with_name(text, name, setup) if setup.renamed else text).encode()
     return result
 
 
-def write(home: Path, project: Project) -> list[str]:
-    """Render the agents into the project's state. Returns notes about tools it does not include."""
+def write(home: Path, project: Project, setup: Setup | None = None) -> list[str]:
+    """Render the agents into the project's state. Returns notes about what the user may not expect:
+    text about tools that the project does not include, and agents that ccx leaves out."""
     # The folder stays, because a running container has it mounted.
     target = folders(home, project)[0]
     target.mkdir(parents=True, exist_ok=True, mode=0o700)
-    contents = rendered(home, project)
+    setup = setup or Setup()
+    contents = rendered(home, project, setup)
     for path in target.iterdir():
         if path.name not in contents:
             path.unlink()
@@ -116,17 +181,23 @@ def write(home: Path, project: Project) -> list[str]:
         path = target / name
         if not path.is_file() or path.read_bytes() != content:
             path.write_bytes(content)
-    return _notes(home, project, contents)
+    return _notes(home, project, setup, contents)
 
 
-def _notes(home: Path, project: Project, contents: dict[str, bytes]) -> list[str]:
+def _notes(home: Path, project: Project, setup: Setup, contents: dict[str, bytes]) -> list[str]:
     absent = [tool for tool in (SEMANTIC, GRAPH) if tool not in TOOL_CHOICES[project.tools]]
-    own, notes = overrides(home, project), []
-    for name, path in sources(home, project).items():
-        text = contents[name].decode("utf-8", "replace").lower()
+    own = overrides(home, project)
+    notes = [
+        f"Note: {path} is not used, because ccx cannot limit an agent named {quote(name)}. "
+        "Use only unaccented letters, digits, and . _ - in its name."
+        for name, path in names(home, project).items()
+        if not PLAIN_NAME.fullmatch(name)
+    ]
+    for file, path, _ in _placed(home, project, setup):
+        text = contents[file].decode("utf-8", "replace").lower()
         for tool in (tool for tool in absent if tool in text):
             fix = f"Put that text between {{{{ccx:{tool}}}}} and {{{{ccx:end}}}}"
-            if name not in own:
+            if path.name not in own:
                 fix += f", or give this project its own copy with ccx agents customize {path.stem}"
             notes.append(
                 f"Note: {path} mentions {tool}, which this project does not include. {fix}."
