@@ -5,7 +5,7 @@ What ccx must do, where it is implemented, and how it is checked. See
 
 | Requirement | Implementation | Verification |
 | --- | --- | --- |
-| Shared Milvus, MinIO, etcd; optional Attu | `src/ccx/assets/compose.yaml`, `Docker.platform_up` | Compose shape tests; live smoke required |
+| Shared Milvus, MinIO, etcd for projects with claude-context; optional Attu | `src/ccx/assets/compose.yaml`, `Docker.platform_up` | Compose shape tests; live smoke required |
 | Stable per-project isolation | `Project`, `ProjectStore`, Docker binds/volumes | Identity and command-contract tests |
 | OpenCode as the default agent | Official version stage + matching npm release | Image version assertion; Docker build required |
 | Other agents | `agents.py` adapter protocol; `ccx.agents` entry points | Adapter tests |
@@ -15,7 +15,7 @@ What ccx must do, where it is implemented, and how it is checked. See
 | Full rebuild | `reindex --full` | Argument forwarding tests |
 | No mixing of vectors from different embedding models | Probe in `runtime/state.py`; prompt in `ccx open` | Runtime, CLI, and import tests; optional semantic integration |
 | Graph extraction and configurable output | `graph/`, `runtime/graph_build.py` | Command tests and optional real extraction |
-| Graphify default-on / per-project off | Persisted project flag | Config and orchestration tests |
+| Context tools optional per project; absent ones leave no trace | `Project.tools`, `CCX_TOOLS` in the Dockerfile, `agent_files.py` | `test_tools.py`, `test_agent_files.py`; optional `test_opencode_permissions.py`; Docker smoke |
 | Read-only Graphify tools auto-approved | Explicit permission allowlist | Permission tests |
 | Agents stay within their purpose | Levels and roles in `permissions.py`, held by OpenCode's managed settings | `test_permissions.py`; optional `test_opencode_permissions.py` |
 | Agent has no direct network route | Internal network, egress proxy, service gateway | Command and config tests; `ccx verify` |
@@ -27,7 +27,7 @@ What ccx must do, where it is implemented, and how it is checked. See
 | One debounced watcher for both backends | `watch.py`, `Application.refresh` | Debouncer/filter/lock tests |
 | Persistent snapshots/state | Named HOME volume, project state | Docker command contract |
 | Reviewed OpenCode plugins | `plugins.py`: snapshots, digests, journaled rendering | Plugin and guide tests |
-| Shared OpenCode agents | `assets/agents/`, links created and removed around a session | Link/unlink tests |
+| Shared OpenCode agents, with versions per project | `assets/agents/`, `agent_files.py`; links created and removed around a session | Link/unlink and rendering tests |
 | Offline configuration and dependency reports | `inspection.py`, `dependencies.py` | Inspection and dependency tests |
 | Export/import | Versioned ZIP, schema/rows, graph, metadata | Archive validation tests; live round-trip smoke |
 | Corruption/path protections | Atomic writes, traversal checks, checksums | Negative security tests |

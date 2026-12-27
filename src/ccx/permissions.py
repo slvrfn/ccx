@@ -6,7 +6,7 @@ runs its commands without a question. Checked against OpenCode 2.6.7; see docs/a
 """
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -27,6 +27,7 @@ from ccx.overrides import (
     matches,
     overlap,
 )
+from ccx.project import CONTEXT_TOOLS
 
 ROLES_FILE = "roles.yaml"
 ROLE_NAME = re.compile(r"[a-z][a-z0-9-]{0,63}")
@@ -145,11 +146,18 @@ TABLE: tuple[tuple[str, str, Effects], ...] = (
 )
 
 
-def permission_rules(level: str, readers: Sequence[str] = ()) -> dict[str, Any]:
+def permission_rules(
+    level: str, readers: Sequence[str] = (), trusted: Collection[str] = CONTEXT_TOOLS
+) -> dict[str, Any]:
     """The rules of a level, in the format of OpenCode's "permission" key.
 
-    readers are the agents that cannot change anything, so every level may start them.
+    readers are the agents that cannot change anything, so every level may start them. trusted are
+    the context tools whose names only ccx's own servers use. For the others, a repository may
+    bring a server with that name, so every call asks.
     """
+    others = [tool for tool in CONTEXT_TOOLS if tool not in trusted]
+    table = [row for row in TABLE if not row[0].startswith(tuple(f"{tool}_" for tool in others))]
+    table += [(f"{tool}_*", "*", ASK) for tool in others]
     # Validation guarantees a known level; the fallback is defensive only.
     column = LEVELS.index(level) if level in LEVELS else LEVELS.index("standard")
     starts = (
@@ -157,7 +165,7 @@ def permission_rules(level: str, readers: Sequence[str] = ()) -> dict[str, Any]:
         *(("task", name, ALLOW) for name in (*readers, *egm.reviewers())),
     )
     tools: dict[str, dict[str, str]] = {}
-    for tool, resource, effects in (*TABLE, *starts):
+    for tool, resource, effects in (*table, *starts):
         entries = tools.setdefault(tool, {})
         entries.pop(resource, None)  # A repeated row counts at its last position.
         entries[resource] = effects[column]

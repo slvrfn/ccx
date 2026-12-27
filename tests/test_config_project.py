@@ -13,7 +13,7 @@ from tests.conftest import configured
 
 
 def test_configuration_defaults(settings: Settings) -> None:
-    assert settings.boolean("GRAPHIFY_ENABLED")
+    assert not settings.boolean("GRAPHIFY_COMMIT_OUTPUT")
     assert not settings.boolean("GRAPHIFY_SEMANTIC_EXTRACTION")
     assert settings.number("WATCH_DEBOUNCE_SECONDS") == 5
     assert settings.number("SAME_EMBEDDING_COSINE") == 0.99
@@ -29,7 +29,7 @@ def test_environment_precedence(settings: Settings, monkeypatch: pytest.MonkeyPa
 @pytest.mark.parametrize(
     "key,value",
     [
-        ("GRAPHIFY_ENABLED", "maybe"),
+        ("GRAPHIFY_COMMIT_OUTPUT", "maybe"),
         ("MILVUS_PORT", "0"),
         ("ATTU_PORT", "not-a-port"),
         ("GRAPHIFY_OUT_DIR", "../escape"),
@@ -57,9 +57,6 @@ def test_environment_precedence(settings: Settings, monkeypatch: pytest.MonkeyPa
         ("UV_CACHE_DIR", "/tmp/uv"),
         ("UV_LINK_MODE", "symlink"),
         ("SIDECAR_MODE", "hybrid"),
-        ("SIDECAR_MODE", "remote"),
-        ("MILVUS_REMOTE_ADDRESS", "https://milvus.corp:443"),
-        ("MILVUS_REMOTE_ADDRESS", "milvus.corp:99999"),
         ("CCX_PROXY_LOG", "yes"),
         ("CCX_PROXY_LOG_DIR", "relative/logs"),
         ("CCX_POLICY_DIR", "policies"),
@@ -80,7 +77,6 @@ def test_environment_precedence(settings: Settings, monkeypatch: pytest.MonkeyPa
         ("CCX_PROXY_IMAGE", "ubuntu/squid:latest"),
         ("CCX_GATEWAY_IMAGE", "nginx:alpine"),
         ("INFERENCE_API_KEY", 'key"; include /etc/passwd'),
-        ("EMBEDDING_API_KEY", "two words"),
     ],
 )
 def test_bad_settings(
@@ -91,6 +87,27 @@ def test_bad_settings(
         Settings.load(tmp_path)
     # The advice after " Check " can contain any path, so only the reason counts.
     assert key in str(caught.value).partition(" Check ")[0]
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "reason"),
+    [
+        ("SIDECAR_MODE", "remote", "MILVUS_REMOTE_ADDRESS"),
+        ("MILVUS_REMOTE_ADDRESS", "https://milvus.corp:443", "host:port"),
+        ("MILVUS_REMOTE_ADDRESS", "milvus.corp:99999", "65535"),
+        ("EMBEDDING_API_BASE_URL", "", "EMBEDDING_API_BASE_URL"),
+        ("EMBEDDING_API_KEY", "two words", "EMBEDDING_API_KEY"),
+    ],
+)
+def test_settings_that_only_claude_context_needs(
+    key: str, value: str, reason: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv(key, value)
+    settings = Settings.load(tmp_path)
+    with pytest.raises(CcxError, match=reason) as caught:
+        settings.validate_semantic()
+    assert "repair and run ccx env check" in str(caught.value)
+    assert reason in settings.semantic_problem()
 
 
 @pytest.mark.parametrize(
@@ -214,7 +231,7 @@ def test_env_check_reports_drift(settings: Settings) -> None:
     (settings.home / ".env").write_text("OLD_SETTING=true\n")
     result = settings.check()
     assert result["unknown_or_stale"] == ["OLD_SETTING"]
-    assert "GRAPHIFY_ENABLED" in result["missing"]
+    assert "GRAPHIFY_COMMIT_OUTPUT" in result["missing"]
 
 
 def test_project_identity_and_alias(project: Project, tmp_path: Path) -> None:

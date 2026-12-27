@@ -11,7 +11,7 @@ from ccx.cli import cli
 from ccx.config import Settings
 from ccx.docker import Docker
 from ccx.generated import write_project_files
-from ccx.graph import Graphify
+from ccx.graph.backend import Graphify
 from ccx.project import Project
 from ccx.semantic import ClaudeContext
 from tests.conftest import FakeRunner, StubAgent
@@ -53,6 +53,7 @@ def test_cli_agent_launch(flags: list[str], settings: Settings, project: Project
         app = ctor.return_value
         app.settings = settings
         app.open.return_value = project
+        app.choose_tools.return_value = "both"
         args = ["open", str(project.path), *flags]
         assert CliRunner().invoke(cli, args).exit_code == 0
         assert isinstance(app.open.call_args.kwargs["agent"], OpenCode)

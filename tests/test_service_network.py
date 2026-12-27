@@ -78,7 +78,7 @@ def app_for(settings: Settings, runner: FakeRunner) -> Application:
 def test_open_renders_before_containers(settings: Settings, project: Project) -> None:
     runner = ScriptedRunner(GOOD)
     app = app_for(settings, runner)
-    app.open(project.path, prepare_only=True, graph=False)
+    app.open(project.path, prepare_only=True, tools="claude-context")
     state = app.store.directory(project)
     assert (state / "proxy/squid/squid.conf").exists()
     assert (state / "proxy/gateway/nginx.conf").exists()
@@ -94,7 +94,7 @@ def test_invalid_overlay_stops_before_docker(settings: Settings, project: Projec
     overlay.parent.mkdir(parents=True)
     overlay.write_text("version: 1\nhttp_hosts:\n  - host: 8.8.8.8\n")
     with pytest.raises(CcxError, match="bad.yaml:3"):
-        app.open(project.path, prepare_only=True, graph=False)
+        app.open(project.path, prepare_only=True, tools="claude-context")
     assert runner.calls == []
 
 
@@ -103,7 +103,7 @@ def test_open_offers_listed_models(
 ) -> None:
     listed_models[:] = ["a", "b"]
     app = app_for(settings, ScriptedRunner(GOOD))
-    app.open(project.path, prepare_only=True, graph=False)
+    app.open(project.path, prepare_only=True, tools="claude-context")
     state = app.store.directory(project)
     config = json.loads((state / "agent/opencode.json").read_text())
     assert list(config["provider"]["ccx"]["models"]) == ["a", "b"]
@@ -113,7 +113,7 @@ def test_open_offers_listed_models(
 
 def test_open_uses_the_only_listed_model(settings: Settings, project: Project) -> None:
     app = app_for(settings, ScriptedRunner(GOOD))
-    app.open(project.path, prepare_only=True, graph=False)
+    app.open(project.path, prepare_only=True, tools="claude-context")
     state = app.store.directory(project)
     assert "CCX_INFERENCE_MODEL=listed-model\n" in (state / "runtime.env").read_text()
     config = json.loads((state / "agent/opencode.json").read_text())
@@ -139,7 +139,7 @@ def test_missing_model_stops_before_docker(
         app.open(
             project.path,
             prepare_only=True,
-            graph=case == "graphify",
+            tools="both" if case == "graphify" else "claude-context",
             agent=NeedsModel() if case == "adapter" else None,
         )
     assert runner.calls == []
@@ -155,7 +155,7 @@ def test_log_directory_only_when_logging(settings: Settings, project: Project) -
 def test_close_removes_rendered_files(settings: Settings, project: Project) -> None:
     runner = ScriptedRunner(GOOD)
     app = app_for(settings, runner)
-    app.open(project.path, prepare_only=True, graph=False)
+    app.open(project.path, prepare_only=True, tools="claude-context")
     app.close(project)
     assert not (app.store.directory(project) / "proxy").exists()
     assert any(

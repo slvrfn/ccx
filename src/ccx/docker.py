@@ -9,12 +9,13 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ccx.agent_files import RENDERED
 from ccx.config import Settings, asset_root
 from ccx.errors import CcxError
 from ccx.io import read_json, write_json
 from ccx.policy import PROXY_ALIAS
 from ccx.process import Result, Runner
-from ccx.project import Project
+from ccx.project import TOOL_CHOICES, TOOL_PINS, Project
 from ccx.render import proxy_directory
 
 EGRESS_NETWORK = "ccx-egress"
@@ -67,11 +68,13 @@ class Docker:
             *(["--profile", "ui"] if ui else []), "up", "-d", "--wait", "--wait-timeout", "180"
         )
 
-    def image_tag(self) -> str:
-        material = "|".join(
-            self.settings.get(k)
-            for k in ("OPENCODE_IMAGE", "GRAPHIFY_VERSION", "CLAUDE_CONTEXT_VERSION")
-        )
+    def _versions(self, tools: str) -> list[str]:
+        """The version settings that shape the image with these tools (see TOOL_CHOICES)."""
+        included = TOOL_CHOICES[tools]
+        return ["OPENCODE_IMAGE", *(key for key, tool in TOOL_PINS.items() if tool in included)]
+
+    def image_tag(self, tools: str) -> str:
+        material = "|".join([tools, *map(self.settings.get, self._versions(tools))])
         material += f"|{os.getuid()}|{os.getgid()}"
         for path in sorted(asset_root().parent.rglob("*")):
             if path.is_file() and (
@@ -80,30 +83,32 @@ class Docker:
                 material += hashlib.sha256(path.read_bytes()).hexdigest()
         return "ccx-opencode:" + hashlib.sha256(material.encode()).hexdigest()[:12]
 
-    def build(self, rebuild: bool = False) -> None:
+    def build(self, tools: str, rebuild: bool = False) -> None:
         if os.getuid() == 0 or os.getgid() == 0:
             raise CcxError(
                 "Run ccx as a non-root host user so repository files retain safe ownership."
             )
         if not rebuild:
             try:
-                self.runner.run(["docker", "image", "inspect", self.image_tag()])
+                self.runner.run(["docker", "image", "inspect", self.image_tag(tools)])
                 return
             except CcxError:
                 pass
         from ccx.dependencies import check_build
 
-        check_build(self.settings)
+        check_build(self.settings, tools)
         args = [
             "docker",
             "build",
             "-t",
-            self.image_tag(),
+            self.image_tag(tools),
             "-f",
             str(self.settings.home / "Dockerfile"),
         ]
-        for key in ("OPENCODE_IMAGE", "GRAPHIFY_VERSION", "CLAUDE_CONTEXT_VERSION"):
+        for key in self._versions(tools):
             args += ["--build-arg", f"{key}={self.settings.get(key)}"]
+        if tools != "both":  # The default. An older Dockerfile that you edited does not know it.
+            args += ["--build-arg", f"CCX_TOOLS={tools}"]
         args += [
             "--build-arg",
             f"CCX_UID={os.getuid()}",
@@ -292,7 +297,7 @@ class Docker:
         ]
         self.runner.run(args)
         networks = [EGRESS_NETWORK]
-        if self.settings.get("SIDECAR_MODE") == "local":
+        if project.semantic_enabled and self.settings.get("SIDECAR_MODE") == "local":
             networks.append(PLATFORM_NETWORK)
         self._sidecar(project.gateway, networks)
 
@@ -335,7 +340,7 @@ class Docker:
         shared agents, log directory and project identity all feed the hash, so
         any change forces a full rebuild on the next ensure().
         """
-        parts = [self.image_tag(), _file_digest(state / "runtime.env")]
+        parts = [self.image_tag(project.tools), _file_digest(state / "runtime.env")]
         if squid.is_dir():
             for path in sorted(squid.iterdir()):
                 if path.is_file():
@@ -363,7 +368,7 @@ class Docker:
         parts.extend(self.git_mounts(project))
         if mounts := self.managed_mounts(state):
             parts += [*mounts, _file_digest(state / "agent" / "managed" / "opencode.json")]
-        agents = self.settings.home / "agents"
+        agents = state / RENDERED
         if agents.is_dir():
             for path in sorted(agents.rglob("*")):
                 if path.is_file():
@@ -390,7 +395,7 @@ class Docker:
         aliases: Sequence[str],
         log_dir: Path | None = None,
     ) -> None:
-        self.build(rebuild)
+        self.build(project.tools, rebuild)
         squid, gateway = proxy_directory(state) / "squid", proxy_directory(state) / "gateway"
         desired = self.stack_hash(project, state, squid, gateway, aliases, log_dir)
         try:
@@ -411,7 +416,7 @@ class Docker:
         self.ensure_network(project)
         self.start_proxy(project, squid, log_dir)
         self.start_gateway(project, gateway, aliases)
-        agents_dir = self.settings.home / "agents"
+        agents_dir = state / RENDERED
 
         args = [
             "docker",
@@ -452,7 +457,7 @@ class Docker:
         args += [
             "--workdir",
             project.mount,
-            self.image_tag(),
+            self.image_tag(project.tools),
             "sleep",
             "infinity",
         ]
@@ -462,11 +467,34 @@ class Docker:
             state / "stack.json",
             {
                 "hash": desired,
-                "image": self.image_tag(),
+                "image": self.image_tag(project.tools),
                 "updated": datetime.now(UTC).isoformat(),
             },
         )
         self.seed_config(project)
+
+    def forget_index(self, project: Project) -> None:
+        """Delete what the HOME volume records about a semantic index that no longer exists.
+
+        Runs in a container of its own, so the project's containers need not exist.
+        """
+        self.build(project.tools)
+        self.runner.run(
+            [
+                "docker",
+                "run",
+                "--rm",
+                *self._common(project, f"{project.container}-cleanup", "cleanup"),
+                "--network",
+                "none",
+                "--mount",
+                f"type=volume,src={project.volume},dst=/home/ccx",
+                self.image_tag(project.tools),
+                "python",
+                "-m",
+                "ccx.runtime.forget_index",
+            ]
+        )
 
     def seed_config(self, project: Project) -> None:
         """Copy the generated agent config into the container on every open.

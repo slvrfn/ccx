@@ -12,6 +12,7 @@ import pytest
 from ccx.config import Settings
 from ccx.docker import Docker
 from ccx.errors import CcxError
+from ccx.graph.output import claim_output
 from ccx.io import write_json
 from ccx.process import Result
 from ccx.project import Project
@@ -93,6 +94,18 @@ def test_import_promotes_verified_collection_and_remaps_paths(
     assert row["content"] == "literal /old/path must stay"
     assert str(import_case["root"]) in row["metadata"]
     assert (graph / ".ccx-generated.json").exists()
+
+
+def test_a_bundled_graph_is_skipped_without_graphify(
+    import_case: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    kept = import_case["root"] / "artifacts/graph"  # From before graphify was removed.
+    kept.mkdir(parents=True)
+    for name in ("CCX_GRAPH_ENABLED", "CCX_GRAPH_VERSION"):
+        monkeypatch.delenv(name)
+    transfer.restore(import_case["bundle"])
+    import_case["collection"].insert.assert_called_once()
+    assert list(kept.iterdir()) == [] and "Skipped the bundle's graph" in capsys.readouterr().out
 
 
 def test_import_dimension_mismatch_has_no_writes(import_case: dict[str, Any]) -> None:
@@ -188,6 +201,16 @@ def test_export_includes_the_recorded_probe(
     assert manifest["collection"] == transfer.collection_name(root)
     assert manifest["claude_context_version"] == "0.1.15"
     assert manifest["graphify_version"] == "0.9.83" and manifest["created_at"]
+
+    graph = import_case["root"] / "artifacts/graph"
+    claim_output(graph)
+    (graph / "graph.json").write_text("{}")
+    transfer.export(tmp_path / "with.zip")
+    monkeypatch.delenv("CCX_GRAPH_ENABLED")
+    transfer.export(tmp_path / "without.zip")
+    for name, included in (("with", True), ("without", False)):
+        extract_bundle(tmp_path / f"{name}.zip", tmp_path / name)
+        assert (tmp_path / name / "graph/graph.json").exists() is included
 
 
 class TransferRunner(FakeRunner):

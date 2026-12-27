@@ -8,19 +8,20 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
+from ccx.agent_files import RENDERED
 from ccx.config import Settings, asset_root
 from ccx.docker import REMOVAL_POLL_SECONDS, Docker
 from ccx.errors import CcxError
 from ccx.generated import (
     DUMMY_KEY,
-    GUIDANCE,
+    guidance,
     link_shared_agents,
     managed_config,
     opencode_config,
     unlink_shared_agents,
     write_project_files,
 )
-from ccx.graph import Graphify
+from ccx.graph.backend import Graphify
 from ccx.models import Catalog, Model
 from ccx.permissions import permission_rules
 from ccx.process import Result
@@ -29,22 +30,22 @@ from ccx.semantic import ClaudeContext
 from tests.conftest import FakeRunner, StubAgent, configured
 
 
-def test_guidance_promotes_mcp_tools_and_keeps_safety_rules() -> None:
-    guidance = GUIDANCE.lower()
+def test_guidance_promotes_mcp_tools_and_keeps_safety_rules(project: Project) -> None:
+    text = guidance(project).lower()
     # Names both connected MCP servers.
-    assert "claude-context" in guidance
-    assert "graphify" in guidance
+    assert "claude-context" in text
+    assert "graphify" in text
     # Tells the model to consult them before grepping/reading many files.
-    assert "consult them first" in guidance
-    assert "grep" in guidance or "reading" in guidance
+    assert "consult them first" in text
+    assert "grep" in text or "reading" in text
     # Generated for every project, so it must not name skills that exist only in this repository.
-    assert "ccx-codebase" not in guidance
+    assert "ccx-codebase" not in text
     # Names at least one real semantic search tool.
-    assert "search_code" in guidance
+    assert "search_code" in text
     # Preserves the key safety rules.
-    assert "clear_index" in guidance
-    assert "uv_project_environment" in guidance
-    assert "gpu" in guidance
+    assert "clear_index" in text
+    assert "uv_project_environment" in text
+    assert "gpu" in text
 
 
 def test_permissions_default_to_standard(settings: Settings, project: Project) -> None:
@@ -291,7 +292,7 @@ def test_build_refuses_root(
     monkeypatch.setattr(os, "getuid", lambda: uid)
     monkeypatch.setattr(os, "getgid", lambda: gid)
     with pytest.raises(CcxError, match="non-root host user"):
-        Docker(settings, runner).build()
+        Docker(settings, runner).build("both")
     assert runner.calls == []
 
 
@@ -302,11 +303,11 @@ def test_build_maps_the_host_user(
     monkeypatch.setattr(os, "getgid", lambda: 2345)
     settings.initialize()
     docker = Docker(settings, runner)
-    docker.build()  # The image exists.
+    docker.build("both")  # The image exists.
     assert [c[:3] for c in runner.calls] == [["docker", "image", "inspect"]]
-    docker.build(rebuild=True)
+    docker.build("both", rebuild=True)
     build = runner.calls[-1]
-    assert build[:4] == ["docker", "build", "-t", docker.image_tag()]
+    assert build[:4] == ["docker", "build", "-t", docker.image_tag("both")]
     assert build[-1] == str(settings.home)
     arguments = {build[i + 1] for i, a in enumerate(build) if a == "--build-arg"}
     pins = ("OPENCODE_IMAGE", "GRAPHIFY_VERSION", "CLAUDE_CONTEXT_VERSION")
@@ -327,7 +328,7 @@ def test_missing_image_is_built(settings: Settings) -> None:
 
     settings.initialize()
     runner = NoImage()
-    Docker(settings, runner).build()
+    Docker(settings, runner).build("both")
     assert [c[1] for c in runner.calls] == ["image", "build"]
 
 
@@ -521,7 +522,7 @@ def test_ensure_reuses_untouched_stack(
     ensure(settings, project, runner, state)
     stack = json.loads((state / "stack.json").read_text())
     assert {"hash", "image", "updated"} <= set(stack)
-    assert stack["image"] == Docker(settings, runner).image_tag()
+    assert stack["image"] == Docker(settings, runner).image_tag("both")
     assert lifecycle_calls(runner), "the first open takes the full lifecycle path"
     # Every open copies the generated config into the agent container again.
     target = "/home/ccx/.config/ccx-opencode"
@@ -559,7 +560,7 @@ def test_ensure_reuses_untouched_stack(
         {"file": "state/proxy/squid/squid.conf"},
         {"file": "state/proxy/gateway/nginx.conf"},
         {"file": "state/agent/managed/opencode.json"},
-        {"file": "home/agents/reviewer.md"},
+        {"file": "state/rendered-agents/reviewer.md"},
         {"aliases": ["inference", "embedding", "milvus", "team-svc", "team-db"]},
         {"log_dir": Path("/var/log/project")},
     ],
@@ -770,9 +771,9 @@ def test_graph_build_streams_and_reads_host_status(settings: Settings, project: 
 
 
 @pytest.fixture
-def linked(settings: Settings, project: Project) -> Path:
+def linked(project: Project, tmp_path: Path) -> Path:
     """The folder that shared agents are linked into. Two agents are installed."""
-    source = settings.home / "agents"
+    source = tmp_path / "state" / RENDERED
     source.mkdir(parents=True)
     for name in ("a.md", "b.md", "notes.txt"):
         (source / name).write_text(f"# {name}\n")
@@ -798,7 +799,7 @@ def test_link_and_unlink_shared_agents(
     assert [p.name for p in created] == ["a.md", "b.md"] == record_of(state)
     for name in ("a.md", "b.md"):
         assert (linked / name).is_symlink()
-        assert (linked / name).resolve() == (settings.home / "agents" / name).resolve()
+        assert (linked / name).resolve() == (state / RENDERED / name).resolve()
     assert not (linked / "notes.txt").exists()
     unlink_shared_agents(settings, project, state)
     assert list(linked.iterdir()) == []
@@ -821,9 +822,12 @@ def test_links_of_an_earlier_session_are_adopted(
 ) -> None:
     state = tmp_path / "state"
     linked.mkdir(parents=True)
-    (linked / "a.md").symlink_to(settings.home / "agents/a.md")  # That session was killed.
+    # Those sessions were killed. Older versions of ccx linked the file in the ccx home.
+    (linked / "a.md").symlink_to(state / RENDERED / "a.md")
+    (linked / "b.md").symlink_to(settings.home / "agents/b.md")
     assert [p.name for p in link_shared_agents(settings, project, state)] == ["b.md"]
     assert record_of(state) == ["a.md", "b.md"]
+    assert (linked / "b.md").resolve() == (state / RENDERED / "b.md").resolve()
     unlink_shared_agents(settings, project, state)
     assert list(linked.iterdir()) == []
 
@@ -870,7 +874,7 @@ def test_unlink_shared_agents_keeps_other_links(
 def test_link_shared_agents_skips_names_without_rules(
     settings: Settings, project: Project, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    source_dir = settings.home / "agents"
+    source_dir = tmp_path / "state" / RENDERED
     source_dir.mkdir(parents=True)
     (source_dir / "db expert.md").write_text("---\nmode: subagent\n---\nx")
     (source_dir / "b.md").write_text('---\nname: "x*"\n---\nx')

@@ -119,8 +119,9 @@ export function components() {
     }),
     hybridSearch: false,
   });
+  const graph = process.env.CCX_GRAPH_OUT; // Unset if the project has no graph.
   context.addCustomIgnorePatterns([
-    `${process.env.CCX_GRAPH_OUT}/**`, ".opencode/**", ".env", ".env.*", "*.pem", "*.key"
+    ...(graph ? [`${graph}/**`] : []), ".opencode/**", ".env", ".env.*", "*.pem", "*.key"
   ]);
   const snapshots = new SnapshotManager();
   snapshots.loadCodebaseSnapshot();

@@ -112,6 +112,7 @@ def main() -> None:
         "proxy_listed": connect_via_proxy("pypi.org:443"),
         "proxy_listed_other_port": connect_via_proxy("pypi.org:8443"),
         "gateway_inference": resolves("inference"),
+        "gateway_embedding": resolves("embedding"),
         "gateway_milvus": resolves("milvus"),
     }
     if not args.skip_milvus:

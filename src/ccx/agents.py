@@ -22,6 +22,8 @@ class AgentContext:
     policy: Policy | None = None  # merged egress policy; None means the baseline only
     catalog: Catalog = Catalog()  # selectable models; empty means INFERENCE_MODEL only
     enforce_permissions: bool = False  # hold the repository's own config to ccx's rules
+    # The repository's MCP servers that can pass as ccx's, unless the user allowed that.
+    posing: tuple[str, ...] = ()
     team: Team = BUILTIN_TEAM  # OpenCode's agents and their roles; other adapters ignore it
 
     def allows(self, host: str, port: int = 443) -> bool:

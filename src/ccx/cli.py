@@ -12,17 +12,25 @@ from typing import Any
 
 import click
 
-from ccx import __version__, assignments, dependencies, plugins, watch
+from ccx import __version__, agent_files, assignments, dependencies, plugins, watch
 from ccx import policy as policies
 from ccx.agents import agent_names, get_agent
 from ccx.assignments import Proposal
 from ccx.config import LEVELS, Settings, resolve_home
 from ccx.errors import CcxError
-from ccx.generated import PLUGIN
+from ccx.generated import plugin as built_in_plugin
 from ccx.inspection import describe, inspect_config
 from ccx.overrides import Overrides, RepoPermissions, quote
 from ccx.permissions import check_pattern
-from ccx.service import Application, ContextSize, EmbeddingDecision, OutputLimit
+from ccx.project import GRAPH, SEMANTIC, TOOL_CHOICES, Project, ProjectStore
+from ccx.service import (
+    Application,
+    ContextSize,
+    EmbeddingDecision,
+    OutputLimit,
+    Removal,
+    RemovalDecision,
+)
 from ccx.updates import Updates
 
 
@@ -120,7 +128,9 @@ project_option = click.option(
 @click.pass_obj
 def plugin_list(home: Path, project: Path, machine: bool) -> None:
     """List CCX-managed OpenCode files, not live plugin loads."""
-    data = plugins.listing(home, project, PLUGIN)
+    listed = Project.from_path(project)
+    built_in = built_in_plugin(ProjectStore(home).stored(listed) or listed)
+    data = plugins.listing(home, project, built_in)
     if machine:
         emit(data)
         return
@@ -185,6 +195,15 @@ def agents_set(home: Path, name: str, role: str, project: Path) -> None:
     click.echo(assignments.set_role(home, project, name, role))
 
 
+@agent_roles.command("customize")
+@click.argument("name")
+@project_option
+@click.pass_obj
+def agents_customize(home: Path, name: str, project: Path) -> None:
+    """Give a project its own copy of the shared agent file NAME."""
+    click.echo(agent_files.customize(home, project, name))
+
+
 @agent_roles.command("tests")
 @click.argument("patterns", nargs=-1, required=True)
 @project_option
@@ -227,7 +246,7 @@ def env() -> None:
 @env.command("check")
 @pass_app
 def env_check(app: Application) -> None:
-    emit(app.settings.check())
+    emit({**app.settings.check(), "claude_context": app.settings.semantic_problem() or "ok"})
 
 
 @cli.group()
@@ -259,6 +278,45 @@ def platform_status(app: Application) -> None:
 
 def has_terminal() -> bool:
     return sys.stdin.isatty()
+
+
+def ask_tools() -> str | None:
+    click.echo(
+        "Which context tools should this project include?\n"
+        "  both            Semantic search and a code graph\n"
+        "  claude-context  Semantic search. Needs an embedding endpoint, and starts Milvus\n"
+        "  graphify        A graph of the code's structure and dependencies\n"
+        "  none            Neither, only the isolated environment\n"
+        "  cancel          Stop without a change\n"
+        "The isolation and permissions are the same for all of them. To change this later, use "
+        "ccx open --tools."
+    )
+    try:
+        # No default: the choice decides what is installed and started.
+        answer: str = click.prompt("Choose", type=click.Choice([*TOOL_CHOICES, "cancel"]))
+    except click.Abort:
+        click.echo()
+        return None
+    return None if answer == "cancel" else answer
+
+
+def ask_remove_tools(removal: Removal) -> RemovalDecision:
+    rows = "\n".join(f"  {tool}: {data}" for tool, data in removal.data.items())
+    click.echo(
+        f"This open removes tools from the project. They leave data behind:\n{rows}\n"
+        "  keep    Keep the data, in case you add the tool again\n"
+        "  delete  Delete the data. This cannot be undone; a later open can index again\n"
+        "  cancel  Stop without a change"
+    )
+    try:
+        # No default: pressing Enter must not delete anything.
+        answer: RemovalDecision = click.prompt(
+            "Choose", type=click.Choice(["keep", "delete", "cancel"])
+        )
+    except click.Abort:
+        click.echo()
+        return "cancel"
+    return answer
 
 
 def ask_embedding_change(reason: str) -> EmbeddingDecision:
@@ -357,9 +415,10 @@ def parse_patterns(text: str) -> tuple[str, ...]:
 def ask_repo_permissions(found: Overrides) -> RepoPermissions:
     click.echo(
         f"{found.describe()}\n"
-        "  enforce  Keep ccx's questions; stricter repository rules still apply.\n"
+        "  enforce  Keep ccx's questions and its own MCP servers; stricter repository rules\n"
+        "           still apply.\n"
         '           OpenCode offers no "Allow always" for commands that ccx asks about\n'
-        "  allow    Use the repository's rules. Whatever ccx denies stays denied\n"
+        "  allow    Use the repository's rules and servers. Whatever ccx denies stays denied\n"
         "  cancel   Stop without a change"
     )
     try:
@@ -411,7 +470,12 @@ def ask_output_limit(limit: OutputLimit) -> int | None:
 @cli.command("open")
 @click.argument("path", type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.option("--agent", type=click.Choice(agent_names()), default="opencode", show_default=True)
-@click.option("--graph/--no-graph", default=None)
+@click.option(
+    "--tools",
+    type=click.Choice(list(TOOL_CHOICES)),
+    default=None,
+    help="Set and remember which context tools the project includes. ccx asks at the first open.",
+)
 @click.option("--watch", "enable_watch", is_flag=True)
 @click.option(
     "--interval",
@@ -441,7 +505,8 @@ def ask_output_limit(limit: OutputLimit) -> int | None:
     "--repo-permissions",
     type=click.Choice(["enforce", "allow"]),
     default=None,
-    help="Decide without asking if the repository's OpenCode config loosens ccx's rules.",
+    help="Decide without asking if the repository's OpenCode config loosens ccx's rules, or has "
+    "MCP servers that can pass as ccx's.",
 )
 @click.option(
     "--permissions",
@@ -460,7 +525,7 @@ def open_project(
     app: Application,
     path: Path,
     agent: str,
-    graph: bool | None,
+    tools: str | None,
     enable_watch: bool,
     interval: float | None,
     no_interactive: bool,
@@ -473,9 +538,15 @@ def open_project(
     permissions: str | None,
     agent_scripts: bool | None,
 ) -> None:
+    can_ask = not no_interactive and has_terminal()
+    tools = app.choose_tools(path, tools, ask_tools if can_ask else None)
+    if enable_watch and tools == "none":
+        raise CcxError("--watch needs claude-context or graphify; this project includes neither.")
     if not prepare_only:
-        click.echo("Setting up project and indexing (semantic search + knowledge graph)...")
-        if app.settings.boolean("GRAPHIFY_ENABLED") and app.settings.boolean(
+        names = {"claude-context": "semantic search", "graphify": "knowledge graph"}
+        indexed = " + ".join(names[tool] for tool in TOOL_CHOICES[tools])
+        click.echo(f"Setting up project{f' and indexing ({indexed})' if indexed else ''}...")
+        if "graphify" in TOOL_CHOICES[tools] and app.settings.boolean(
             "GRAPHIFY_SEMANTIC_EXTRACTION"
         ):
             click.echo(
@@ -494,11 +565,10 @@ def open_project(
         skipped = decision == "skip"
         return decision
 
-    can_ask = not no_interactive and has_terminal()
     can_decide = reindex_on_change or can_ask
     project = app.open(
         path,
-        graph=graph,
+        tools=tools,
         rebuild=rebuild,
         prepare_only=prepare_only,
         agent=harness,
@@ -512,6 +582,7 @@ def open_project(
         permissions=permissions,
         shared_agents=not no_interactive,
         agent_scripts=agent_scripts,
+        on_remove_tools=ask_remove_tools if can_ask else None,
     )
     click.echo(f"Project: {project.slug}")
     if skipped:
@@ -585,9 +656,8 @@ def graph_status(app: Application, target: str) -> None:
 @pass_app
 def graph_query(app: Application, target: str, query: str) -> None:
     project = app.store.resolve(target)
+    project.require(GRAPH)
     app.require_running(project)
-    if not project.graph_enabled:
-        raise CcxError("Graphify is disabled for this project.")
     click.echo(app.graph.query(project, query))
 
 
@@ -597,6 +667,7 @@ def graph_query(app: Application, target: str, query: str) -> None:
 @pass_app
 def search(app: Application, target: str, query: str) -> None:
     project = app.store.resolve(target)
+    project.require(SEMANTIC)
     app.require_running(project)
     click.echo(app.semantic.search(project, query))
 
@@ -607,11 +678,18 @@ def search(app: Application, target: str, query: str) -> None:
 @pass_app
 def clear_index(app: Application, target: str, yes: bool) -> None:
     project = app.store.resolve(target)
-    app.require_running(project)
+    if project.semantic_enabled:
+        app.require_running(project)
     if watch.is_running(app.store.directory(project)):
         raise CcxError("Stop the watcher before clearing an index.")
     if yes or click.confirm(f"Delete semantic collection {project.collection}?"):
-        click.echo(app.semantic.clear(project))
+        if project.semantic_enabled:
+            click.echo(app.semantic.clear(project))
+        elif not app.data_of(project, SEMANTIC):
+            click.echo("This project has no semantic index.")
+        else:  # The project's container does not have claude-context.
+            app.clear_removed(project, SEMANTIC)
+            click.echo("Semantic index deleted.")
 
 
 @cli.command("clear-graph")
@@ -623,10 +701,14 @@ def clear_graph(app: Application, target: str, yes: bool) -> None:
     if watch.is_running(app.store.directory(project)):
         raise CcxError("Stop the watcher before clearing a graph.")
     if yes or click.confirm(f"Delete all generated files in {project.path / project.graph_out}?"):
-        # Container lock protects against concurrent OpenCode MCP writers.
-        app.require_running(project)
-        app.docker.exec(project, ["python", "-m", "ccx.runtime.clear_graph"])
-        click.echo("Graph output deleted; semantic index retained.")
+        if project.graph_enabled:
+            # Container lock protects against concurrent OpenCode MCP writers.
+            app.require_running(project)
+            app.docker.exec(project, ["python", "-m", "ccx.runtime.clear_graph"])
+        else:  # Nothing in the project's container can write to it.
+            app.clear_removed(project, GRAPH)
+        kept = "; semantic index retained" if project.semantic_enabled else ""
+        click.echo(f"Graph output deleted{kept}.")
 
 
 @cli.command("watch")
@@ -641,6 +723,7 @@ def watch_project(app: Application, target: str, interval: float | None, stop: b
         watch.stop(state)
         click.echo("Watcher stopped.")
     else:
+        project.require_any()
         app.require_running(project)
         watch.start(
             app.settings.home,
@@ -674,6 +757,7 @@ def watch_run(app: Application, target: str, interval: float, token: str) -> Non
 @pass_app
 def export(app: Application, target: str, destination: Path) -> None:
     project = app.store.resolve(target)
+    project.require(SEMANTIC)
     app.require_running(project)
     app.transfers.export(project, destination.resolve())
     click.echo(f"Exported {destination}")
@@ -686,13 +770,15 @@ def export(app: Application, target: str, destination: Path) -> None:
 @pass_app
 def import_bundle(app: Application, target: str, source: Path, yes: bool) -> None:
     project = app.store.resolve(target)
+    project.require(SEMANTIC)
     app.require_running(project)
     if watch.is_running(app.store.directory(project)):
         raise CcxError("Stop the watcher before importing.")
     if yes or click.confirm(
         f"Import {source} into {project.slug}? Existing indexes are never replaced"
     ):
-        app.transfers.restore(project, source.resolve())
+        if notes := app.transfers.restore(project, source.resolve()):
+            click.echo(notes)
         click.echo("Imported. First refresh will rebuild path-dependent indexing snapshots.")
 
 
@@ -710,7 +796,8 @@ def policy_check(app: Application, path: Path | None) -> None:
     if path is not None:
         extra = sorted(path.glob("*.yaml")) if path.is_dir() else [path]
         files += [(item, "user") for item in extra]
-    merged = policies.merge(files, app.settings)
+    # An empty setting is fine if no project includes claude-context.
+    merged = policies.merge(files, app.settings, bool(app.settings.get("EMBEDDING_API_BASE_URL")))
     policies.print_warnings(merged)
     emit(merged.as_dict())
 
@@ -720,7 +807,8 @@ def policy_check(app: Application, path: Path | None) -> None:
 @pass_app
 def policy_show(app: Application, target: str) -> None:
     """Print the policy that applies to one project."""
-    merged = policies.load(app.settings, app.store.resolve(target).slug)
+    project = app.store.resolve(target)
+    merged = policies.load(app.settings, project.slug, project.semantic_enabled)
     policies.print_warnings(merged)
     emit(merged.as_dict())
 

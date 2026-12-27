@@ -80,6 +80,7 @@ class Policy:
     endpoints: list[Endpoint] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     files: list[str] = field(default_factory=list)
+    semantic: bool = True  # Whether the gateway serves claude-context's embeddings and Milvus.
 
     def allows(self, host: str, port: int = 443) -> bool:
         host = host.lower()
@@ -93,7 +94,8 @@ class Policy:
         return False
 
     def aliases(self) -> list[str]:
-        return [e.alias for e in self.endpoints] + ["milvus"] + [s.alias for s in self.tcp]
+        milvus = ["milvus"] if self.semantic else []
+        return [e.alias for e in self.endpoints] + milvus + [s.alias for s in self.tcp]
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -272,8 +274,9 @@ def endpoint_rule(settings: Settings) -> HttpRule | None:
     return None if wildcard else HttpRule(host, port, "settings", origin)
 
 
-def merge(files: list[tuple[Path, str]], settings: Settings) -> Policy:
-    policy = Policy()
+def merge(files: list[tuple[Path, str]], settings: Settings, semantic: bool = True) -> Policy:
+    """The merged policy. Without semantic, the gateway gets no route that claude-context needs."""
+    policy = Policy(semantic=semantic)
     seen: dict[tuple[str, int], HttpRule] = {}
     services: dict[str, TcpService] = {}
     for path, source in files:
@@ -303,9 +306,11 @@ def merge(files: list[tuple[Path, str]], settings: Settings) -> Policy:
     policy.http = list(seen.values())
     policy.tcp = list(services.values())
     policy.endpoints = [
-        Endpoint("inference", GATEWAY_PORTS["inference"], settings.url("INFERENCE")),
-        Endpoint("embedding", GATEWAY_PORTS["embedding"], settings.url("EMBEDDING")),
+        Endpoint(name, GATEWAY_PORTS[name], settings.url(name.upper()))
+        for name in ("inference", "embedding")
+        if semantic or name == "inference"
     ]
+    # All of them stay reserved, so that adding a tool later cannot collide with an overlay.
     used = dict(GATEWAY_PORTS.items())
     for service in policy.tcp:
         for name, port in used.items():
@@ -319,8 +324,8 @@ def merge(files: list[tuple[Path, str]], settings: Settings) -> Policy:
     return policy
 
 
-def load(settings: Settings, slug: str | None = None) -> Policy:
-    return merge(sources(settings, slug), settings)
+def load(settings: Settings, slug: str | None = None, semantic: bool = True) -> Policy:
+    return merge(sources(settings, slug), settings, semantic)
 
 
 def print_warnings(policy: Policy) -> None:

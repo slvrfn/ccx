@@ -1,11 +1,13 @@
 """Idempotent generated configuration. Secrets live in 0600 runtime.env, not JSON."""
 
 import json
+import shutil
 import sys
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
-from ccx import egm
+from ccx import agent_files, egm
 from ccx.agents import Agent, AgentContext, OpenCode
 from ccx.config import Settings, safe_home_root
 from ccx.errors import CcxError
@@ -16,6 +18,7 @@ from ccx.overrides import (
     legacy_rules,
     links_into,
     policies,
+    poses_as,
     quote,
     shared_layer,
 )
@@ -27,7 +30,7 @@ from ccx.permissions import (
     protected_policies,
 )
 from ccx.policy import GATEWAY_PORTS, PROXY_ALIAS, PROXY_PORT, Policy
-from ccx.project import Project
+from ccx.project import CONTEXT_TOOLS, GRAPH, SEMANTIC, TOOL_CHOICES, Project
 
 # Real keys live only in the service gateway. The agent container gets these values.
 DUMMY_KEY = "ccx-gateway-managed"
@@ -48,14 +51,45 @@ CROSS_SESSION_PLUGIN = "opencode.tool.cross-session"
 # Built-in plugin that applies the rules of each agent. A repository could turn it off.
 AGENT_RULES_PLUGIN = "opencode.config.agent"
 
-GUIDANCE = """THIS CODEBASE HAS TWO PRE-BUILT MCP TOOLS THAT ARE ALREADY CONNECTED AND COST NO EXTRA MODEL COMPUTE: USE THEM BEFORE GREPPING OR READING MANY FILES TO UNDERSTAND THE CODEBASE. The claude-context MCP server exposes a pre-built semantic index (tools search_code, get_indexing_status, index_codebase). The graphify MCP server exposes a pre-built code graph (tools query_graph, get_node, get_neighbors, get_community, god_nodes, graph_stats, shortest_path). Consult them first.
-Use graphify for dependencies, call/relationship structure, module or community layout, impact analysis (what calls or depends on a symbol), and locating where a symbol lives. Use claude-context for natural-language "where/how is X implemented" discovery.
+SEMANTIC_SERVER = "The claude-context MCP server exposes a pre-built semantic index (tools search_code, get_indexing_status, index_codebase)."
+GRAPH_SERVER = "The graphify MCP server exposes a pre-built code graph (tools query_graph, get_node, get_neighbors, get_community, god_nodes, graph_stats, shortest_path)."
+SEMANTIC_USE = 'Use claude-context for natural-language "where/how is X implemented" discovery.'
+GRAPH_USE = "Use graphify for dependencies, call/relationship structure, module or community layout, impact analysis (what calls or depends on a symbol), and locating where a symbol lives."
+ONE_TOOL = "THIS CODEBASE HAS A PRE-BUILT MCP TOOL THAT IS ALREADY CONNECTED AND COSTS NO EXTRA MODEL COMPUTE: USE IT BEFORE GREPPING OR READING MANY FILES TO UNDERSTAND THE CODEBASE."
+# What agents read about the context tools, by Project.tools.
+TOOL_GUIDANCE = {
+    "both": f"""THIS CODEBASE HAS TWO PRE-BUILT MCP TOOLS THAT ARE ALREADY CONNECTED AND COST NO EXTRA MODEL COMPUTE: USE THEM BEFORE GREPPING OR READING MANY FILES TO UNDERSTAND THE CODEBASE. {SEMANTIC_SERVER} {GRAPH_SERVER} Consult them first.
+{GRAPH_USE} {SEMANTIC_USE}
 Cross-check tool results against the actual source files, because either index may be stale.
 Graph mutation and semantic clear_index require explicit human approval.
 Do not launch graphify watch: ccx owns the one combined file watcher.
-Container project Python dependencies belong to UV_PROJECT_ENVIRONMENT, not /opt/venv or the host repository's .venv. Do not use uv pip --system or install into /opt/venv. For a large, missing, or incomplete dependency set, ask the user to finish one explicit uv sync before running tests, then use uv run --no-sync while dependencies are unchanged; never clean the uv cache in response to an interrupted sync.
+""",
+    SEMANTIC: f"""{ONE_TOOL} {SEMANTIC_SERVER} Consult it first.
+{SEMANTIC_USE}
+Cross-check tool results against the actual source files, because the index may be stale.
+Semantic clear_index requires explicit human approval.
+""",
+    GRAPH: f"""{ONE_TOOL} {GRAPH_SERVER} Consult it first.
+{GRAPH_USE}
+Cross-check tool results against the actual source files, because the graph may be stale.
+Graph mutation requires explicit human approval.
+Do not launch graphify watch: ccx owns the file watcher.
+""",
+    "none": "",
+}
+SKILL_DESCRIPTION = {
+    "both": "Select semantic or structural code context",
+    SEMANTIC: "Find code by meaning",
+    GRAPH: "Explore code structure and dependencies",
+}
+ENVIRONMENT_GUIDANCE = """Container project Python dependencies belong to UV_PROJECT_ENVIRONMENT, not /opt/venv or the host repository's .venv. Do not use uv pip --system or install into /opt/venv. For a large, missing, or incomplete dependency set, ask the user to finish one explicit uv sync before running tests, then use uv run --no-sync while dependencies are unchanged; never clean the uv cache in response to an interrupted sync.
 The container has no GPU passthrough by default. Do not rewrite PyTorch/CUDA requirements or select a CPU-only backend without checking the project's requirements with the user.
 """
+
+
+def guidance(project: Project) -> str:
+    """The instructions that every agent of a project gets."""
+    return TOOL_GUIDANCE[project.tools] + ENVIRONMENT_GUIDANCE
 
 
 def _model_config(model: Model) -> dict[str, Any]:
@@ -79,6 +113,13 @@ def _size_options(catalog: Catalog) -> dict[str, Any]:
     return {"ask": catalog.bifrost, "limits": limits}
 
 
+def _servers(
+    project: Project, semantic: dict[str, Any], graph: dict[str, Any]
+) -> dict[str, dict[str, Any]]:
+    servers = {SEMANTIC: semantic, GRAPH: graph}
+    return {tool: servers[tool] for tool in TOOL_CHOICES[project.tools]}
+
+
 def opencode_config(
     settings: Settings,
     project: Project,
@@ -86,10 +127,10 @@ def opencode_config(
     graph: dict[str, Any],
     catalog: Catalog | None = None,
     team: Team = BUILTIN_TEAM,
+    trusted: Collection[str] | None = None,
 ) -> dict[str, Any]:
-    mcp = {"claude-context": semantic}
-    if project.graph_enabled:
-        mcp["graphify"] = graph
+    """trusted is as for permission_rules. The default is the project's context tools."""
+    mcp = _servers(project, semantic, graph)
     model = settings.get("INFERENCE_MODEL")
     start = settings.get("CCX_START_AGENT")
     catalog = catalog or Catalog((Model(model),) if model else ())
@@ -119,27 +160,34 @@ def opencode_config(
         **{key: adapter[key] for key in ("skills", "agents", "commands")},
         "mcp": mcp,
         "permission": permission_rules(
-            settings.values.get("CCX_AGENT_PERMISSIONS", ""), team.readers
+            settings.values.get("CCX_AGENT_PERMISSIONS", ""),
+            team.readers,
+            TOOL_CHOICES[project.tools] if trusted is None else trusted,
         ),
         "instructions": ["/ccx-config/CONTEXT.md", "/ccx-config/EGM.md"],
     }
 
 
 def managed_config(
-    settings: Settings, enforce: bool = False, team: Team = BUILTIN_TEAM
+    settings: Settings,
+    enforce: bool = False,
+    team: Team = BUILTIN_TEAM,
+    trusted: Collection[str] = CONTEXT_TOOLS,
+    pinned: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """OpenCode's managed settings, mounted at /etc/opencode.
 
     OpenCode loads them after the repository's own config, so a repository cannot undo them. They
     hold what the level denies and the limits of each agent's role. With enforce, they also hold
     the level's questions. That is not the default, because OpenCode then offers no "Allow always".
+    trusted is as for permission_rules. pinned are MCP servers that a repository cannot replace.
     """
     level = settings.values.get("CCX_AGENT_PERMISSIONS", "")
     # Anything but an explicit "full" stays limited.
     limited = settings.values.get("CCX_AGENT_DELEGATION") != "full"
     # OpenCode's agent() in scripts. It checks the same rules and depth as the subagent tool.
     scripts = settings.values.get("CCX_AGENT_SCRIPTS", "").lower() == "true"
-    statements = policies(legacy_rules(permission_rules(level, team.readers)))
+    statements = policies(legacy_rules(permission_rules(level, team.readers, trusted)))
     if not enforce:
         statements = [item for item in statements if item["action"] == "tool.use"]
     config: dict[str, Any] = {
@@ -151,6 +199,7 @@ def managed_config(
             name: {"permissions": native(rules)}
             for name, rules in team.rules(level, limited).items()
         },
+        **({"mcp": dict(pinned)} if pinned else {}),
     }
     if limited:
         config["plugins"].append(f"-{CROSS_SESSION_PLUGIN}")
@@ -178,15 +227,14 @@ def write_project_files(
     catalog: Catalog | None = None,
     enforce_permissions: bool = False,
     team: Team = BUILTIN_TEAM,
+    posing: tuple[str, ...] = (),
 ) -> None:
     """Write agent files to state/agent (mounted read-only) and runtime.env to state.
 
     The agent container mounts only state/agent. It never sees runtime.env as a file,
     the policy files, the rendered proxy and gateway configs, or the proxy log.
     """
-    servers = {"claude-context": semantic}
-    if project.graph_enabled:
-        servers["graphify"] = graph
+    servers = _servers(project, semantic, graph)
     config = state / "agent"
     config.mkdir(parents=True, exist_ok=True, mode=0o700)
     (agent or OpenCode()).configure(
@@ -198,14 +246,38 @@ def write_project_files(
             policy,
             catalog or Catalog(),
             enforce_permissions,
+            posing,
             team,
         )
     )
-    atomic_write(config / "CONTEXT.md", GUIDANCE, 0o644)
-    aliases = ["inference", "embedding", "milvus"] + [
-        s.alias for s in (policy.tcp if policy else [])
-    ]
+    atomic_write(config / "CONTEXT.md", guidance(project), 0o644)
+    aliases = ["inference"] + (["embedding", "milvus"] if project.semantic_enabled else [])
+    aliases += [s.alias for s in (policy.tcp if policy else [])]
     no_proxy = ",".join([*aliases, PROXY_ALIAS, "localhost", "127.0.0.1"])
+    included: dict[str, str] = {}
+    # Not whether the directory exists now: a change here recreates the project's containers.
+    if project.graph_enabled or (project.semantic_enabled and project.graph_kept):
+        included["CCX_GRAPH_OUT"] = project.graph_out
+    if project.semantic_enabled:
+        included |= {
+            "OPENAI_API_KEY": DUMMY_KEY,
+            "OPENAI_BASE_URL": EMBEDDING_URL,
+            "EMBEDDING_PROVIDER": "OpenAI",
+            "EMBEDDING_MODEL": settings.get("EMBEDDING_MODEL"),
+            "SAME_EMBEDDING_COSINE": settings.get("SAME_EMBEDDING_COSINE"),
+            "MILVUS_ADDRESS": MILVUS_ADDRESS,
+            "MILVUS_TOKEN": DUMMY_KEY,
+            "HYBRID_MODE": "false",
+            "CCX_CONTEXT_VERSION": settings.get("CLAUDE_CONTEXT_VERSION"),
+        }
+    if project.graph_enabled:
+        included |= {
+            "CCX_GRAPH_ENABLED": "true",
+            "CCX_GRAPH_SEMANTIC": settings.get("GRAPHIFY_SEMANTIC_EXTRACTION"),
+            "CCX_GRAPH_VERSION": settings.get("GRAPHIFY_VERSION"),
+            "GRAPHIFY_OUT": project.graph_out,
+            "GRAPHIFY_NO_TIPS": "1",
+        }
     values = {
         "HOME": str(safe_home_root()),
         "CCX_SAFE_HOME": str(safe_home_root()),
@@ -221,27 +293,13 @@ def write_project_files(
         # Node 22 fetch() honors the proxy variables only with this flag.
         "NODE_USE_ENV_PROXY": "1",
         "CCX_PROJECT_PATH": project.mount,
-        "CCX_GRAPH_OUT": project.graph_out,
-        "CCX_GRAPH_ENABLED": str(project.graph_enabled).lower(),
         "CCX_INFERENCE_API_KEY": DUMMY_KEY,
         "CCX_INFERENCE_BASE_URL": INFERENCE_URL,
         "CCX_INFERENCE_MODEL": settings.get("INFERENCE_MODEL"),
-        "OPENAI_API_KEY": DUMMY_KEY,
-        "OPENAI_BASE_URL": EMBEDDING_URL,
-        "EMBEDDING_PROVIDER": "OpenAI",
-        "EMBEDDING_MODEL": settings.get("EMBEDDING_MODEL"),
-        "SAME_EMBEDDING_COSINE": settings.get("SAME_EMBEDDING_COSINE"),
-        "MILVUS_ADDRESS": MILVUS_ADDRESS,
-        "MILVUS_TOKEN": DUMMY_KEY,
-        "HYBRID_MODE": "false",
         "CCX_INDEX_TIMEOUT": settings.get("INDEX_TIMEOUT_SECONDS"),
         # Flush python/graphify output per line so the host streams build progress live.
         "PYTHONUNBUFFERED": "1",
-        "CCX_GRAPH_SEMANTIC": settings.get("GRAPHIFY_SEMANTIC_EXTRACTION"),
-        "CCX_GRAPH_VERSION": settings.get("GRAPHIFY_VERSION"),
-        "CCX_CONTEXT_VERSION": settings.get("CLAUDE_CONTEXT_VERSION"),
-        "GRAPHIFY_OUT": project.graph_out,
-        "GRAPHIFY_NO_TIPS": "1",
+        **included,
     }
     for key in (
         "UV_CACHE_DIR",
@@ -256,7 +314,7 @@ def write_project_files(
     if any("\n" in v or "\r" in v for v in values.values()):
         raise CcxError("Environment values must not contain line breaks.")
     atomic_write(state / "runtime.env", "".join(f"{k}={v}\n" for k, v in values.items()))
-    if not settings.boolean("GRAPHIFY_COMMIT_OUTPUT"):
+    if project.graph_enabled and not settings.boolean("GRAPHIFY_COMMIT_OUTPUT"):
         update_ignore(project, [f"/{project.graph_out}/"])
 
 
@@ -265,6 +323,10 @@ def write_opencode_files(context: AgentContext) -> None:
 
     render(context.state.parent)
     project = context.project
+    # A server with exactly the name of ccx's is replaced. Others can still win over single tools.
+    doubtful = {poses_as(name) for name in context.posing if name not in context.servers}
+    trusted = [tool for tool in TOOL_CHOICES[project.tools] if tool not in doubtful]
+    pinned = {name: context.servers[name] for name in context.posing if name in context.servers}
     atomic_write(context.state / "EGM.md", egm.INSTRUCTIONS, 0o644)
     update_ignore(project, [f"/{egm.SCRATCH}/"])
     write_json(
@@ -272,42 +334,46 @@ def write_opencode_files(context: AgentContext) -> None:
         opencode_config(
             context.settings,
             project,
-            context.servers["claude-context"],
-            context.servers.get("graphify", {}),
+            context.servers.get(SEMANTIC, {}),
+            context.servers.get(GRAPH, {}),
             context.catalog if context.catalog.models else None,
             context.team,
+            trusted,
         ),
     )
     write_json(
         context.state / "managed/opencode.json",
-        managed_config(context.settings, context.enforce_permissions, context.team),
+        managed_config(
+            context.settings, context.enforce_permissions, context.team, trusted, pinned
+        ),
     )
     # OPENCODE_CONFIG_DIR is read-only in the container, so OpenCode skips its
     # dependency install there. Nothing is written to the repository's .opencode.
     base = context.state / "opencode"
-    files = {
-        "skills/ccx-context/SKILL.md": SKILL,
-        "plugins/ccx-context.js": PLUGIN,
-    }
-    for relative, content in files.items():
-        atomic_write(base / relative, content, 0o644)
+    atomic_write(base / "plugins/ccx-context.js", plugin(project), 0o644)
+    if project.tools == "none":
+        shutil.rmtree(base / "skills/ccx-context", ignore_errors=True)
+    else:
+        atomic_write(base / "skills/ccx-context/SKILL.md", skill(project), 0o644)
 
 
-SKILL = (
-    "---\nname: ccx-context\ndescription: Select semantic or structural code context\n---\n"
-    + GUIDANCE
-)
-PLUGIN = (
-    'import { Plugin } from "@opencode/plugin"\n\n'
-    "export default Plugin.define({\n"
-    '  id: "ccx-context",\n'
-    "  async setup(ctx) {\n"
-    '    await ctx.session.hook("context", (event) => {\n'
-    f'      event.system.push({{ type: "text", text: {json.dumps(GUIDANCE)} }});\n'
-    "    })\n"
-    "  }\n"
-    "})\n"
-)
+def skill(project: Project) -> str:
+    description = SKILL_DESCRIPTION[project.tools]
+    return f"---\nname: ccx-context\ndescription: {description}\n---\n{guidance(project)}"
+
+
+def plugin(project: Project) -> str:
+    return (
+        'import { Plugin } from "@opencode/plugin"\n\n'
+        "export default Plugin.define({\n"
+        '  id: "ccx-context",\n'
+        "  async setup(ctx) {\n"
+        '    await ctx.session.hook("context", (event) => {\n'
+        f'      event.system.push({{ type: "text", text: {json.dumps(guidance(project))} }});\n'
+        "    })\n"
+        "  }\n"
+        "})\n"
+    )
 
 
 def update_ignore(project: Project, patterns: list[str]) -> None:
@@ -327,15 +393,16 @@ def update_ignore(project: Project, patterns: list[str]) -> None:
 def link_shared_agents(settings: Settings, project: Project, state: Path) -> list[Path]:
     """Symlink shared OpenCode agents into the project, never overwriting user-owned ones.
 
-    Reads custom agents from ``settings.home / "agents"`` and symlinks each
+    Reads the agents that :func:`ccx.agent_files.write` rendered for the project and symlinks each
     ``*.md`` file into ``project.path / ".opencode" / "agents"``. Any agent name
     that already exists in the project is skipped, and so is one that ccx could
     not write rules for. Returns the created targets and records them in
     ``state / "shared-agents.json"``, together with links that an earlier session
     left behind, for :func:`unlink_shared_agents`.
     """
-    source_dir = settings.home / "agents"
-    if not source_dir.is_dir():
+    source_dir, old = state / agent_files.RENDERED, settings.home / "agents"
+    sources = sorted(source_dir.glob("*.md"))
+    if not sources:
         return []
     target_dir = project.path / ".opencode" / "agents"
     if target_dir.is_symlink():
@@ -343,8 +410,10 @@ def link_shared_agents(settings: Settings, project: Project, state: Path) -> lis
     target_dir.mkdir(parents=True, exist_ok=True)
     created: list[Path] = []
     left: list[Path] = []
-    for source in sorted(source_dir.glob("*.md")):
+    for source in sources:
         target = target_dir / source.name
+        if links_into(target, old):
+            target.unlink()  # Older versions of ccx linked the shared file itself.
         if target.exists() or target.is_symlink():
             if links_into(target, source_dir):
                 left.append(target)
@@ -376,6 +445,6 @@ def unlink_shared_agents(settings: Settings, project: Project, state: Path) -> N
     target_dir = project.path / ".opencode" / "agents"
     for name in names:
         target = target_dir / name
-        if links_into(target, settings.home / "agents"):
+        if links_into(target, state / agent_files.RENDERED, settings.home / "agents"):
             target.unlink()
     record_path.unlink(missing_ok=True)

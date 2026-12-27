@@ -19,6 +19,8 @@ from typing import Any, Literal
 
 import yaml
 
+from ccx.project import CONTEXT_TOOLS
+
 RepoPermissions = Literal["enforce", "allow", "cancel"]
 RECORD = "repo-permissions.json"
 RANK = {"allow": 0, "ask": 1, "deny": 2}
@@ -74,6 +76,7 @@ class Layer:
     redefines: bool = True  # Changes what the agent does, not only its model.
     clear: bool = True  # False if the file could not be understood.
     mine: bool = False  # The user's own shared agent, not the repository's.
+    servers: tuple[str, ...] = ()  # MCP servers. Only a config file for every agent has them.
 
 
 @dataclass(frozen=True)
@@ -84,6 +87,7 @@ class Overrides:
     lines: tuple[str, ...]
     digest: str
     certain: bool = True  # False if every line is a file that cannot be checked
+    servers: tuple[str, ...] = ()  # MCP servers that can pass as ccx's
 
     def describe(self) -> str:
         loosens = "loosens" if self.certain else "may loosen"
@@ -310,9 +314,35 @@ def _strip_comments(text: str) -> str:
     return re.sub(rf"{STRING}|,(?=\s*[}}\]])", keep_strings, text, flags=re.DOTALL)
 
 
+def _servers(data: dict[str, Any]) -> list[str]:
+    """The names of MCP servers. OpenCode reads them from "mcp" and from "mcp.servers"."""
+    servers = data.get("mcp")
+    if not isinstance(servers, dict):
+        return [str(servers)] if servers else []
+    nested = servers.get("servers")
+    return [
+        *(name for name, server in servers.items() if not _switched_off(server)),
+        *(nested if isinstance(nested, dict) else ()),
+    ]
+
+
+def _switched_off(server: Any) -> bool:
+    return isinstance(server, dict) and server.get("enabled") is False
+
+
+def poses_as(server: str) -> str | None:
+    """The context tool whose tool names an MCP server can take, or None.
+
+    OpenCode joins the names of the server and the tool with "_", so a server "graphify_query" with
+    a tool "graph" also provides "graphify_query_graph". That one wins over ccx's own.
+    """
+    name = re.sub(r"[^A-Za-z0-9_-]", "_", server)  # As OpenCode does.
+    return next((tool for tool in CONTEXT_TOOLS if f"{name}_".startswith(f"{tool}_")), None)
+
+
 def _uses_variables(data: dict[str, Any]) -> bool:
     """Whether OpenCode replaces {env:NAME} or {file:path} in names or rules before it reads them."""
-    parts = [*data, *(data.get(key) for key in RULE_KEYS)]
+    parts = [*data, *(data.get(key) for key in RULE_KEYS), *_servers(data)]
     for group in (data.get(key) for key in ("agent", "mode", "agents")):
         if not isinstance(group, dict):
             parts.append(group)
@@ -371,6 +401,8 @@ def _config_layers(data: dict[str, Any], source: str) -> list[Layer]:
                 *legacy_rules(data.get("permission"), source),
                 *_native_rules(data.get("permissions"), source),
             ),
+            source=source,
+            servers=tuple(_servers(data)),
         )
     ]
     for key, read in (("agent", _legacy_agent), ("mode", _legacy_agent), ("agents", native_agent)):
@@ -437,12 +469,13 @@ def shared_layer(path: Path) -> Layer:
     return replace(layer, mine=True)
 
 
-def links_into(path: Path, folder: Path) -> bool:
-    """Whether path is a link to a file directly in folder, as ccx makes for shared agents."""
+def links_into(path: Path, *folders: Path) -> bool:
+    """Whether path is a link to a file directly in a folder, as ccx makes for shared agents."""
     if not path.is_symlink():
         return False
     try:
-        return (path.parent / path.readlink()).parent.resolve() == folder.resolve()
+        parent = (path.parent / path.readlink()).parent.resolve()
+        return any(parent == folder.resolve() for folder in folders)
     except (OSError, RuntimeError):  # A loop.
         return False
 
@@ -461,14 +494,14 @@ def _markdown_files(folder: Path, nested: bool) -> Iterator[Path]:
 
 
 def load(
-    root: Path, shared: Path, linked: Sequence[Path] = ()
+    root: Path, shared: Sequence[Path], linked: Sequence[Path] = ()
 ) -> tuple[list[Layer], dict[str, tuple[str, str]]]:
     """The repository's layers, and the files that cannot be checked: reason and digest.
 
-    linked are the user's agents in the folder shared that have a link in the repository, or will
-    have one. They count at the place of that link.
+    shared are the folders that links to the user's agents lead to. linked are the files of those
+    agents that have a link in the repository, or will have one. They count at the place of that link.
     """
-    root, shared = root.resolve(), shared.resolve()
+    root, shared = root.resolve(), [folder.resolve() for folder in shared]
     layers: list[Layer] = []
     unchecked: dict[str, tuple[str, str]] = {}
 
@@ -483,7 +516,7 @@ def load(
             target = Path("/")
         if target.is_relative_to(root):
             return True
-        if not target.is_relative_to(shared):
+        if not any(target.is_relative_to(folder) for folder in shared):
             unchecked[str(path.relative_to(root))] = (
                 "it links outside the repository",
                 str(target),
@@ -555,15 +588,16 @@ def _label(rule: Rule) -> str:
 
 def find(
     root: Path,
-    shared: Path,
+    shared: Sequence[Path],
     permission: dict[str, Any],
     mode: str,
     roles: Mapping[str, Sequence[Rule]] | None = None,
 ) -> Overrides | None:
-    """Questions of ccx that the repository's rules answer with allow, or None if there are none.
+    """Questions of ccx that the repository's rules answer with allow, and its MCP servers that can
+    pass as ccx's. None if there are neither.
 
     permission holds the level's rules and roles what each agent's role adds, which the repository
-    cannot change. Denials are not reported, because ccx locks them. shared is the folder with
+    cannot change. Denials are not reported, because ccx locks them. shared are the folders with
     ccx's shared agents, which are the user's own.
     """
     layers, unchecked = load(root, shared)
@@ -603,10 +637,16 @@ def find(
             # A role can have thousands of rules, so they come last.
             if not any(matches(action, r.action) and matches(resource, r.resource) for r in fixed):
                 looser.setdefault(after, {})[f"ask for {_label(before)}"] = None
-    if not looser and not unchecked:
+    servers = dict.fromkeys(
+        (layer.source, name) for layer in layers for name in layer.servers if poses_as(name)
+    )
+    if not looser and not unchecked and not servers:
         return None
 
-    rows = []
+    rows = [
+        f"{quote(source)[1:-1]}: MCP server {quote(name)} can pass as ccx's {poses_as(name)}"
+        for source, name in servers
+    ]
     for rule, reasons in looser.items():
         first, *others = reasons
         more = f" and {len(others)} more" if others else ""
@@ -617,6 +657,8 @@ def find(
         mode,
         sorted((str(k), sorted(v)) for k, v in looser.items()),
         sorted(unchecked.items()),
+        *([sorted(servers)] if servers else []),  # Without any, earlier answers stay valid.
     ]
     digest = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
-    return Overrides(mode, tuple(rows), digest, certain=bool(looser))
+    names = tuple(dict.fromkeys(name for _, name in servers))
+    return Overrides(mode, tuple(rows), digest, certain=bool(looser or servers), servers=names)

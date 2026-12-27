@@ -40,9 +40,18 @@ dev = [
   "jsonschema>=4,<5",
   "ty>=0.0.90",
 ]
+# What the container image installs, by context tool (ccx open --tools). scripts/lock.sh exports
+# one requirements file for each choice.
+runtime = ["filelock>=3.16,<4"]
+claude-context = [
+  "anyio>=4,<5", "grpcio>=1.84.0", "mcp>=1.26,<2",
+  "pymilvus==2.5.18", "milvus-lite==2.5.1", "setuptools==80.9.0",
+]
+graphify = ["graphifyy[all]==0.9.83"]
 integration = [
-  "graphifyy[all]==0.9.83", "pymilvus==2.5.18", "milvus-lite==2.5.1",
-  "setuptools==80.9.0",
+  { include-group = "runtime" },
+  { include-group = "claude-context" },
+  { include-group = "graphify" },
 ]
 
 [tool.hatch.build.targets.wheel]

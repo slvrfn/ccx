@@ -11,14 +11,64 @@ Host state is in `CCX_HOME`, defaulting to `~/.code-context-cli`. Each project
 gets a path-derived slug, a Docker container, a named HOME volume, and a state
 directory. Repository source is the only writable host bind mount in the agent
 container. Generated agent configuration (`projects/<slug>/agent/`) is mounted
-read-only at `/ccx-config`, and the shared agent definitions (`$CCX_HOME/agents/`)
-are mounted read-only at their host path so that links to them resolve. The Docker socket is never mounted in any container.
+read-only at `/ccx-config`, and the project's agent definitions
+(`projects/<slug>/rendered-agents/`) are mounted read-only at their host path so that links to them
+resolve. The Docker socket is never mounted in any container.
 
 The source path is resolved before slug generation. Symlink aliases therefore
 refer to one project. Relocating a repository changes its identity. The container
 mount is `/workspace/<slug>`, which is also the Claude Context collection key
 input. The collection naming algorithm is version-specific and isolated in
 `collection_name` in `src/ccx/project.py`.
+
+## Context tools
+
+`project.json` records whether a project includes Claude Context (`semantic_enabled`) and Graphify
+(`graph_enabled`). `Project.tools` is the choice as `ccx open --tools` names it, and `TOOL_CHOICES` in
+`project.py` maps each choice to its tools. A record without `semantic_enabled` is from an older ccx
+and includes Claude Context. A project without a record has never been asked.
+
+| Part | Depends on the choice |
+| --- | --- |
+| Image | `CCX_TOOLS` in the Dockerfile; one image tag for each choice |
+| Platform, Milvus database, embedding and Milvus routes, `context-net` | Only with Claude Context |
+| `EMBEDDING_*` and Milvus settings | Checked by `Settings.validate_semantic`, only with Claude Context |
+| `runtime.env`, MCP servers, `.gitignore` entry | Only for included tools |
+| `CONTEXT.md`, `ccx-context` skill and plugin, agents | Text for included tools only; no skill without tools |
+| Egress policy, container flags, credentials, inference route | The same for every choice |
+| Permission rules | The same, except that every call to the name of an absent tool asks |
+
+The permission rules name both tools for every choice. They are rules, not instructions: a repository
+can add its own MCP server called `graphify`, and without ccx's server that name deserves no trust.
+Gateway aliases and ports of absent tools stay reserved, so an overlay cannot take them before the
+tool is added.
+
+`project.json` always describes the containers that run. `ccx open` therefore saves a changed choice
+only after `Docker.ensure`. A new project is saved first, so that `ccx close` works after a partial start.
+
+`CCX_GRAPH_OUT` tells the semantic index to leave out a graph that Graphify left. It depends on
+`Project.graph_kept`, not on whether the directory exists: `runtime.env` is part of the stack hash, so
+the next open after a deletion would recreate the containers and end other sessions. The value is
+decided at the first open without Graphify and stays, also after `ccx clear-graph`.
+
+ccx's own source, including both adapters, is in every image. The tools and their packages are not.
+
+**Agents.** `agent_files.py` renders the user's agents for each project. Sections such as
+`{{ccx:graphify}}...{{ccx:end}}` keep the text about a tool in the prompt that it belongs to. A file in
+`projects/<slug>/agents/` replaces the shared one. The repository's own agent with the same name wins
+over both. ccx reads rules from the source files, so sections are not allowed in the header.
+
+**Removal.** `ccx open` asks about the data first, then starts the containers without the tool, and
+deletes last. By then nothing can write to the data, and an earlier error loses nothing. `clear-index`
+and `clear-graph` use the same code for an absent tool. They hold `operation.lock` and read the choice
+again, so no open can add the tool meanwhile. The graph is
+deleted on the host after the ownership check. `LocalMilvusProvisioner.drop_index` drops the
+collection as `root`, and `runtime/forget_index.py` deletes Claude Context's snapshot from the HOME
+volume in a container without a network. Otherwise, adding the tool again would look for changes
+against vectors that are gone. ccx builds that container's image before it deletes anything. From the
+drop until the snapshot is gone, `index-dropped.json` is in the project's state. While it exists, every
+refresh is a full build and `ccx open` does not compare the embedding model. A remote provisioner may implement `drop_index`; without it, ccx keeps
+the index and says so. A failed deletion does not bring the tool back; ccx prints the command to retry.
 
 ## Synchronization
 
@@ -203,6 +253,13 @@ a looser repository rule it builds commands that both match, and evaluates them 
 without the repository. It runs on the host, so the repository's plugins do not run before
 the user has decided.
 
+It also reports MCP servers that can pass as a context tool. OpenCode 2.6.7 reads them from `mcp` and
+`mcp.servers`, replaces characters other than letters, digits, `_` and `-` with `_`, and joins the names
+of server and tool with `_`. A repository's entry replaces ccx's entry with the same name; a managed one
+replaces the repository's completely, including its environment. So `enforce` adds ccx's server to the
+managed settings. That does not help against a server `graphify_query` with a tool `graph`, which wins
+over ccx's `graphify_query_graph`; then every call of that tool asks.
+
 `enforce` writes the level's questions as OpenCode *policies* into the managed settings. Managed
 policies outrank all others, apply after agent rules and permission plugins, and can only tighten,
 so a repository's stricter rules survive. Loading ccx's rules last would undo those. OpenCode does
@@ -270,11 +327,13 @@ then installs that exact official OpenCode npm release in Debian with Python 3.1
 and Node 22. It asserts the executable's version after installation. This is not
 a byte-for-byte reuse of the official image's musl executable.
 
-The image installs the Python packages that `uv.lock` pins for ccx and its `integration`
-group, so the integration tests run the same versions. `scripts/lock.sh` exports them
-with hashes to `requirements-container.txt`, because the image is built from the installed
-ccx package, which does not contain `uv.lock`. `scripts/check-pins.py` fails if the export
-has a version that is not in `uv.lock`, or lacks a direct dependency.
+The image installs Python packages that `uv.lock` pins, so the integration tests run the same
+versions. The groups `runtime`, `claude-context` and `graphify` in `pyproject.toml` say what each
+[context tool](#context-tools) needs; `integration` combines them. `scripts/lock.sh` exports
+one file with hashes for each choice, because the image is built from the installed ccx package, which
+does not contain `uv.lock`. `requirements-container.txt` is the one for both tools.
+`scripts/check-pins.py` fails if an export has a version that is not in `uv.lock`, lacks a direct
+dependency, or contains an absent tool.
 Node dependencies use `npm ci` and `package-lock.json`. The project base-image
 tags are pinned to versions; the proxy and gateway images are pinned by digest. For production supply-chain hardening, resolve and
 approve multi-architecture image digests in your registry and scan all dependency
@@ -348,8 +407,8 @@ running stack in `projects/<slug>/stack.json`. The hashed inputs are the ccx
 runtime image tag (content-addressed), `runtime.env`, the rendered squid proxy
 configs, the rendered nginx gateway config, gateway aliases, `SIDECAR_MODE`,
 the resource limits (`CCX_MEMORY`, `CCX_CPUS`, `CCX_PIDS_LIMIT`), git hook
-protection and the computed read-only `.git` mounts, the shared `agents/`
-directory contents, the proxy log settings, the digest-pinned egress proxy and
+protection and the computed read-only `.git` mounts, the project's
+`rendered-agents/` contents, the proxy log settings, the digest-pinned egress proxy and
 gateway images (`CCX_PROXY_IMAGE`, `CCX_GATEWAY_IMAGE`), and the project path
 and mount.
 

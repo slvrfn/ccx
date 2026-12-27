@@ -11,14 +11,14 @@ WORK="$(mktemp -d)"
 cp -R -- "$1" "$WORK/source"
 cp -R -- "$1" "$WORK/restore"
 echo "Smoke-test fixtures: $WORK"
-ccx open "$WORK/source" --no-interactive --rebuild
+ccx open "$WORK/source" --tools both --no-interactive --rebuild
 ccx status "$WORK/source"
 ccx search "$WORK/source" "main entry point"
 ccx graph-status "$WORK/source"
 printf '\n# ccx smoke edit\n' >> "$WORK/source/ccx_smoke.py"
 ccx reindex "$WORK/source"
 ccx export "$WORK/source" "$WORK/context.zip"
-ccx open "$WORK/restore" --prepare-only --no-interactive
+ccx open "$WORK/restore" --tools both --prepare-only --no-interactive
 ccx import "$WORK/restore" "$WORK/context.zip" --yes
 ccx search "$WORK/restore" "main entry point"
 ccx reindex "$WORK/restore"
@@ -64,5 +64,46 @@ grep -E '^[^ ]+ deny example\.com 443 default$' "$LOG_DIR/access.log"
 CCX_PROXY_LOG=on ccx policy denied "$WORK/source" | grep -q 'example.com:443'
 # Back to the default.
 ccx open "$WORK/source" --prepare-only --no-interactive
+
+# One project with every choice of context tools. Removing a tool and its data and adding it again
+# must build a new index.
+PLAIN="$WORK/plain"
+cp -R -- "$1" "$PLAIN"
+# Prints what the project's container has of each tool.
+installed() {
+  docker exec "$(container_of "$PLAIN")" sh -c '
+    command -v graphify >/dev/null && echo graphify
+    ls /opt/ccx/node_modules/@zilliz >/dev/null 2>&1 && echo claude-context
+    python -c "import pymilvus" 2>/dev/null && echo pymilvus
+    true' | tr '\n' ' '
+}
+expect() {
+  ccx open "$PLAIN" --tools "$1" --no-interactive
+  [[ "$(installed)" == "$2" ]] || { echo "--tools $1 installed: $(installed)"; exit 1; }
+  ccx verify "$PLAIN"
+}
+expect none ""
+expect graphify "graphify "
+expect claude-context "claude-context pymilvus "
+expect both "graphify claude-context pymilvus "
+ccx search "$PLAIN" "main entry point"
+# Deleting a graph that Graphify left must not recreate the containers at the next open.
+expect claude-context "claude-context pymilvus "
+id_of() { docker inspect --format '{{.Id}}' "$(container_of "$PLAIN")"; }
+BEFORE="$(id_of)"
+ccx clear-graph "$PLAIN" --yes
+expect claude-context "claude-context pymilvus "
+[[ "$(id_of)" == "$BEFORE" ]] || { echo 'Deleting the graph recreated the containers'; exit 1; }
+expect none ""
+ccx clear-index "$PLAIN" --yes
+expect both "graphify claude-context pymilvus "
+ccx search "$PLAIN" "main entry point"
+# A deletion that stopped halfway: the next index is a new one.
+expect none ""
+DROPPED="$CCX_HOME_DIR/projects/$(slug_of "$PLAIN")/index-dropped.json"
+echo '{}' > "$DROPPED"
+expect both "graphify claude-context pymilvus "
+ccx search "$PLAIN" "main entry point"
+[[ ! -e "$DROPPED" ]] || { echo 'The index was not rebuilt'; exit 1; }
 echo "Smoke workflow completed. Inspect results, then remove fixtures/containers deliberately: $WORK"
 

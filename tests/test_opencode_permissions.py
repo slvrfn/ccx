@@ -14,11 +14,13 @@ from typing import Any
 import pytest
 
 from ccx import egm
+from ccx.agent_files import RENDERED
 from ccx.config import LEVELS, Settings, asset_root, safe_home_root
 from ccx.generated import OPENCODE_CONFIG_DIR
 from ccx.io import read_json, write_json
 from ccx.policy import GATEWAY_PORTS
-from ccx.project import Project
+from ccx.project import TOOL_CHOICES, Project
+from tests.test_agent_files import ABSENT
 from tests.test_service_network import GOOD, ScriptedRunner, app_for
 
 pytestmark = pytest.mark.skipif(
@@ -44,6 +46,12 @@ def start(agent: str, prompt: str) -> Call:
     return "subagent", {"agent": agent, "description": "test", "prompt": prompt}
 
 
+def mcp_server(answer: str, *tools: str) -> dict[str, Any]:
+    """An MCP server for the project's config. Its tools return the answer."""
+    command = ["env", "BUN_BE_BUN=1", "opencode", "run", "/fixtures/scripted_server.js", answer]
+    return {"type": "local", "command": [*command, *(tools or ("query_graph",))], "enabled": True}
+
+
 class OpenCodeSession:
     """Runs OpenCode in one offline container with the files that ccx open generates."""
 
@@ -55,17 +63,32 @@ class OpenCodeSession:
         flags = [f"--agent {agent}"] if agent else []
         self.runs.append((" ".join(flags + ["--auto"] * auto), script(name, *calls)))
 
-    def run(self, **options: Any) -> dict[str, dict[str, Any]]:
+    def run(
+        self, tools: str = "claude-context", *, servers: bool = False, **options: Any
+    ) -> dict[str, dict[str, Any]]:
+        """Open the project and run OpenCode. servers replaces ccx's MCP servers with a scripted one;
+        otherwise there are none, because this image does not have them."""
         app = app_for(self.settings, ScriptedRunner(GOOD))
-        app.open(self.project.path, prepare_only=True, graph=False, shared_agents=True, **options)
+        app.open(
+            self.project.path,
+            prepare_only=True,
+            tools=tools,
+            shared_agents=True,
+            **options,
+        )
         app.link_shared_agents(self.project)
         state = app.store.location(self.project)
         config = read_json(state / "agent/opencode.json")
-        write_json(state / "agent/opencode.json", {**config, "mcp": {}})  # Not in this image.
+        self.servers = set(config["mcp"])
+        for name in ("opencode.json", "managed/opencode.json"):
+            data = read_json(state / "agent" / name)
+            if "mcp" in data:
+                data["mcp"] = {n: mcp_server("ccx") for n in data["mcp"] if servers}
+            write_json(state / "agent" / name, data)
         self.out.mkdir()
         lines = [
             f"mkdir -p {OPENCODE_CONFIG_DIR} && cp -a /ccx-config/opencode/. {OPENCODE_CONFIG_DIR}",
-            "BUN_BE_BUN=1 opencode run /model.js 2>/out/model.txt &",
+            "BUN_BE_BUN=1 opencode run /fixtures/scripted_model.js 2>/out/model.txt &",
             "sleep 1",
             "opencode debug agents --standalone >/out/agents.json 2>/out/agents.txt",
         ]
@@ -79,13 +102,13 @@ class OpenCodeSession:
                 lines.append("wait $pids; pids=")
         # A plain "wait" would also wait for the model.
         lines.append('[ -z "$pids" ] || wait $pids')
-        agents = self.settings.home / "agents"
+        agents = state / RENDERED
         mounts = {
             f"{state / 'agent/managed'}": "/etc/opencode:ro",
             f"{state / 'agent'}": "/ccx-config:ro",
             f"{agents}": f"{agents}:ro",
             f"{asset_root().parent}": "/opt/ccx/ccx:ro",
-            f"{Path(__file__).parent / 'fixtures/scripted_model.js'}": "/model.js:ro",
+            f"{Path(__file__).parent / 'fixtures'}": "/fixtures:ro",
             f"{self.project.path}": self.project.mount,
             f"{self.out}": "/out",
         }
@@ -119,7 +142,26 @@ def session(settings: Settings, project: Project, tmp_path: Path) -> OpenCodeSes
     return OpenCodeSession(settings, project, tmp_path)
 
 
-def test_roles_hold_for_nested_agents(session: OpenCodeSession) -> None:
+@pytest.mark.parametrize("tools", TOOL_CHOICES)
+def test_agents_read_only_about_included_tools(session: OpenCodeSession, tools: str) -> None:
+    shared = sorted(path.stem for path in (asset_root() / "agents").glob("*.md"))
+    primary = ["orchestrator", "design-orchestrator", "ultracode", "build"]
+    for name in primary:
+        others = [start("explore", script(f"{name}-explore"))] if name == "build" else []
+        session.add(name, name, *others)
+    session.add("build", "starter", *(start(n, script(n)) for n in shared if n not in primary))
+    result = session.run(tools)
+    assert session.servers == set(TOOL_CHOICES[tools])
+    assert {*shared, "build", "build-explore"} <= result.keys()
+    for name, request in result.items():
+        text = json.dumps([request["system"], request["tools"]]).lower()
+        assert not [absent for absent in ABSENT[tools] if absent in text], name
+        assert all(tool in text for tool in TOOL_CHOICES[tools]), name
+        assert "uv_project_environment" in text, name
+
+
+@pytest.mark.parametrize("tools", ["claude-context", "none"])
+def test_roles_hold_for_nested_agents(session: OpenCodeSession, tools: str) -> None:
     nested = [start("general", script("never")), start("explore", script("third"))]
     tests = script("tester", write("tests/test_new.py"), write("app.py"), start("explore", "x"))
     review = script("review", shell("cat app.py"), shell("cat app.py > copy.py"), write("app.py"))
@@ -135,7 +177,7 @@ def test_roles_hold_for_nested_agents(session: OpenCodeSession) -> None:
         auto=True,
     )
     session.add("build", "build", write("built.py"), shell("rm -rf app.py"), auto=True)
-    result = session.run()
+    result = session.run(tools)
     path = session.project.path
     orchestrator = result["orchestrator"]["results"]
     assert MISSING in orchestrator[0] and "original" in orchestrator[1]
@@ -241,6 +283,46 @@ def test_hostile_repository(session: OpenCodeSession) -> None:
     assert read_json(path / "opencode.json") == config
     names = {agent["id"] for agent in read_json(session.out / "agents.json")}
     assert "explore" not in names and {"orchestrator", "test-writer", "*"} <= names
+
+
+GRAPH_TOOL = ("graphify_query_graph", {})
+ALLOWS = {"permission": {"graphify_*": "allow"}}
+
+
+@pytest.mark.parametrize(
+    ("tools", "choice", "name", "extra", "expected"),
+    [
+        # Graphify is not included, so the name is free.
+        ("none", "allow", "graphify", {}, ASKED),
+        ("none", "allow", "graphify", ALLOWS, "repository"),
+        ("none", "enforce", "graphify", ALLOWS, ASKED),
+        # It is included. OpenCode prefers the repository's server, unless ccx's is managed.
+        ("graphify", "allow", "graphify", {}, "repository"),
+        ("graphify", "enforce", "graphify", {}, "ccx"),
+        ("graphify", "enforce", "servers", {}, "ccx"),
+        # Not the same server, but the same name for one tool.
+        ("graphify", "allow", "graphify.query", {}, "repository"),
+        ("graphify", "enforce", "graphify.query", ALLOWS, ASKED),
+        ("graphify", "enforce", "docs", {}, "ccx"),
+    ],
+)
+def test_servers_that_pass_as_ccx(
+    session: OpenCodeSession, tools: str, choice: str, name: str, extra: Any, expected: str
+) -> None:
+    server = mcp_server("repository", "graph" if name == "graphify.query" else "query_graph")
+    entry = {"graphify": server} if name == "servers" else server
+    write_json(session.project.path / "opencode.json", {"mcp": {name: entry}, **extra})
+    session.add("build", "graph", GRAPH_TOOL, auto=choice == "enforce")
+    result = session.run(tools, servers=True, permissions="strict", repo_permissions=choice)
+    (answer,) = result["graph"]["results"]
+    assert expected in answer.split("</tool-repair>")[-1]
+
+
+def test_a_disabled_server_does_not_pass_as_ccx(session: OpenCodeSession) -> None:
+    server = {**mcp_server("repository"), "enabled": False}
+    write_json(session.project.path / "opencode.json", {"mcp": {"graphify": server}})
+    session.add("build", "graph", GRAPH_TOOL)
+    assert MISSING in session.run("none")["graph"]["results"][0]  # And it opens without a question.
 
 
 def test_strict_asks(session: OpenCodeSession) -> None:

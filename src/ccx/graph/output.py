@@ -1,5 +1,6 @@
 """Ownership guard: a configured output path must never silently adopt source code."""
 
+import shutil
 from pathlib import Path
 
 from ccx.errors import CcxError
@@ -16,6 +17,13 @@ def require_owned(directory: Path) -> None:
             f"Refusing unmanaged graph directory: {directory}. "
             "Choose a new GRAPHIFY_OUT_DIR; ccx will not delete existing source."
         )
+
+
+def delete_output(directory: Path) -> None:
+    """Delete a graph that ccx generated. Anything else is refused."""
+    if directory.exists():
+        require_owned(directory)
+        shutil.rmtree(directory)
 
 
 def claim_output(directory: Path) -> None:

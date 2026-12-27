@@ -15,8 +15,8 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
-from ccx import egm
-from ccx.config import LEVELS, asset_root, inputs
+from ccx import agent_files, egm
+from ccx.config import LEVELS, inputs
 from ccx.errors import CcxError
 from ccx.io import read_json, write_json
 from ccx.overrides import (
@@ -28,6 +28,7 @@ from ccx.overrides import (
     matches,
     native_agent,
     quote,
+    shared_layer,
 )
 from ccx.permissions import (
     AGENT_ROLES,
@@ -92,11 +93,12 @@ class Agent:
     mine: bool = False  # From the ccx home.
     changed: bool = False  # By the repository.
     custom: bool = False  # Neither ccx nor OpenCode knows what it is for.
+    local: bool = False  # From the ccx home, but only for this project.
 
     @property
     def shared(self) -> bool:
         """Whether its role applies to all projects."""
-        return self.mine and not self.changed
+        return self.mine and not self.changed and not self.local
 
     @property
     def digest(self) -> str:
@@ -109,16 +111,16 @@ def _linked(home: Path, project: Project, linking: bool) -> list[Path]:
     """The user's agents that are linked into the repository, or will be if linking.
 
     See generated.link_shared_agents. Links can exist already: another session may be open, or an
-    earlier one may have ended with an error.
+    earlier one may have ended with an error. Those that an older ccx made lead nowhere in the
+    container, unless linking replaces them.
     """
-    shipped, own = asset_root() / "agents", home / "agents"
-    # Before the first open, the shipped files are not in the ccx home yet.
-    files = {path.name: path for folder in (shipped, own) for path in sorted(folder.glob("*.md"))}
+    current, old = agent_files.folders(home, project)
     folder = project.path / ".opencode/agents"
     return [
         path
-        for name, path in files.items()
-        if links_into(folder / name, own) or (linking and not os.path.lexists(folder / name))
+        for name, path in agent_files.sources(home, project).items()
+        if links_into(folder / name, current)
+        or (linking and (not os.path.lexists(folder / name) or links_into(folder / name, old)))
     ]
 
 
@@ -128,7 +130,9 @@ def inventory(home: Path, project: Project, linking: bool) -> tuple[list[Agent],
     linking tells whether ccx will link the user's shared agents. ccx must not write rules for an
     agent that does not exist, because OpenCode would create it.
     """
-    layers, _ = load(project.path, home / "agents", _linked(home, project, linking))
+    linked, own = _linked(home, project, linking), agent_files.overrides(home, project)
+    layers, _ = load(project.path, agent_files.folders(home, project), linked)
+    local = {shared_layer(path).agent or "" for path in linked if path.name in own}
     found = {name: Agent(name, mode) for name, mode in BUILTIN_MODES.items()}
     # Its reviewers are not listed: OpenCode would create them from ccx's rules, even without the
     # guard plugin that holds them to a review.
@@ -157,6 +161,9 @@ def inventory(home: Path, project: Project, linking: bool) -> tuple[list[Agent],
             changed,
             changed or (name not in AGENT_ROLES if layer.mine else base.custom),
         )
+    for name in local & found.keys():
+        if found[name].mine and not found[name].changed:
+            found[name] = replace(found[name], local=True, source="yours, for this project")
     common = tuple(rule for layer in layers if layer.agent is None for rule in layer.rules)
     return list(found.values()), common
 

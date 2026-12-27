@@ -2,12 +2,23 @@
 
 import hashlib
 import re
+import shlex
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 from ccx.errors import CcxError
 from ccx.io import read_json, write_json
+
+SEMANTIC, GRAPH = CONTEXT_TOOLS = "claude-context", "graphify"
+# What a project can include, by the name that ccx open --tools takes.
+TOOL_CHOICES: dict[str, tuple[str, ...]] = {
+    "both": CONTEXT_TOOLS,
+    SEMANTIC: (SEMANTIC,),
+    GRAPH: (GRAPH,),
+    "none": (),
+}
+TOOL_PINS = {"GRAPHIFY_VERSION": GRAPH, "CLAUDE_CONTEXT_VERSION": SEMANTIC}
 
 
 def collection_name(path: str) -> str:
@@ -21,10 +32,13 @@ class Project:
     slug: str
     graph_enabled: bool = True
     graph_out: str = "graphify-out"
+    semantic_enabled: bool = True
+    # Graphify is not included, but graph_out may hold a graph that the index must leave out.
+    graph_kept: bool = False
 
     @classmethod
     def from_path(
-        cls, path: Path, graph_enabled: bool = True, graph_out: str = "graphify-out"
+        cls, path: Path, tools: str = "both", graph_out: str = "graphify-out"
     ) -> "Project":
         resolved = path.expanduser().resolve()
         if not resolved.is_dir():
@@ -33,7 +47,32 @@ class Project:
             raise CcxError("Docker bind paths cannot contain newlines or commas.")
         name = re.sub("[^a-z0-9-]+", "-", resolved.name.lower()).strip("-")[:40] or "repo"
         digest = hashlib.sha256(str(resolved).encode()).hexdigest()[:8]
-        return cls(resolved, f"{name}-{digest}", graph_enabled, graph_out)
+        included = TOOL_CHOICES[tools]
+        return cls(resolved, f"{name}-{digest}", GRAPH in included, graph_out, SEMANTIC in included)
+
+    @property
+    def tools(self) -> str:
+        """The included context tools, as a name in TOOL_CHOICES."""
+        if self.semantic_enabled:
+            return "both" if self.graph_enabled else SEMANTIC
+        return GRAPH if self.graph_enabled else "none"
+
+    def require(self, tool: str) -> None:
+        """Fail if the project does not include a tool that a command needs."""
+        if tool not in TOOL_CHOICES[self.tools]:
+            wanted = tool if self.tools == "none" else "both"
+            raise CcxError(
+                f"This project does not include {tool}. To add it, run ccx open "
+                f"{shlex.quote(str(self.path))} --tools {wanted}."
+            )
+
+    def require_any(self) -> None:
+        """Fail if there is nothing to index."""
+        if self.tools == "none":
+            raise CcxError(
+                "This project includes neither claude-context nor graphify, so there is nothing "
+                f"to index. To add them, run ccx open {shlex.quote(str(self.path))} --tools both."
+            )
 
     @property
     def mount(self) -> str:
@@ -118,4 +157,18 @@ class ProjectStore:
         if not candidate.is_file():
             raise CcxError("Project not registered. Run ccx open <path> first.")
         data: dict[str, Any] = read_json(candidate)
-        return Project(Path(data["path"]), data["slug"], data["graph_enabled"], data["graph_out"])
+        path, graph_out = Path(data["path"]), data["graph_out"]
+        return Project(
+            path,
+            data["slug"],
+            data["graph_enabled"],
+            graph_out,
+            data.get("semantic_enabled", True),  # Older projects always include it.
+            data.get("graph_kept", (path / graph_out).exists()),
+        )
+
+    def stored(self, project: Project) -> Project | None:
+        """The project as it was last opened, or None before the first open."""
+        if (self.location(project) / "project.json").is_file():
+            return self.resolve(project.slug)
+        return None

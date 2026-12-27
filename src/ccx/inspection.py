@@ -12,7 +12,6 @@ from ccx.project import ProjectStore
 
 def display(key: str, value: str) -> str:
     if key in (
-        "GRAPHIFY_ENABLED",
         "GRAPHIFY_COMMIT_OUTPUT",
         "GRAPHIFY_SEMANTIC_EXTRACTION",
     ) and value.lower() in ("true", "false"):
@@ -28,9 +27,12 @@ def display(key: str, value: str) -> str:
     return "[hidden]"
 
 
-def issue(home: Path) -> str:
+def issue(home: Path, semantic: bool = False) -> str:
+    """What is wrong with the settings, including those that only claude-context needs."""
     try:
-        Settings.load(home)
+        settings = Settings.load(home)
+        if semantic:
+            settings.validate_semantic()
     except CcxError as exc:
         return str(exc)
     return ""
@@ -54,6 +56,8 @@ def inspect_config(home: Path, target: str) -> dict[str, Any]:
         [
             ("OpenCode plugins", p / "plugins/opencode", "ccx plugin add ./review.js"),
             ("agent roles", home / "roles.yaml", "optional; ccx agents list"),
+            ("shared agents", home / "agents", "edit and reopen"),
+            ("project agents", p / "agents", "optional; ccx agents customize NAME"),
             ("generated", p / "agent", "do not edit; replaced on open"),
         ]
     )
@@ -80,17 +84,15 @@ def inspect_config(home: Path, target: str) -> dict[str, Any]:
         "project": project.slug,
         "path": str(project.path),
         "registered": registered,
-        "stored": {"graph_enabled": project.graph_enabled, "graph_out": "[hidden]"}
-        if registered
-        else None,
-        "precedence": "open --graph/--no-graph and --agent-scripts/--no-agent-scripts > environment > .env > shipped defaults; stored preferences describe the last open. Permission level: open --permissions > environment > this project > .env",
+        "stored": {"tools": project.tools, "graph_out": "[hidden]"} if registered else None,
+        "precedence": "open --agent-scripts/--no-agent-scripts > environment > .env > shipped defaults. Context tools: open --tools > this project's last open. Permission level: open --permissions > environment > this project > .env",
         "paths": [
             {"owner": owner, "path": str(path), "exists": path.exists(), "action": action}
             for owner, path, action in locations
         ],
         "settings": settings,
         "running": "not checked",
-        "error": issue(home),
+        "error": issue(home, registered and project.semantic_enabled),
     }
 
 

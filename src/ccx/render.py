@@ -148,13 +148,12 @@ def _milvus_server(route: MilvusRoute) -> str:
     )
 
 
-def nginx_config(policy: Policy, settings: Settings, route: MilvusRoute) -> str:
-    keys = {
-        "inference": settings.get("INFERENCE_API_KEY"),
-        "embedding": settings.get("EMBEDDING_API_KEY"),
-    }
-    servers = [_endpoint_server(e, keys[e.alias]) for e in policy.endpoints]
-    servers.append(_milvus_server(route))
+def nginx_config(policy: Policy, settings: Settings, route: MilvusRoute | None) -> str:
+    servers = [
+        _endpoint_server(e, settings.get(f"{e.alias.upper()}_API_KEY")) for e in policy.endpoints
+    ]
+    if route is not None:
+        servers.append(_milvus_server(route))
     streams: list[str] = []
     for service in policy.tcp:
         if service.protocol == "http":
@@ -181,7 +180,7 @@ def nginx_config(policy: Policy, settings: Settings, route: MilvusRoute) -> str:
 
 
 def write_proxy_files(
-    state: Path, policy: Policy, settings: Settings, route: MilvusRoute
+    state: Path, policy: Policy, settings: Settings, route: MilvusRoute | None
 ) -> tuple[Path, Path]:
     """Write the proxy and gateway configs. Return (squid dir, gateway dir)."""
     root = proxy_directory(state)

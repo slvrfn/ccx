@@ -32,6 +32,13 @@ from ccx.runtime.state import (
 from ccx.transfer import create_bundle, extract_bundle
 
 
+def graph_directory() -> Path | None:
+    """The project's graph directory, or None if the project does not include graphify."""
+    if os.environ.get("CCX_GRAPH_ENABLED") != "true":
+        return None
+    return safe_child(root(), os.environ["CCX_GRAPH_OUT"])
+
+
 def connect() -> None:
     from pymilvus import connections
 
@@ -67,8 +74,8 @@ def export(destination: Path) -> None:
                     rows += len(batch)
         finally:
             iterator.close()
-        graph = safe_child(root(), os.environ["CCX_GRAPH_OUT"])
-        if graph.exists():
+        graph = graph_directory()
+        if graph is not None and graph.exists():
             require_owned(graph)
             for path in graph.rglob("*"):
                 if path.is_file() and path.suffix in (".json", ".md", ".html"):
@@ -89,7 +96,7 @@ def export(destination: Path) -> None:
                 "collection": name,
                 "row_count": rows,
                 "embedding": embedding,
-                "graphify_version": os.environ["CCX_GRAPH_VERSION"],
+                "graphify_version": os.environ.get("CCX_GRAPH_VERSION"),
                 "claude_context_version": os.environ["CCX_CONTEXT_VERSION"],
             },
         )
@@ -120,8 +127,8 @@ def restore(source: Path) -> None:
         name = collection_name(str(root()))
         if utility.has_collection(name):
             raise CcxError("Target collection exists. Explicitly clear-index before importing.")
-        graph = safe_child(root(), os.environ["CCX_GRAPH_OUT"])
-        if graph.exists():
+        graph = graph_directory()
+        if graph is not None and graph.exists():
             raise CcxError("Target graph output exists. Explicitly clear-graph before importing.")
         graph_installed = False
         try:
@@ -150,7 +157,9 @@ def restore(source: Path) -> None:
             if collection.num_entities != count:
                 raise CcxError("Imported collection row count mismatch.")
             graph_source = directory / "graph"
-            if graph_source.exists():
+            if graph is None and graph_source.exists():
+                print("Skipped the bundle's graph: this project does not include graphify.")
+            elif graph is not None and graph_source.exists():
                 # Remap only graph artifacts; no code source, credentials, or executable files.
                 for path in graph_source.rglob("*"):
                     if path.is_file():
@@ -182,7 +191,7 @@ def restore(source: Path) -> None:
         except BaseException:
             if utility.has_collection(name):
                 utility.drop_collection(name)
-            if graph_installed:
+            if graph is not None and graph_installed:
                 shutil.rmtree(graph)
             raise
 

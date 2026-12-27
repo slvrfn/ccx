@@ -20,18 +20,26 @@ RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && rm -rf /var/lib/apt/lists/*
 ARG GRAPHIFY_VERSION=0.9.83
 ARG CLAUDE_CONTEXT_VERSION=0.1.15
+# The context tools to install: both, claude-context, graphify or none.
+ARG CCX_TOOLS=both
 ARG CCX_UID=1000
 ARG CCX_GID=1000
 WORKDIR /opt/ccx
 COPY src/ccx/assets/package.json src/ccx/assets/package-lock.json ./
 RUN test "$CLAUDE_CONTEXT_VERSION" = "0.1.15" \
- && npm ci --omit=dev \
+ && case "$CCX_TOOLS" in \
+      both|claude-context) npm ci --omit=dev ;; \
+      graphify|none) rm package.json package-lock.json ;; \
+      *) echo "Unknown CCX_TOOLS: $CCX_TOOLS" >&2; exit 1 ;; \
+    esac \
  && npm install -g "@opencode/cli@$(cat /tmp/opencode-version)" \
  && test "$(opencode --version)" = "opencode v$(cat /tmp/opencode-version)"
-COPY src/ccx/assets/requirements-container.txt ./
+COPY src/ccx/assets/requirements-container*.txt /tmp/requirements/
 RUN test "$GRAPHIFY_VERSION" = "0.9.83" \
  && uv venv /opt/venv \
- && uv pip install --python /opt/venv/bin/python --require-hashes -r requirements-container.txt
+ && if [ "$CCX_TOOLS" = both ]; then file=requirements-container.txt; \
+    else file="requirements-container-$CCX_TOOLS.txt"; fi \
+ && uv pip install --python /opt/venv/bin/python --require-hashes -r "/tmp/requirements/$file"
 ENV PATH="/opt/venv/bin:${PATH}" PYTHONPATH=/opt/ccx \
     PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HOME=/home/ccx NODE_ENV=production
 COPY src/ccx /opt/ccx/ccx

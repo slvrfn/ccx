@@ -167,6 +167,15 @@ def test_index_first_build_and_identity(runtime: Path, monkeypatch: pytest.Monke
     assert json.loads((state.state_dir() / "embedding.json").read_text())["probe"] == [1.0, 0.0]
 
 
+def test_index_without_a_graph_directory(runtime: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    mock = Mock(return_value="done")
+    monkeypatch.setattr(mcp_server, "run_upstream", mock)
+    monkeypatch.delenv("CCX_GRAPH_OUT")
+    mcp_server.index_codebase(str(runtime))
+    patterns = mock.call_args.args[1]["ignorePatterns"]
+    assert ".env" in patterns and not any("graph" in pattern for pattern in patterns)
+
+
 def test_incremental_uses_one_shot_node(runtime: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mcp_server, "snapshot_status", lambda: {"status": "indexed"})
     mock = Mock(return_value=Result('{"added":1}'))

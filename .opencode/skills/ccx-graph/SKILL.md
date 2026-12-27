@@ -25,7 +25,7 @@ Guidance for working with ccx's Graphify integration. Graphify lives entirely in
 
 ## Key behaviors
 
-- Graphify default-on per project (`GRAPHIFY_ENABLED`), off via `--no-graph` or setting `false`.
+- Optional per project: `ccx open --tools both|graphify` includes it, and ccx remembers that (`Project.graph_enabled`). Commands call `project.require(GRAPH)`.
 - `GRAPHIFY_OUT_DIR` default `graphify-out`; must stay inside repo, cannot be root/traversal/`.git`/`.opencode`/symlink.
 - Code-only extraction makes no LLM calls; semantic extraction (`GRAPHIFY_SEMANTIC_EXTRACTION=true`) uses the inference endpoint.
 - Graphify MCP server reads `graph.json` on launch; rebuilds while OpenCode is running may not be visible until MCP subprocess restarts.

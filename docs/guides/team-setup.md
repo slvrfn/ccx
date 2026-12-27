@@ -9,7 +9,7 @@ Record each release in the change log with its SHA-256 and its observable effect
 | team-tools/review.js: v1, what it does and how to see it ran | output of `sha256sum review.js` at the approved tag |
 | team-tools-v2/review.js: v2, what changed | output of `sha256sum review.js` at the approved tag |
 
-Nonsecret settings example: `GRAPHIFY_ENABLED=true` and `WATCH_DEBOUNCE_SECONDS=2`. Each developer edits their own private .env as needed. Credentials and overrides stay local.
+Nonsecret settings example: `GRAPHIFY_COMMIT_OUTPUT=false` and `WATCH_DEBOUNCE_SECONDS=2`. Each developer edits their own private .env as needed. Credentials and overrides stay local. Agree on the context tools too: each developer states them once per project, for example with `ccx open . --tools both`.
 
 Each person checks out the approved tag and compares `sha256sum ../team-tools/review.js` to the change log from their own repository, for example /work/a/payments and /Users/b/src/payments. With the corresponding sibling directories in place, run:
 

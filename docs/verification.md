@@ -74,6 +74,10 @@ smoke test check a running stack.
   not lost and that the watcher exits when its container is gone. Session-end tests
   check that it stops before the containers are removed, and that a busy watcher keeps
   them.
+- **Context tools:** unit tests open a project with each choice. They check the image, services,
+  settings, and everything that agents read, that the hardening is the same, and adding and removing
+  tools. With `CCX_RUN_DOCKER_TESTS=1`, a real OpenCode shows what it sends to the model for each choice.
+  The Docker smoke test builds all four images and removes and adds both tools.
 - **Container reuse:** each hashed input that changes forces a rebuild.
 - **Guides:** commands and links in `docs/guides/` are tested, and the plugin guide is
   run without a real OpenCode session.

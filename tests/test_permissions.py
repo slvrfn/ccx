@@ -17,7 +17,7 @@ import pytest
 import yaml
 from click.testing import CliRunner
 
-from ccx import assignments
+from ccx import agent_files, assignments
 from ccx.assignments import Agent, Proposal, detect_tests, inventory, propose, suggest
 from ccx.cli import ask_permissions, change_permissions, cli
 from ccx.config import LEVELS, Settings, asset_root
@@ -511,7 +511,9 @@ def test_shared_agents_count_only_when_linked(home: Path, project: Project) -> N
     write(home, "agents/other.md", "---\nmode: subagent\n---\nx")
     agents = project.path / ".opencode/agents"
     agents.mkdir(parents=True)
-    (agents / "mine.md").symlink_to(home / "agents/mine.md")  # Left by an earlier session.
+    current, old = agent_files.folders(home, project)
+    (agents / "mine.md").symlink_to(current / "mine.md")  # Left by an earlier session.
+    (agents / "other.md").symlink_to(old / "other.md")  # By an older ccx; not in the container.
     (agents / "code-reviewer.md").symlink_to(agents / "code-reviewer.md")
     assert set(found(home, project)) == {"build", "plan", "general", "explore", "egm", "mine"}
     agents_when_linking = found(home, project, linking=True)
@@ -649,7 +651,7 @@ def app(settings: Settings) -> Application:
 
 def open_project(app: Application, project: Project, **options: Any) -> dict[str, Any]:
     options = {"shared_agents": True, **options}
-    app.open(project.path, prepare_only=True, graph=False, **options)
+    app.open(project.path, prepare_only=True, tools="claude-context", **options)
     state = app.store.location(project)
     config = read_json(state / "agent/opencode.json")
     managed = read_json(state / "agent/managed/opencode.json")
@@ -743,7 +745,7 @@ def test_many_rules_are_checked_quickly(home: Path, project: Project) -> None:
     start = time.perf_counter()
     team = propose(home, project, home / "none").team()
     rules = permission_rules("standard", team.readers)
-    found = find(project.path, home / "agents", rules, "standard", team.rules("standard"))
+    found = find(project.path, [home / "agents"], rules, "standard", team.rules("standard"))
     assert found is not None  # For build, which has no limits.
     assert time.perf_counter() - start < 5  # Usually 0.3 seconds.
 
@@ -885,7 +887,9 @@ def test_agent_scripts_for_one_open(app: Application, project: Project) -> None:
 def test_agent_scripts_need_opencode(app: Application, project: Project, value: bool) -> None:
     before = snapshot(app.settings.home)
     with pytest.raises(CcxError, match="OpenCode only"):
-        app.open(project.path, agent=StubAgent(), prepare_only=True, agent_scripts=value)
+        app.open(
+            project.path, agent=StubAgent(), prepare_only=True, agent_scripts=value, tools="none"
+        )
     after = snapshot(app.settings.home)
     assert {path: text for path, text in after.items() if path.suffix != ".lock"} == before
 
@@ -937,10 +941,18 @@ def test_missing_role_is_an_error(app: Application, project: Project) -> None:
 
 def test_other_agents_have_no_level(app: Application, project: Project) -> None:
     ask = Mock()
-    app.open(project.path, prepare_only=True, graph=False, agent=StubAgent(), on_permissions=ask)
+    app.open(
+        project.path,
+        prepare_only=True,
+        tools="claude-context",
+        agent=StubAgent(),
+        on_permissions=ask,
+    )
     ask.assert_not_called()
     with pytest.raises(CcxError, match="OpenCode only"):
-        app.open(project.path, prepare_only=True, agent=StubAgent(), permissions="open")
+        app.open(
+            project.path, prepare_only=True, agent=StubAgent(), permissions="open", tools="none"
+        )
 
 
 def test_repository_question_knows_the_roles(app: Application, project: Project) -> None:
@@ -1069,7 +1081,7 @@ def test_config_show_reports_the_level(home: Path, project: Project) -> None:
 def test_open_option(app: Application, project: Project, monkeypatch: pytest.MonkeyPatch) -> None:
     opened = Mock(return_value=project)
     monkeypatch.setattr(Application, "open", opened)
-    args = ["open", str(project.path), "--no-interactive", "--permissions"]
+    args = ["open", str(project.path), "--no-interactive", "--tools", "none", "--permissions"]
     assert run(app.settings.home, *args, "strict")[0] == 0
     options = opened.call_args.kwargs
     assert options["permissions"] == "strict" and options["on_permissions"] is None

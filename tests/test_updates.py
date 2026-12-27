@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 import pytest
 from click.testing import CliRunner
 
+from ccx import agent_files
 from ccx.cli import cli
 from ccx.config import Settings, templates
 from ccx.errors import CcxError
@@ -18,7 +19,7 @@ from tests.test_service_network import GOOD, ScriptedRunner, app_for
 
 
 def open_project(app: Application, project: Project, **options: Any) -> None:
-    app.open(project.path, prepare_only=True, graph=False, **options)
+    app.open(project.path, prepare_only=True, tools="both", **options)
 
 
 def snapshot(home: Path) -> dict[Path, bytes]:
@@ -160,6 +161,19 @@ def test_templates_are_replaced_only_when_unedited(app: Application, project: Pr
     open_project(app, project)  # The edited template is reported once, not on every open.
 
 
+def test_own_agent_versions_are_named_when_the_shared_agent_changes(
+    app: Application, project: Project
+) -> None:
+    home = app.settings.home
+    agent_files.customize(home, project.path, "test-writer")
+    for name in ("test-writer", "code-reviewer"):
+        age_template(home, f"agents/{name}.md")
+    seen: list[Updates] = []
+    open_project(app, project, on_update=lambda changes: not seen.append(changes))
+    own = [line for line in seen[0].kept if "its own copy" in line]
+    assert [line.split(":")[0] for line in own] == ["agents/test-writer.md"]
+
+
 def test_template_edited_since_the_last_release_is_not_outdated(
     app: Application, project: Project
 ) -> None:
@@ -235,6 +249,7 @@ def test_cli_asks_only_in_a_terminal(
         patch("ccx.cli.has_terminal", return_value=terminal),
     ):
         application.return_value.open.side_effect = fake_open
+        application.return_value.choose_tools.return_value = "none"
         run = CliRunner().invoke(
             cli, ["--home", str(settings.home), "open", str(project.path), *options], input=answer
         )

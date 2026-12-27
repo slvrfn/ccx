@@ -8,11 +8,13 @@ import tempfile
 import uuid
 import zipfile
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from ccx.docker import Docker
 from ccx.errors import CcxError
 from ccx.project import Project
+
+if TYPE_CHECKING:  # The container imports this module too, and does not have what Docker needs.
+    from ccx.docker import Docker
 
 MAX_UNPACKED = 10 * 1024**3
 MAX_FILES = 100_000
@@ -84,7 +86,7 @@ def extract_bundle(source: Path, destination: Path) -> dict[str, Any]:
 
 
 class Transfers:
-    def __init__(self, docker: Docker) -> None:
+    def __init__(self, docker: "Docker") -> None:
         self.docker = docker
 
     def export(self, project: Project, destination: Path) -> None:
@@ -106,7 +108,8 @@ class Transfers:
             finally:
                 self.docker.exec(project, ["rm", "-f", remote])
 
-    def restore(self, project: Project, source: Path) -> None:
+    def restore(self, project: Project, source: Path) -> str:
+        """Import a bundle. Returns the notes of the container about it."""
         # Validate locally before copying anything into the running container.
         with tempfile.TemporaryDirectory() as temporary:
             extract_bundle(source, Path(temporary))
@@ -114,6 +117,7 @@ class Transfers:
         try:
             self.docker.runner.run(["docker", "cp", str(source), f"{project.container}:{remote}"])
             # docker cp keeps host mode; the mapped host UID can read it.
-            self.docker.exec(project, ["python", "-m", "ccx.runtime.transfer", "import", remote])
+            command = ["python", "-m", "ccx.runtime.transfer", "import", remote]
+            return self.docker.exec(project, command).stdout.strip()
         finally:
             self.docker.exec(project, ["rm", "-f", remote])

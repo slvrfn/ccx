@@ -131,6 +131,7 @@ def test_real_semantic_lifecycle_and_transfer(
         for key, value in {
             "HOME": str(tmp_path / "home"),
             "CCX_PROJECT_PATH": str(repo),
+            "CCX_GRAPH_ENABLED": "true",
             "CCX_GRAPH_OUT": "graphify-out",
             "CCX_INDEX_TIMEOUT": str(INDEX_TIMEOUT_SECONDS),
             "OPENAI_BASE_URL": f"http://127.0.0.1:{endpoint.server_port}/v1",

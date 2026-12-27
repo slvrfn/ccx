@@ -5,17 +5,18 @@ import sys
 import traceback
 from collections import Counter
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from filelock import FileLock
+from filelock import FileLock, Timeout
 
-from ccx import assignments, overrides, updates
+from ccx import agent_files, assignments, overrides, updates
 from ccx import policy as policies
 from ccx.agents import Agent, OpenCode
 from ccx.assignments import Proposal
 from ccx.config import Settings
+from ccx.dependencies import check_dockerfile
 from ccx.docker import Docker
 from ccx.errors import CcxError
 from ccx.generated import (
@@ -23,14 +24,14 @@ from ccx.generated import (
     unlink_shared_agents,
     write_project_files,
 )
-from ccx.graph import Graphify
-from ccx.graph.output import require_owned
+from ccx.graph.backend import Graphify
+from ccx.graph.output import delete_output, require_owned
 from ccx.io import read_json, safe_child, write_json
 from ccx.models import resolve_models
 from ccx.overrides import Overrides, RepoPermissions
 from ccx.permissions import BUILTIN_TEAM, permission_rules
 from ccx.process import Runner, SubprocessRunner
-from ccx.project import Project, ProjectStore
+from ccx.project import GRAPH, SEMANTIC, TOOL_CHOICES, Project, ProjectStore
 from ccx.provision import Provisioner, get_provisioner, milvus_route
 from ccx.render import remove_proxy_files, write_proxy_files
 from ccx.semantic import ClaudeContext
@@ -39,6 +40,10 @@ from ccx.watch import is_running
 from ccx.watch import stop as stop_watcher
 
 EmbeddingDecision = Literal["rebuild", "skip", "cancel"]
+RemovalDecision = Literal["keep", "delete", "cancel"]
+CLEAR_COMMANDS = {SEMANTIC: "clear-index", GRAPH: "clear-graph"}
+# In the project's state while an index may be gone, but not yet what the HOME volume says about it.
+INDEX_DROPPED = "index-dropped.json"
 CONTEXT_SIZES = "/opt/ccx/ccx/runtime/context-sizes/sizes.mjs"
 
 
@@ -58,6 +63,17 @@ class OutputLimit:
     model: str
     context: int
     default: int
+
+
+@dataclass(frozen=True)
+class Removal:
+    """Tools that a project no longer includes, and what each of them leaves behind."""
+
+    project: Project  # As it was last opened.
+    data: Mapping[str, str]  # Only for tools with data.
+
+    def commands(self) -> str:
+        return " and ".join(f"ccx {CLEAR_COMMANDS[tool]} {self.project.slug}" for tool in self.data)
 
 
 class Application:
@@ -101,7 +117,7 @@ class Application:
         self,
         path: Path,
         *,
-        graph: bool | None = None,
+        tools: str | None = None,
         rebuild: bool = False,
         prepare_only: bool = False,
         agent: Agent | None = None,
@@ -115,9 +131,13 @@ class Application:
         permissions: str | None = None,
         shared_agents: bool = False,
         agent_scripts: bool | None = None,
+        on_remove_tools: Callable[[Removal], RemovalDecision] | None = None,
     ) -> Project:
         """Register, configure and start a project, then refresh its context.
 
+        tools names the context tools to include, as in TOOL_CHOICES. Without it, the project
+        keeps those of its last open; see choose_tools for a new project. on_remove_tools decides
+        about the data of tools that the project no longer includes. Without it, ccx keeps the data.
         on_embedding_change receives the reason when the index does not match the live
         embedding endpoint. Without it, a mismatch is an error. on_context_size returns the
         size to use for the default model, or None to cancel. Without it, ccx only warns.
@@ -132,11 +152,25 @@ class Application:
         suggestions and prints a note. shared_agents tells whether the caller will link them.
         agent_scripts replaces CCX_AGENT_SCRIPTS for this open.
         """
-        enabled = self.settings.boolean("GRAPHIFY_ENABLED") if graph is None else graph
-        project = Project.from_path(path, enabled, self.settings.get("GRAPHIFY_OUT_DIR"))
+        tools = self.choose_tools(path, tools)
+        project = Project.from_path(path, tools, self.settings.get("GRAPHIFY_OUT_DIR"))
+        previous = self.store.stored(project)
+        if not project.graph_enabled:
+            if previous is None:
+                kept = safe_child(project.path, project.graph_out).exists()
+            else:
+                # So that a graph from an earlier open can still be found. This stays set after its
+                # deletion, because a change would recreate the containers.
+                project = replace(project, graph_out=previous.graph_out)
+                kept = previous.graph_enabled or previous.graph_kept
+            project = replace(project, graph_kept=kept)
+        if project.semantic_enabled:
+            self.settings.validate_semantic()
         graph_directory = safe_child(project.path, project.graph_out)
-        if enabled and graph_directory.exists() and any(graph_directory.iterdir()):
+        if project.graph_enabled and graph_directory.exists() and any(graph_directory.iterdir()):
             require_owned(graph_directory)
+        check_dockerfile(self.settings.home, tools)
+        agent_files.rendered(self.settings.home, project)  # Fails for a section that is not valid.
         state = self.store.location(project)
         if is_running(state):
             raise CcxError("Stop the watcher before reopening or changing project configuration.")
@@ -149,7 +183,10 @@ class Application:
                     "Cancelled; nothing was changed. To use the project as it is, install the ccx "
                     "version that generated it."
                 )
+        removal = self.removal(previous, project)
+        delete = self.check_removal(removal, on_remove_tools)
         enforce, choice, proposal, team = False, None, None, BUILTIN_TEAM
+        posing: tuple[str, ...] = ()
         chosen: dict[str, str] = {}
         if agent is None or isinstance(agent, OpenCode):
             proposal = self.check_permissions(
@@ -159,7 +196,7 @@ class Application:
             if agent_scripts is not None:
                 chosen["CCX_AGENT_SCRIPTS"] = str(agent_scripts).lower()
             self._use(self.settings, chosen)
-            enforce, choice = self.check_repo_permissions(
+            enforce, choice, posing = self.check_repo_permissions(
                 project, state, proposal, repo_permissions, on_repo_permissions
             )
         elif permissions:
@@ -175,7 +212,8 @@ class Application:
         with FileLock(state / "operation.lock", timeout=30):
             if is_running(state):
                 raise CcxError("Stop the watcher before reopening.")
-            self.store.save(project)
+            if previous is None:  # So that ccx close works if the containers start only partly.
+                self.store.save(project)
             # Save the answers first, so that a later error does not cause the same questions.
             if proposal is not None:
                 confirmed = proposal.pending and on_permissions is not None
@@ -183,11 +221,11 @@ class Application:
             if choice:
                 write_json(state / overrides.RECORD, choice)
             # An invalid overlay stops here, before any container changes.
-            policy = policies.load(self.settings, project.slug)
+            policy = policies.load(self.settings, project.slug, project.semantic_enabled)
             policies.print_warnings(policy)
             self.settings, catalog = resolve_models(self.settings)
             if (
-                enabled
+                project.graph_enabled
                 and self.settings.boolean("GRAPHIFY_SEMANTIC_EXTRACTION")
                 and not self.settings.get("INFERENCE_MODEL")
             ):
@@ -206,14 +244,18 @@ class Application:
                 catalog,
                 enforce,
                 team,
+                posing,
             )
+            for note in agent_files.write(self.settings.home, project):
+                print(note, file=sys.stderr)
             updates.record(state)
-            if self.settings.get("SIDECAR_MODE") == "local":
-                self.docker.platform_up()
-            credentials = (self.provisioner or get_provisioner(self.settings)).provision(project)
-            write_proxy_files(
-                state, policy, self.settings, milvus_route(self.settings, credentials)
-            )
+            route = None
+            if project.semantic_enabled:
+                if self.settings.get("SIDECAR_MODE") == "local":
+                    self.docker.platform_up()
+                provisioner = self.provisioner or get_provisioner(self.settings)
+                route = milvus_route(self.settings, provisioner.provision(project))
+            write_proxy_files(state, policy, self.settings, route)
             was_running = self.docker.inspect_running(project)
             self.docker.ensure(
                 project,
@@ -222,6 +264,19 @@ class Application:
                 aliases=policy.aliases(),
                 log_dir=self.log_directory(project),
             )
+            # Not earlier: until here, containers with the previous tools may be running.
+            self.store.save(project)
+            # The containers with the removed tools are gone, so nothing can write to their data.
+            if delete:
+                self.delete_data(removal)
+            elif removal.data:
+                print(
+                    f"Note: kept the data of {' and '.join(removal.data)}. To delete it, run "
+                    f"{removal.commands()}.",
+                    file=sys.stderr,
+                )
+            if previous is not None and previous.semantic_enabled and not project.semantic_enabled:
+                self._suggest_platform_down()
         if not prepare_only:
             if agent is None or isinstance(agent, OpenCode):
                 self.check_context_size(
@@ -233,6 +288,124 @@ class Application:
                 )
             self.refresh_on_open(project, on_embedding_change, was_running=was_running)
         return project
+
+    def choose_tools(
+        self, path: Path, option: str | None, ask: Callable[[], str | None] | None = None
+    ) -> str:
+        """The context tools for the next open. Only a new project needs a choice.
+
+        ask returns a name in TOOL_CHOICES, or None to cancel. Without it, a missing choice is an
+        error.
+        """
+        stored = self.store.stored(Project.from_path(path))
+        if option or stored:
+            return option or (stored.tools if stored else "")
+        if ask is None:
+            raise CcxError(
+                "Choose the context tools for this new project: run ccx open with --tools "
+                f"{', '.join(list(TOOL_CHOICES)[:-1])} or {list(TOOL_CHOICES)[-1]}."
+            )
+        answer = ask()
+        if answer is None:
+            raise CcxError("Cancelled; nothing was changed.")
+        return answer
+
+    def removal(self, previous: Project | None, project: Project) -> Removal:
+        """What the project's last open included and this one does not."""
+        previous = previous or project
+        removed = [t for t in TOOL_CHOICES[previous.tools] if t not in TOOL_CHOICES[project.tools]]
+        found = {tool: self.data_of(previous, tool) for tool in removed}
+        return Removal(previous, {tool: data for tool, data in found.items() if data})
+
+    def data_of(self, project: Project, tool: str) -> str:
+        """What a tool stored for the project, for a message, or an empty text."""
+        if tool == GRAPH:
+            directory = safe_child(project.path, project.graph_out)
+            exists = directory.is_dir() and any(directory.iterdir())
+            return f"the code graph in {directory}" if exists else ""
+        credentials = self.store.location(project) / "credentials.json"
+        if self.settings.get("SIDECAR_MODE") == "local" and not credentials.exists():
+            return ""
+        return f"the semantic index in Milvus ({project.collection})"
+
+    def check_removal(
+        self, removal: Removal, decide: Callable[[Removal], RemovalDecision] | None
+    ) -> bool:
+        """Whether to delete the data of removed tools. Never without an answer."""
+        if not removal.data or decide is None:
+            return False
+        answer = decide(removal)
+        if answer == "cancel":
+            raise CcxError("Cancelled; nothing was changed.")
+        return answer == "delete"
+
+    def delete_data(self, removal: Removal) -> None:
+        """Delete what removed tools left. The project works without it, so a failure is a note."""
+        for tool in removal.data:
+            try:
+                self.clear(removal.project, tool)
+                print(f"Deleted {removal.data[tool]}.", file=sys.stderr)
+            except (CcxError, OSError) as exc:
+                print(
+                    f"Warning: {tool} was removed from the project, but not "
+                    f"{removal.data[tool]}: {exc}\nTo try again, run ccx "
+                    f"{CLEAR_COMMANDS[tool]} {removal.project.slug}.",
+                    file=sys.stderr,
+                )
+            except BaseException:  # The next open does not ask again.
+                print(
+                    f"Interrupted. To delete the rest, run {removal.commands()}.", file=sys.stderr
+                )
+                raise
+
+    def clear_removed(self, project: Project, tool: str) -> None:
+        """Delete the data of a tool that the project does not include, for a ccx command."""
+        try:
+            with FileLock(self.store.directory(project) / "operation.lock", timeout=30):
+                current = self.store.resolve(project.slug)
+                if tool in TOOL_CHOICES[current.tools]:
+                    raise CcxError(f"The project includes {tool} again. Run the command again.")
+                self.clear(current, tool)
+        except Timeout:
+            raise CcxError(
+                "Another ccx command is working on this project. Try again when it is done."
+            ) from None
+
+    def clear(self, project: Project, tool: str) -> None:
+        """Delete the data of a tool that the project's containers do not have.
+
+        The caller holds operation.lock, so no open can add the tool meanwhile.
+        """
+        if tool == GRAPH:
+            delete_output(safe_child(project.path, project.graph_out))
+            return
+        drop = getattr(self.provisioner or get_provisioner(self.settings), "drop_index", None)
+        if drop is None:
+            raise CcxError(
+                "The remote provisioner cannot delete an index. Ask the owner of the remote "
+                f"Milvus to delete {project.collection} in the database {project.milvus_name}."
+            )
+        # Everything that is likely to fail comes before the first deletion.
+        stored = self.store.stored(project) or project  # Usually, its image exists already.
+        self.docker.build(stored.tools)
+        if self.settings.get("SIDECAR_MODE") == "local":
+            print("Starting the shared services to delete the index...", file=sys.stderr)
+            self.docker.platform_up()
+        dropped = self.store.directory(project) / INDEX_DROPPED
+        write_json(dropped, {"collection": project.collection})
+        drop(project)
+        self.docker.forget_index(stored)
+        dropped.unlink()
+
+    def _suggest_platform_down(self) -> None:
+        if self.settings.get("SIDECAR_MODE") == "local" and not any(
+            project.semantic_enabled for project in self.store.all()
+        ):
+            print(
+                "Note: no project includes claude-context now. To stop its shared services, run "
+                "ccx platform down.",
+                file=sys.stderr,
+            )
 
     def check_permissions(
         self,
@@ -268,21 +441,24 @@ class Application:
         proposal: Proposal,
         answer: RepoPermissions | None,
         decide: Callable[[Overrides], RepoPermissions] | None,
-    ) -> tuple[bool, dict[str, str] | None]:
-        """Whether to enforce ccx's questions as well, and a new choice to remember."""
+    ) -> tuple[bool, dict[str, str] | None, tuple[str, ...]]:
+        """Whether to enforce ccx's questions as well, a new choice to remember, and the
+        repository's MCP servers that must not pass as ccx's."""
         setting = self.settings.get("CCX_REPO_PERMISSIONS")
-        if answer is None and setting != "ask":
-            return setting == "enforce", None
+        if answer is None and setting == "allow":
+            return False, None, ()
         team = proposal.team()
         found = overrides.find(
             project.path,
-            self.settings.home / "agents",
-            permission_rules(proposal.level, team.readers),
+            agent_files.folders(self.settings.home, project),
+            permission_rules(proposal.level, team.readers, TOOL_CHOICES[project.tools]),
             proposal.level,
             team.rules(proposal.level, proposal.limited),
         )
         if found is None:
-            return (answer or setting) == "enforce", None
+            return (answer or setting) == "enforce", None, ()
+        if answer is None and setting == "enforce":
+            return True, None, found.servers
         if answer is None:
             answer = self._remembered(state, found)
             if answer is not None:
@@ -292,7 +468,7 @@ class Application:
                     "project. Change this with ccx open --repo-permissions.",
                     file=sys.stderr,
                 )
-                return answer == "enforce", None
+                return answer == "enforce", None, found.servers if answer == "enforce" else ()
         if answer is None:
             if decide is None:
                 raise CcxError(
@@ -302,7 +478,8 @@ class Application:
             answer = decide(found)
         if answer == "cancel":
             raise CcxError("Cancelled; nothing was changed.")
-        return answer == "enforce", {"choice": answer, "overrides": found.digest}
+        choice = {"choice": answer, "overrides": found.digest}
+        return answer == "enforce", choice, found.servers if answer == "enforce" else ()
 
     def _remembered(self, state: Path, found: Overrides) -> RepoPermissions | None:
         try:
@@ -399,7 +576,12 @@ class Application:
         *,
         was_running: bool = False,
     ) -> None:
-        reason = self.embedding_change(project)
+        if project.tools == "none":
+            return
+        dropped = (self.store.directory(project) / INDEX_DROPPED).exists()
+        # What the project knows about a dropped index does not matter: refresh builds a new one.
+        check = project.semantic_enabled and not dropped
+        reason = self.embedding_change(project) if check else None
         if reason is None:
             self.refresh(project)
             return
@@ -430,19 +612,26 @@ class Application:
         graph_only: bool = False,
         rebuild_semantic: bool = False,
     ) -> dict[str, Any]:
-        """Refresh both contexts. full rebuilds both; rebuild_semantic only the index."""
+        """Refresh the included contexts. full rebuilds both; rebuild_semantic only the index.
+
+        An index whose deletion did not finish is always rebuilt.
+        """
+        if graph_only:
+            project.require(GRAPH)
+        project.require_any()
         self.require_running(project)
-        if graph_only and not project.graph_enabled:
-            raise CcxError("Graphify is disabled for this project.")
         state = self.store.directory(project)
+        dropped = state / INDEX_DROPPED
         result: dict[str, Any] = {}
         failures: dict[str, str] = {}
         with FileLock(
             state / "operation.lock", timeout=self.settings.number("INDEX_TIMEOUT_SECONDS")
         ):
-            if not graph_only:
+            if project.semantic_enabled and not graph_only:
                 try:
-                    result["semantic"] = self.semantic.build(project, full=full or rebuild_semantic)
+                    rebuild = full or rebuild_semantic or dropped.exists()
+                    result["semantic"] = self.semantic.build(project, full=rebuild)
+                    dropped.unlink(missing_ok=True)
                 except Exception as exc:
                     failures["semantic"] = str(exc)
                     traceback.print_exc()
@@ -466,12 +655,15 @@ class Application:
             "container": project.container,
             "path": str(project.path),
             "container_running": running,
-            "collection": project.collection,
+            "tools": project.tools,
             "watcher_running": is_running(self.store.directory(project)),
             "graph_enabled": project.graph_enabled,
         }
-        result["graph"] = self.graph.status(project)
-        if running:
+        if project.graph_enabled:
+            result["graph"] = self.graph.status(project)
+        if project.semantic_enabled:
+            result["collection"] = project.collection
+        if running and project.semantic_enabled:
             try:
                 result["semantic"] = self.semantic.status(project)
             except Exception as exc:
@@ -532,8 +724,10 @@ class Application:
         except ValueError:
             failures.append(f"Unknown Docker Engine version {version!r}.")
         args = ["python", "-m", "ccx.runtime.netcheck"]
-        for other in self.store.all():
-            if other.slug != project.slug:
+        if not project.semantic_enabled:
+            args.append("--skip-milvus")
+        for other in self.store.all() if project.semantic_enabled else ():
+            if other.slug != project.slug and other.semantic_enabled:
                 args += [
                     "--other-database",
                     other.milvus_name,
@@ -542,7 +736,7 @@ class Application:
                 ]
                 break
         checks: dict[str, Any] = json.loads(self.docker.exec(project, args).stdout)
-        expected_false = (
+        expected_false = [
             "public_dns",
             "host_docker_internal_dns",
             "direct_public_ip",
@@ -550,7 +744,9 @@ class Application:
             "direct_private",
             "etcd",
             "minio",
-        )
+        ]
+        if not project.semantic_enabled:
+            expected_false += ["gateway_embedding", "gateway_milvus"]
         for key in expected_false:
             if checks.get(key) is not False:
                 failures.append(f"{key} should fail but succeeded.")

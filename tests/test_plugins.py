@@ -7,7 +7,7 @@ from filelock import FileLock
 from ccx import plugins
 from ccx.config import Settings
 from ccx.errors import CcxError
-from ccx.generated import PLUGIN, write_project_files
+from ccx.generated import plugin, write_project_files
 from ccx.project import Project, ProjectStore
 from tests.conftest import StubAgent
 
@@ -21,10 +21,14 @@ def test_lifecycle(settings: Settings, project: Project, tmp_path: Path) -> None
     assert not (state / "project.json").exists()
     other = tmp_path / "second" / project.path.name
     other.mkdir(parents=True)
-    assert len(plugins.listing(home, other, PLUGIN)["plugins"]) == 1
+    assert len(plugins.listing(home, other, plugin(Project.from_path(home)))["plugins"]) == 1
 
     def status() -> str:
-        return str(plugins.listing(home, project.path, PLUGIN)["plugins"][-1]["state"])
+        return str(
+            plugins.listing(home, project.path, plugin(Project.from_path(home)))["plugins"][-1][
+                "state"
+            ]
+        )
 
     assert status() == "pending add"
     server = {"command": ["test"], "timeout": 1000}
@@ -56,7 +60,7 @@ def test_lifecycle(settings: Settings, project: Project, tmp_path: Path) -> None
     assert dst.read_text() == "edited"
     dst.write_text("// two")
     plugins.render(state)
-    assert not dst.exists() and (dst.parent / "ccx-context.js").read_text() == PLUGIN
+    assert not dst.exists() and (dst.parent / "ccx-context.js").read_text() == plugin(project)
 
 
 def test_refuse(settings: Settings, project: Project, tmp_path: Path) -> None:

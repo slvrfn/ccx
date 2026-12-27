@@ -35,7 +35,11 @@ class Credentials:
 
 
 class Provisioner(Protocol):
-    """Create or rotate the project's credentials. Remote owners supply an implementation."""
+    """Create or rotate the project's credentials. Remote owners supply an implementation.
+
+    It may also have drop_index(project), which deletes the project's collection. Without it, ccx
+    keeps the index of a project that no longer includes claude-context.
+    """
 
     def provision(self, project: Project) -> Credentials: ...
 
@@ -129,6 +133,15 @@ class LocalMilvusProvisioner:
         credentials = Credentials(f"{name}:{password}", name)
         self._persist_credentials(state, credentials)
         return credentials
+
+    def drop_index(self, project: Project) -> None:
+        """Delete the project's collection. Its database, role and user stay for a later use."""
+        self.ensure_root_password()
+        database, name = project.milvus_name, project.collection
+        if database not in (self.admin.call("databases/list", {}) or []):
+            return
+        if name in (self.admin.call("collections/list", {"dbName": database}) or []):
+            self.admin.call("collections/drop", {"dbName": database, "collectionName": name})
 
     def _load_stored_credentials(self, state: Path, name: str) -> Credentials | None:
         """Return the credential an earlier open saved, or None when it is unusable.

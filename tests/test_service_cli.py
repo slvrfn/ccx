@@ -36,12 +36,16 @@ def test_baseline(settings: Settings, project: Project, runner: FakeRunner) -> N
     assert template.read_text() == "# custom" and (settings.home / ".env").read_bytes() == original
     checked = run.invoke(cli, args + ["env", "check"])
     assert checked.exit_code == 0
-    assert json.loads(checked.output) == {"missing": [], "unknown_or_stale": []}
+    assert json.loads(checked.output) == {
+        "missing": [],
+        "unknown_or_stale": [],
+        "claude_context": "ok",
+    }
     with (
         patch("ccx.service.is_running", return_value=True),
         pytest.raises(CcxError, match="watcher"),
     ):
-        Application(settings, runner).open(project.path)
+        Application(settings, runner).open(project.path, tools="both")
     assert not runner.calls
     native = project.path / ".opencode/plugins/own.js"
     native.parent.mkdir(parents=True)
@@ -61,17 +65,17 @@ def test_inspection(tmp_path: Path, project: Project, runner: FakeRunner) -> Non
     env = {
         "CCX_HOME": str(tmp_path),
         "CCX_POLICY_DIR": str(tmp_path / "extra rules"),
-        "GRAPHIFY_ENABLED": "false",
+        "GRAPHIFY_COMMIT_OUTPUT": "false",
     }
     with patch("ccx.cli.Application", side_effect=AssertionError):
         result = run.invoke(cli, args, env=env)
     report = json.loads(result.stdout)
     assert report["home"] == str(home) and not home.exists() and not runner.calls
-    assert report["settings"]["GRAPHIFY_ENABLED"]["source"] == "environment"
+    assert report["settings"]["GRAPHIFY_COMMIT_OUTPUT"]["source"] == "environment"
     assert env["CCX_POLICY_DIR"] in result.output
     home.mkdir()
     (home / ".env").write_text(
-        "GRAPHIFY_ENABLED=true\nUNKNOWN=SENTINEL\nGRAPHIFY_OUT_DIR=../SENTINEL\nINFERENCE_API_BASE_URL=https://host/?key=SENTINEL"
+        "GRAPHIFY_COMMIT_OUTPUT=true\nUNKNOWN=SENTINEL\nGRAPHIFY_OUT_DIR=../SENTINEL\nINFERENCE_API_BASE_URL=https://host/?key=SENTINEL"
     )
     before = list(home.rglob("*"))
     for tail in (args, args[:-1], args[:2] + ["env", "check"]):
@@ -128,7 +132,7 @@ def test_no_graph_only_updates_semantic(
     project = Project(project.path, project.slug, False)
     app.refresh(project)
     app.graph.build.assert_not_called()
-    with pytest.raises(CcxError, match="disabled"):
+    with pytest.raises(CcxError, match="does not include graphify"):
         app.refresh(project, graph_only=True)
 
 
@@ -354,7 +358,7 @@ def test_graph_commands_respect_a_disabled_graph(host: Host) -> None:
     ProjectStore(host.settings.home).save(replace(host.project, graph_enabled=False))
     for command in ("build-graph TARGET", "graph-query TARGET x"):
         result = host.run(command)
-        assert result.exit_code == 1 and "disabled" in result.stderr
+        assert result.exit_code == 1 and "does not include graphify" in result.stderr
     assert host.run("reindex TARGET").exit_code == 0
     assert host.effects() == []
 
@@ -419,6 +423,7 @@ def test_open_unlinks_shared_agents_after_interactive(
 ) -> None:
     app = Mock()
     app.open.return_value = project
+    app.choose_tools.return_value = "both"
     mock_app_class.return_value = app
 
     result = _invoke_open(settings, project, keep_alive=keep_alive)
@@ -441,6 +446,7 @@ def test_open_reports_busy_watcher_on_exit(
 ) -> None:
     app = mock_app_class.return_value
     app.open.return_value = project
+    app.choose_tools.return_value = "both"
     app.end_session.return_value = False
 
     result = _invoke_open(settings, project)
@@ -479,6 +485,7 @@ def test_open_no_interactive_skips_agent_sync(
 ) -> None:
     app = Mock()
     app.open.return_value = project
+    app.choose_tools.return_value = "both"
     mock_app_class.return_value = app
 
     result = _invoke_open(settings, project, no_interactive=True)
@@ -563,7 +570,7 @@ def test_prepare_only_skips_the_embedding_check(
     app.provisioner.provision.return_value = Credentials("ccx_x:secret", "ccx_x")
     app.docker.ensure = Mock()
     app.refresh_on_open = Mock()
-    app.open(project.path, prepare_only=prepare_only)
+    app.open(project.path, prepare_only=prepare_only, tools="both")
     assert app.refresh_on_open.called is not prepare_only
 
 
@@ -585,6 +592,7 @@ def _open_with_change(
     ):
         ctor.return_value.settings = settings
         ctor.return_value.open.side_effect = fake_open
+        ctor.return_value.choose_tools.return_value = "both"
         command = ["--home", str(settings.home), "open", str(project.path), *args]
         result = CliRunner().invoke(cli, command, input=answer)
     return result, decisions, start
@@ -737,6 +745,7 @@ def test_cli_context_size_callback_needs_a_terminal(
         patch("ccx.cli.watch.start"),
     ):
         ctor.return_value.open.return_value = project
+        ctor.return_value.choose_tools.return_value = "both"
         CliRunner().invoke(cli, ["--home", str(settings.home), "open", str(project.path), *args])
         kwargs = ctor.return_value.open.call_args.kwargs
     expected = terminal and not args
@@ -833,7 +842,7 @@ def test_gateway_config_does_not_depend_on_agent_or_detection(
             app = Application(settings, runner, Mock())
             app.provisioner.provision.return_value = Credentials("ccx_x:secret", "ccx_x")
             app.docker.ensure = Mock()
-            app.open(project.path, agent=agent, prepare_only=True)
+            app.open(project.path, agent=agent, prepare_only=True, tools="both")
             state = app.store.location(project)
             configs.add((state / "proxy/gateway/nginx.conf").read_text())
     assert len(configs) == 1

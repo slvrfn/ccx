@@ -41,7 +41,7 @@ def test_local(settings: Settings) -> None:
         )
         assert run.invoke(cli, args, env=env).exit_code == 0
         with patch.dict("os.environ", env), pytest.raises(CcxError, match=key):
-            check_build(Settings.load(home))
+            check_build(Settings.load(home), "both")
     (home / "Dockerfile").write_text("# custom")
     (home / "src/ccx/cli.py").write_text("# old")
     result = run.invoke(cli, args + ["--check"], env={"GRAPHIFY_VERSION": "99.99.99"})

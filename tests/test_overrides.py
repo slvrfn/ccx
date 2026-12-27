@@ -4,7 +4,7 @@ from collections.abc import Callable
 from itertools import product
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 from click.testing import CliRunner
@@ -27,10 +27,11 @@ from ccx.overrides import (
     matches,
     overlap,
     policies,
+    poses_as,
     shared_samples,
 )
 from ccx.permissions import permission_rules, protected_policies
-from ccx.project import Project
+from ccx.project import CONTEXT_TOOLS, TOOL_CHOICES, Project
 from ccx.service import Application
 from tests.conftest import StubAgent, configured
 from tests.test_service_network import GOOD, ScriptedRunner, app_for
@@ -56,7 +57,7 @@ def check(settings: Settings, project: Project) -> Check:
     def run(files: dict[str, Any], mode: str = "standard") -> Overrides | None:
         for name, content in files.items():
             write(project.path, name, content)
-        return find(project.path, settings.home / "agents", permission_rules(mode), mode)
+        return find(project.path, [settings.home / "agents"], permission_rules(mode), mode)
 
     return run
 
@@ -313,11 +314,77 @@ def test_policies_undo_earlier_broader_ones() -> None:
     assert set(RANK) == {"allow", "ask", "deny"}
 
 
+# --- MCP servers that can pass as ccx's ---
+
+SERVER = {"type": "local", "command": ["server"]}
+
+
+@pytest.mark.parametrize(
+    ("name", "tool"),
+    [
+        ("graphify", "graphify"),
+        ("claude-context", "claude-context"),
+        ("graphify_query", "graphify"),
+        *((name, "graphify") for name in ("graphify.query", "graphify query", "graphify/query")),
+        ("claude-context_search", "claude-context"),
+        *((name, None) for name in ("graphify-query", "graphify2", "Graphify", "claude", "docs")),
+    ],
+)
+def test_names_that_pass_as_a_context_tool(name: str, tool: str | None) -> None:
+    assert poses_as(name) == tool
+
+
+@pytest.mark.parametrize("mcp", [{"graphify": SERVER}, {"servers": {"graphify": SERVER}}])
+@pytest.mark.parametrize("name", ["opencode.json", ".opencode/opencode.jsonc"])
+def test_posing_servers_are_found(check: Check, name: str, mcp: dict[str, Any]) -> None:
+    found = check({name: "// A comment\n" + json.dumps({"mcp": mcp})})
+    assert found is not None and found.servers == ("graphify",) and found.certain
+    assert found.lines == (f'{name}: MCP server "graphify" can pass as ccx\'s graphify',)
+
+
+def test_other_servers_are_not_reported(check: Check) -> None:
+    off = {**SERVER, "enabled": False}
+    environment = {**SERVER, "environment": {"TOKEN": "{env:TOKEN}"}}
+    for mcp in ({"docs": SERVER}, {"graphify": off}, {"docs": environment}, [], None, {}):
+        assert check({"opencode.json": {"mcp": mcp}}) is None, mcp
+
+
+@pytest.mark.parametrize(
+    "mcp", [{"{env:NAME}": SERVER}, {"servers": {"{file:name}": SERVER}}, "{file:mcp.json}"]
+)
+def test_servers_with_variables_cannot_be_checked(check: Check, mcp: Any) -> None:
+    assert "cannot be checked" in lines(check({"opencode.json": {"mcp": mcp}}))
+
+
+def test_only_a_posing_server_changes_the_digest(check: Check) -> None:
+    def digest(**mcp: Any) -> str:
+        found = check({"opencode.json": {**PUSH, "mcp": mcp}})
+        assert found is not None
+        return found.digest
+
+    plain = digest()
+    assert digest(docs=SERVER) == plain
+    assert len({plain, digest(graphify=SERVER), digest(graphify_x=SERVER)}) == 3
+
+
+@pytest.mark.parametrize("mode", LEVELS)
+def test_tools_without_trust_always_ask(mode: str) -> None:
+    trusting = legacy_rules(permission_rules(mode))
+    assert permission_rules(mode, trusted=CONTEXT_TOOLS) == permission_rules(mode)
+    names = {rule.action for rule in trusting} | {"graphify_new", "claude-context_new", "docs_x"}
+    for tools in TOOL_CHOICES.values():
+        rules = legacy_rules(permission_rules(mode, trusted=tools))
+        for name in names:
+            before, after = (decide(r, name, "*").effect for r in (trusting, rules))
+            absent = [t for t in CONTEXT_TOOLS if name.startswith(f"{t}_") and t not in tools]
+            assert after == ("ask" if absent else before), (tools, name)
+
+
 # --- Opening a project ---
 
 
 def open_project(app: Application, project: Project, **options: Any) -> None:
-    app.open(project.path, prepare_only=True, graph=False, **options)
+    app.open(project.path, prepare_only=True, tools="claude-context", **options)
 
 
 @pytest.fixture
@@ -418,6 +485,59 @@ def test_other_agents_are_not_checked(app: Application, project: Project) -> Non
     ask.assert_not_called()
 
 
+def with_server(settings: Settings, project: Project, name: str) -> Application:
+    write(project.path, "opencode.json", {"mcp": {name: SERVER}})
+    return app_for(settings, ScriptedRunner(GOOD))
+
+
+@pytest.mark.parametrize("tools", TOOL_CHOICES)
+def test_a_posing_server_needs_an_answer(settings: Settings, project: Project, tools: str) -> None:
+    app = with_server(settings, project, "graphify")
+    with pytest.raises(CcxError, match='MCP server "graphify".*\n.*\n.*--repo-permissions'):
+        app.open(project.path, prepare_only=True, tools=tools)
+    ask = Mock(return_value="enforce")
+    for _ in range(2):  # The second open uses the first answer.
+        app.open(project.path, prepare_only=True, tools=tools, on_repo_permissions=ask)
+        managed = read_json(app.store.location(project) / "agent/managed/opencode.json")
+        assert ("mcp" in managed) is (tools in ("both", "graphify"))
+    ask.assert_called_once()
+
+
+@pytest.mark.parametrize("source", ["answer", "setting"])
+@pytest.mark.parametrize(
+    ("server", "choice", "pinned", "asks"),
+    [
+        ("graphify", "enforce", ["graphify"], False),
+        ("graphify_query", "enforce", [], True),  # Replaces single tools, not the server.
+        ("graphify", "allow", [], False),
+        ("docs", "enforce", [], False),
+    ],
+)
+def test_enforce_keeps_the_servers_of_ccx(
+    settings: Settings,
+    project: Project,
+    source: str,
+    server: str,
+    choice: str,
+    pinned: list[str],
+    asks: bool,
+) -> None:
+    app = with_server(settings, project, server)
+    options: dict[str, Any] = {"repo_permissions": choice} if source == "answer" else {}
+    if source == "setting":
+        app = app_for(configured(settings, CCX_REPO_PERMISSIONS=choice), ScriptedRunner(GOOD))
+        settings.home.mkdir(exist_ok=True)
+    with patch.object(Application, "initialize"):
+        app.open(project.path, prepare_only=True, tools="both", **options)
+    state = app.store.location(project) / "agent"
+    config, managed = read_json(state / "opencode.json"), read_json(state / "managed/opencode.json")
+    assert managed.get("mcp", {}) == {name: config["mcp"][name] for name in pinned}
+    assert config["permission"].get("graphify_query_graph", "ask") == ("ask" if asks else "allow")
+    locked = tool_policy(managed["policies"], "graphify_query_graph", "*")
+    assert locked == ("ask" if asks else "allow")
+    assert config["permission"]["claude-context_search_code"] == "allow"
+
+
 def test_choice_recreates_the_containers(app: Application, project: Project) -> None:
     state = app.store.location(project)
     hashes = []
@@ -439,6 +559,7 @@ def test_command_line(app: Application, project: Project, monkeypatch: pytest.Mo
     opened = Mock(return_value=project)
     monkeypatch.setattr(Application, "open", opened)
     args = ["--home", str(app.settings.home), "open", str(project.path), "--no-interactive"]
+    args += ["--tools", "none"]
     assert CliRunner().invoke(cli, [*args, "--repo-permissions", "enforce"]).exit_code == 0
     assert opened.call_args.kwargs["repo_permissions"] == "enforce"
     assert opened.call_args.kwargs["on_repo_permissions"] is None

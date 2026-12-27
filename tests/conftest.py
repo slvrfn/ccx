@@ -151,6 +151,7 @@ def container_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for key, value in {
         "HOME": str(tmp_path / "home"),
         "CCX_PROJECT_PATH": str(root),
+        "CCX_GRAPH_ENABLED": "true",
         "CCX_GRAPH_OUT": "artifacts/graph",
         "CCX_GRAPH_SEMANTIC": "false",
         "CCX_GRAPH_VERSION": "0.9.83",

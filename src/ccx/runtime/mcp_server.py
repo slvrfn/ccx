@@ -96,6 +96,7 @@ def index_codebase(path: str, force: bool = False) -> str:
             # Keep the first baseline: updating it on every refresh would hide gradual drift.
             if (record := embedding_record()) is not None:
                 probe = recorded_probe(record)
+        graph = os.environ.get("CCX_GRAPH_OUT")  # Unset if the project has no graph.
         if force or status["status"] != "indexed":
             output = run_upstream(
                 "index_codebase",
@@ -103,7 +104,7 @@ def index_codebase(path: str, force: bool = False) -> str:
                     "path": str(root()),
                     "force": force,
                     "ignorePatterns": [
-                        os.environ["CCX_GRAPH_OUT"] + "/**",
+                        *([f"{graph}/**"] if graph else []),
                         ".opencode/**",
                         ".env",
                         ".env.*",

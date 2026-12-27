@@ -5,9 +5,10 @@ from pathlib import Path
 from typing import Any
 
 from ccx import __version__
-from ccx.config import Settings, asset_root, inputs, shipped_defaults
+from ccx.config import Settings, asset_root, inputs, shipped_defaults, template_changes
 from ccx.errors import CcxError
 from ccx.inspection import display, issue
+from ccx.project import TOOL_CHOICES, TOOL_PINS
 
 PINS = ("GRAPHIFY_VERSION", "CLAUDE_CONTEXT_VERSION", "OPENCODE_IMAGE")
 REVIEW = "different/review"
@@ -19,10 +20,24 @@ def guards(path: Path) -> dict[str, str]:
     return dict(re.findall(r'^RUN test "\$(\w+)" = "([\d.]+)"', path.read_text(), re.M))
 
 
-def check_build(settings: Settings) -> None:
+def check_dockerfile(home: Path, tools: str) -> None:
+    """Fail if the user's own Dockerfile would install tools that a project does not include."""
+    path = home / "Dockerfile"
+    if tools == "both" or not path.is_file() or "Dockerfile" in template_changes(home)[0]:
+        return
+    if not re.search(r"^ARG CCX_TOOLS\b", path.read_text(), re.M):
+        raise CcxError(
+            f"{path} was edited and always installs both claude-context and graphify. Merge the "
+            f"lines that use CCX_TOOLS from {asset_root() / 'Dockerfile'}, or run ccx init "
+            "--force to replace all edited templates."
+        )
+
+
+def check_build(settings: Settings, tools: str) -> None:
+    check_dockerfile(settings.home, tools)
     _, sources, _ = inputs(settings.home)
     for key, pin in guards(settings.home / "Dockerfile").items():
-        if settings.get(key) != pin:
+        if TOOL_PINS[key] in TOOL_CHOICES[tools] and settings.get(key) != pin:
             raise CcxError(
                 f"{key}: Dockerfile requires {pin}; correct {sources[key]} or remove the override, then run ccx deps status --check."
             )

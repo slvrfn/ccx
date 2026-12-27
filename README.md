@@ -1,7 +1,7 @@
 # Code Context CLI
 
-`ccx` provides a local development environment combining OpenCode, Claude Context
-semantic search, and Graphify code graphs. This README is the user guide and command
+`ccx` provides an isolated local development environment for OpenCode. Each project can
+include Claude Context semantic search, Graphify code graphs, both, or neither. This README is the user guide and command
 reference for version `0.1.0`; the commands and defaults below match the supplied
 implementation, not hypothetical upstream features.
 
@@ -54,13 +54,15 @@ inspection errors exit 1, and --check also fails on missing inputs or proven inc
 
 There are two independent kinds of code context. Use semantic search to locate
 implementations by meaning, and use the graph to explore structural relationships.
+Both are optional: you [choose them per project](#context-tools) at the first `ccx open`.
+The isolation, egress policy, credential handling, and permissions are the same either way.
 
 | Component | Role | When it is used |
 | --- | --- | --- |
 | OpenCode | Default interactive coding assistant | `ccx open .` |
-| Claude Context | Code chunks, embeddings, and semantic search | Indexing and `ccx search` |
-| Graphify | Structural graph, communities, and reports | Enabled by default; optional per project |
-| Milvus | Stores semantic vectors | Shared by registered projects, with separate collections |
+| Claude Context | Code chunks, embeddings, and semantic search | Projects that include `claude-context` |
+| Graphify | Structural graph, communities, and reports | Projects that include `graphify` |
+| Milvus | Stores semantic vectors | Shared by the projects that include `claude-context`, with separate collections |
 | MinIO and etcd | Storage and metadata services for Milvus | Started with the shared platform |
 | Attu | Optional Milvus administration UI | `ccx platform up --ui` |
 | Combined watcher | Refreshes both enabled backends after file changes | Opt in with `--watch` or `ccx watch` |
@@ -83,7 +85,7 @@ Engine/Desktop installation with Compose v2. Native Windows is not supported by
 this implementation; use WSL2 with the repository on its Linux filesystem.
 
 - **Model endpoints:** provide an OpenAI-compatible inference endpoint for OpenCode
-  and an embedding endpoint for Claude Context. ccx does not install or serve models.
+  and, only for projects that include `claude-context`, an embedding endpoint. ccx does not install or serve models.
 - **Network access:** initial installation and image builds download dependencies
   and container images. This is not an offline installation bundle.
 - **Repository trust:** the project container can write to the mounted repository.
@@ -133,7 +135,8 @@ EMBEDDING_API_KEY=
 EMBEDDING_MODEL=qwen-embed-4B
 ```
 
-Each `*_API_BASE_URL` is a complete base URL and is required. The shipped default
+Each `*_API_BASE_URL` is a complete base URL. The embedding values are required only for
+projects that include `claude-context`. The shipped default
 points at the organization endpoint; point the setting at your own
 OpenAI-compatible endpoint as needed. `ccx open` loads the model list from the
 inference endpoint, and OpenCode offers all of those models. Set `INFERENCE_MODEL` to
@@ -142,23 +145,22 @@ the service gateway uses these URLs; the agent sees `http://inference:8080/v1` a
 `http://embedding:8081/v1` and never receives the real keys.
 
 ```bash
-# Optional explicit startup; ccx open also starts the shared platform.
-ccx platform up
-
-# Register, index, build the graph, and enter OpenCode.
+# Register, choose the context tools, index, and enter OpenCode.
 ccx open /absolute/path/to/repository
 ```
 
 The first open can take longer because it builds an image and creates the initial
-indexes. To initialize context without entering OpenCode, use:
+indexes. If the project includes `claude-context`, it also starts the shared platform. To
+initialize context without entering OpenCode, state the tools:
 
 ```bash
-ccx open /absolute/path/to/repository --no-interactive
+ccx open /absolute/path/to/repository --tools both --no-interactive
 ccx status /absolute/path/to/repository
 ```
 
 `ccx env check` checks configuration key drift and configuration parsing. It does
-not test API keys, model availability, Docker connectivity, or endpoint health.
+not test API keys, model availability, Docker connectivity, or endpoint health. Its
+`claude_context` entry is `ok`, or says why no project could include `claude-context`.
 
 ## Command conventions and quick reference
 
@@ -166,7 +168,7 @@ not test API keys, model availability, Docker connectivity, or endpoint health.
 repository's path or its generated slug; `ccx open` requires a path, not a slug.
 
 ```bash
-ccx open "/home/me/projects/my app" --no-interactive
+ccx open "/home/me/projects/my app" --tools both --no-interactive
 ccx status "/home/me/projects/my app"
 
 # From inside the registered repository:
@@ -196,11 +198,12 @@ requirements, especially for watcher startup and destructive operations.
 | `ccx plugin remove NAME` | Remove an imported plugin | `--project` |
 | `ccx agents list` | Show the permission level, each agent's role, and the test files | `--project`, `--json` |
 | `ccx agents set NAME ROLE` | Give an OpenCode agent a role | `--project` |
+| `ccx agents customize NAME` | Give a project its own copy of a shared agent | `--project` |
 | `ccx agents tests PATTERN...` | Set the files that testers may edit | `--project` |
 | `ccx platform up` | Start shared services and wait for health checks | `--ui` |
 | `ccx platform status` | Show Compose service status | No command-specific options |
 | `ccx platform down` | Stop shared platform services; retain volumes | `--yes` |
-| `ccx open PATH` | Register/configure/start a project and normally refresh it | `--agent`, `--graph`, `--no-graph`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild`, `--keep-alive`, `--reindex-on-change`, `--update`, `--permissions`, `--repo-permissions`, `--agent-scripts`, `--no-agent-scripts` |
+| `ccx open PATH` | Register/configure/start a project and normally refresh it | `--tools`, `--agent`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild`, `--keep-alive`, `--reindex-on-change`, `--update`, `--permissions`, `--repo-permissions`, `--agent-scripts`, `--no-agent-scripts` |
 | `ccx status TARGET` | Show project, container, watcher, and context status | No command-specific options |
 | `ccx search TARGET QUERY` | Search indexed code semantically | No command-specific options |
 | `ccx graph-status TARGET` | Read local graph status and counts | No command-specific options |
@@ -398,15 +401,14 @@ does not require a full reindex. Stop any running ccx watcher before reopening t
 
 ### `ccx open PATH [OPTIONS]`
 
-Registers the path, writes the selected agent's configuration, starts the shared
-platform, builds or reuses the image, and starts the project container. Normally
-it then refreshes semantic context and the enabled graph before launching the agent.
+Registers the path, writes the selected agent's configuration, builds or reuses the image,
+and starts the project container. With `claude-context`, it also starts the shared platform.
+Normally it then refreshes the included context tools before launching the agent.
 
 | Option | Default | Behavior |
 | --- | --- | --- |
 | `--agent NAME` | `opencode` | Select a built-in or installed adapter; see `ccx open --help` |
-| `--graph` | Use `GRAPHIFY_ENABLED` if neither graph flag is supplied | Enable Graphify for this opening |
-| `--no-graph` | Not selected | Disable Graphify registration and refresh for this project |
+| `--tools CHOICE` | Ask at the first open, then keep | `both`, `claude-context`, `graphify` or `none`: set and remember the project's [context tools](#context-tools) |
 | `--watch` | Off | Start the detached combined watcher after setup |
 | `--interval SECONDS` | `WATCH_DEBOUNCE_SECONDS`, initially `5` | Set watcher quiet-period debounce; CLI minimum is `0.1` seconds |
 | `--no-interactive` | Off | Prepare the chosen agent but do not launch its interface |
@@ -423,9 +425,10 @@ it then refreshes semantic context and the enabled graph before launching the ag
 ```bash
 ccx open .                              # Refresh and enter OpenCode
 ccx open . --no-interactive             # Refresh and return to the shell
-ccx open . --no-graph                   # Semantic context without graph integration
+ccx open . --tools claude-context       # Semantic search without the graph, from now on
+ccx open . --tools none                 # Only the isolated environment
 ccx open . --keep-alive                 # Keep containers and any watcher after exiting
-ccx open . --graph --watch --interval 2 # Both contexts, interactive, with watching
+ccx open . --watch --interval 2         # Interactive, with watching
 ccx open . --watch --no-interactive     # Headless setup with a detached watcher
 ccx open . --agent-scripts              # Let the ultracode agent write scripts in this session
 ccx open . --prepare-only --no-interactive
@@ -475,10 +478,6 @@ ccx open . --rebuild --no-interactive
   and recreates the full stack. Exit active OpenCode sessions and stop its
   watcher first. The repository bind mount and persistent HOME volume survive;
   arbitrary container-layer changes do not.
-- **Graph setting lifetime:** the selected graph setting is stored for later
-  commands, but a subsequent `open` without either graph flag recomputes it from
-  `GRAPHIFY_ENABLED`. To keep graph integration off, set the environment default
-  to `false` or pass `--no-graph` on each reopen.
 - **Preparation versus interaction:** `--prepare-only` does not imply
   `--no-interactive`. Pair them to prepare an import target without launching
   OpenCode, and do not add `--watch` if you want it to remain unindexed.
@@ -491,10 +490,46 @@ ccx open . --rebuild --no-interactive
   instructions, skill, and plugin files. Do not expect hand edits to those
   generated files to survive another `open`.
 
+### Context tools
+
+The first `ccx open` of a project asks which context tools to include. ccx remembers the answer.
+
+| Choice | Includes | Needs |
+| --- | --- | --- |
+| `both` | Semantic search and the code graph | An embedding endpoint; the shared platform |
+| `claude-context` | Semantic search | An embedding endpoint; the shared platform |
+| `graphify` | The code graph | Nothing else |
+| `none` | Only the isolated environment | Nothing else |
+
+A tool that is not included is absent: it is not in the project's image, is not configured or
+indexed, and its services are not started for the project. The instructions that ccx generates and
+the [shared agents](#shared-opencode-agents) do not mention it. Commands that need it say how to
+add it.
+
+- **Without a terminal** or with `--no-interactive`, a first open needs `--tools`. Otherwise it stops
+  with an error before any change.
+- **Add a tool** with `ccx open . --tools both`. `--tools` always states the complete set. ccx builds
+  the image for that choice, starts what it needs, and indexes the project.
+- **Remove a tool** in the same way, for example with `--tools none`. If the tool left an index or a
+  graph, ccx asks whether to keep or delete it. Without a terminal it keeps the data and prints the
+  command that deletes it: `ccx clear-index` or `ccx clear-graph`. Both also work after the tool is
+  gone. To delete an index, ccx starts the shared platform if necessary. If that stops halfway, run
+  the command again. Otherwise, adding the tool again builds a new index.
+- **If the open fails** before the new containers start, the project keeps its previous tools. Run the
+  command with `--tools` again.
+- **A graph that Graphify left** stays out of the semantic index. ccx decides this when you remove
+  Graphify, or at the first open without it. If a project never had Graphify, a `graphify-out/` that
+  appears later, for example from a branch, is indexed like other files.
+- **Shared platform:** ccx never stops it by itself. When no project uses `claude-context` any
+  longer, it suggests `ccx platform down`.
+- **Projects from an older ccx** keep `claude-context`, and Graphify if their last open had it.
+- **An edited `Dockerfile`** in the ccx home must use `CCX_TOOLS` like the shipped one. Otherwise ccx
+  accepts only `both` and says what to merge.
+
 ### Working inside OpenCode
 
-After `ccx open` enters the terminal UI, ask the assistant to use semantic search
-for implementation discovery or Graphify for relationships and impact analysis.
+After `ccx open` enters the terminal UI, ask the assistant to use the project's context
+tools: semantic search for implementation discovery, Graphify for relationships and impact analysis.
 For example, ask “Use semantic search to find token validation” or “Use the graph
 to identify callers of the authentication function.”
 
@@ -615,6 +650,18 @@ ccx remembers the choice for the project and asks again when the looser rules or
 change. To change it, use `ccx open . --repo-permissions enforce` or `allow`. To decide for all
 projects, set `CCX_REPO_PERMISSIONS` to `enforce` or `allow` instead of `ask`.
 
+The question also comes if the repository defines an MCP server that can pass as one of ccx's
+[context tools](#context-tools), such as `graphify`, or `graphify_query`, whose tool `graph` would
+become `graphify_query_graph`:
+
+| Choice | The project includes the tool | It does not |
+| --- | --- | --- |
+| `enforce` | ccx's server replaces one with the same name. If the repository's only starts with the name, every call of that tool asks | The repository's server works, and every call asks |
+| `allow` | The repository's server can replace ccx's, and its calls follow ccx's rules for that tool | The repository's server works. Its calls ask, unless the repository's rules allow them |
+
+These rules limit what the agent calls. OpenCode starts the repository's MCP servers by itself,
+without a question; the container and the egress policy limit what they can do.
+
 - **When ccx checks:** only at `ccx open`. Changes to the config during a session are
   noticed at the next open. `CCX_REPO_PERMISSIONS=enforce` applies all the time. The option
   `--repo-permissions enforce` is remembered only if there are looser rules; otherwise it applies
@@ -704,8 +751,36 @@ older ccx installed, it still has its old rules; remove its `permission` block t
 An agent's name may contain only unaccented letters, digits, and `.`, `_` or `-`. ccx does not link
 others and prints a note, because it cannot limit them.
 
-An interactive `ccx open` links each file into the repository's `.opencode/agents/`
-and removes those links when the session ends normally. An agent that already
+### Text for one context tool
+
+The files serve all projects, and projects can include different [context tools](#context-tools). Put
+text about a tool between markers, and only projects with that tool get it:
+
+```text
+- Read the callers first.{{ccx:graphify}} Use graphify to find them.{{ccx:end}}
+```
+
+The conditions are `claude-context`, `graphify`, `both`, `any` (at least one of them), and `one`
+(exactly one). Sections can span lines and contain other sections. They work only below the header. A
+line that a section leaves empty is removed. ccx stops with the file and line if a section is not
+valid. If an agent still mentions a tool that the project does not include, `ccx open` prints a note.
+
+### Another version for one project
+
+```bash
+ccx agents customize code-reviewer
+```
+
+This copies the shared agent to `projects/<slug>/agents/` in the application home. Edit the copy: it
+replaces the shared agent in this project only. Delete it to use the shared agent again. A new file in
+that folder adds an agent for this project. The role of such an agent also applies only to this
+project. The copy does not get later changes of the shared agent.
+
+### How agents reach the repository
+
+Every `ccx open` writes the project's version of each agent to `projects/<slug>/rendered-agents/`, so an
+edit takes effect at the next open. An interactive `ccx open` links these files into the repository's
+`.opencode/agents/` and removes those links when the session ends normally. An agent that already
 exists in the repository with the same name is never replaced. The links are not
 added to `.gitignore`, so do not commit them during a session.
 `--no-interactive` does not create links, so OpenCode then starts with its own default agent.
@@ -955,8 +1030,8 @@ snapshots are not restored blindly; ordinary `ccx open` also refreshes, so use
 ### `ccx clear-index TARGET [--yes]`
 
 Deletes only the project's semantic index and associated semantic state, leaving
-graph artifacts and source files intact. The project container must be running
-and the watcher must be stopped.
+graph artifacts and source files intact. The watcher must be stopped, and the project
+container must be running, unless the project no longer includes `claude-context`.
 
 ```bash
 ccx watch . --stop
@@ -970,8 +1045,9 @@ one. An ordinary `ccx reindex .` also refreshes the graph if it is enabled.
 ### `ccx clear-graph TARGET [--yes]`
 
 Deletes the configured graph output directory while leaving semantic vectors and
-source files outside that directory intact. The project container must be running,
-the watcher must be stopped, and the directory must carry ccx's ownership marker.
+source files outside that directory intact. The watcher must be stopped, the directory must
+carry ccx's ownership marker, and the project container must be running, unless the project no
+longer includes `graphify`.
 
 ```bash
 ccx watch . --stop
@@ -1079,13 +1155,13 @@ environment values must not contain line breaks.
 | `INFERENCE_API_BASE_URL` | `http://bifrost.cluster.desedev.com/openai/v1` | Required complete HTTP(S) base URL for the inference API |
 | `INFERENCE_API_KEY` | Empty | Inference credential for the configured endpoint |
 | `INFERENCE_MODEL` | Empty | Optional default model; overrides the default, not the list loaded from the endpoint |
-| `EMBEDDING_API_BASE_URL` | `http://bifrost.cluster.desedev.com/openai/v1` | Required complete HTTP(S) base URL for the embedding API |
+| `EMBEDDING_API_BASE_URL` | `http://bifrost.cluster.desedev.com/openai/v1` | Complete HTTP(S) base URL for the embedding API; required by projects with `claude-context` |
 | `EMBEDDING_API_KEY` | Empty | Embedding credential for the configured endpoint |
 | `EMBEDDING_MODEL` | `qwen-embed-4B` | Exact embedding model identifier |
 | `SAME_EMBEDDING_COSINE` | `0.99` | Lowest cosine similarity, above 0 and below 1, at which the endpoint still counts as the model that built the index |
 
-Both `*_API_BASE_URL` settings are required and are used verbatim as the base URL
-with trailing slashes removed. Include the required API prefix such as `/v1`
+The `EMBEDDING_*` settings matter only for projects that include `claude-context`. Both
+`*_API_BASE_URL` settings are used verbatim as the base URL with trailing slashes removed. Include the required API prefix such as `/v1`
 yourself, and do not put credentials in the URL.
 
 #### Model selection
@@ -1156,7 +1232,6 @@ an appropriate reachable interface and firewall rather than assuming container
 
 | Variable | Shipped default | Purpose |
 | --- | --- | --- |
-| `GRAPHIFY_ENABLED` | `true` | Graph default for `open` when neither graph flag is supplied |
 | `GRAPHIFY_OUT_DIR` | `graphify-out` | Repository-relative generated output directory |
 | `GRAPHIFY_SEMANTIC_EXTRACTION` | `false` | Enable inference-backed graph extraction instead of code-only extraction |
 | `GRAPHIFY_COMMIT_OUTPUT` | `false` | `true` stops ccx from adding the graph output directory to `.gitignore` |
@@ -1351,9 +1426,6 @@ ccx status /path/to/repository
 ccx watch /path/to/repository
 ```
 
-If you want Graphify disabled, include `--no-graph` on the reopen command rather
-than relying on an earlier opening's setting.
-
 ccx compares vectors, not names or URLs. Each refresh and search embeds one short test
 phrase and compares it with the vector saved when the index was built. This also
 detects a server that switches models without changing its address. An index without a
@@ -1419,13 +1491,16 @@ most often inspect. Replace the home path if using `CCX_HOME` or `--home`.
   milvus-user.yaml             Milvus settings; enables authentication
   templates.json               Shipped version behind each editable template
   projects/<slug>/
-    project.json               Registered source path and graph preferences
+    project.json               Registered source path and context tools
     credentials.json           Project Milvus user and password; mode 0600
     stack.json                 Content hash for container stack reuse
     generated.json             Which ccx build generated the project
     permissions.json           Permission level, agent roles, and test files you confirmed
-    repo-permissions.json      Your choice about the repository's looser permission rules
+    repo-permissions.json      Your choice about the repository's looser rules and its MCP servers
+    index-dropped.json         Only while the deletion of an index is not finished
     policy.yaml                Optional project egress overlay (you create it)
+    agents/                    Optional agent versions for this project only
+    rendered-agents/           Agents as this project gets them; mounted read-only
     agent/                     Mounted read-only at /ccx-config in the agent
       opencode.json            Generated provider, MCP, and permission configuration
       CONTEXT.md               Generated assistant guidance
@@ -1488,7 +1563,7 @@ reach for a destructive rebuild unnecessarily.
 | Previous index failed | Stop watcher, then `ccx reindex TARGET --full` |
 | Watcher is already running | `ccx watch TARGET --stop`, wait for shutdown, then restart with the desired interval |
 | Stop requested but watcher still running | Let the active indexing call finish; inspect status and watcher logs before reopening |
-| Graphify disabled | Reopen with `--graph`, unless you intentionally want semantic-only context |
+| `This project does not include ...` | Run the `ccx open PATH --tools ...` command in the message if you want the tool |
 | Unmanaged graph directory refused | Choose a new dedicated output directory or move old generated artifacts aside; do not forge a marker |
 | Graph missing or stale | Run `ccx build-graph TARGET`; use `--full` when deliberately forcing extraction |
 | Import target already exists | Export a backup, stop watcher, then explicitly clear the index and graph |

@@ -6,6 +6,8 @@ import os
 import re
 import secrets
 import shutil
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
@@ -136,19 +138,24 @@ class Settings:
         if error:
             raise CcxError(error)
         result = cls(home, values)
-        try:
+        with result._located(sources):
             result.validate()
+        return result
+
+    @contextmanager
+    def _located(self, sources: dict[str, str]) -> Generator[None]:
+        """Say where to repair a setting that is not valid."""
+        try:
+            yield
         except CcxError as exc:
             key = next((k for k in sources if k in str(exc) and k.isupper() and "_" in k), "")
             origin = "environment; " if sources.get(key) == "environment" else ""
             raise CcxError(
-                f"{exc} Check {origin}{home / '.env'}; repair and run ccx env check."
+                f"{exc} Check {origin}{self.home / '.env'}; repair and run ccx env check."
             ) from None
-        return result
 
     def validate(result: "Settings") -> None:
         for key in (
-            "GRAPHIFY_ENABLED",
             "GRAPHIFY_SEMANTIC_EXTRACTION",
             "GRAPHIFY_COMMIT_OUTPUT",
             "CCX_AGENT_SCRIPTS",
@@ -202,26 +209,41 @@ class Settings:
         for key in ("GRAPHIFY_VERSION", "CLAUDE_CONTEXT_VERSION"):
             if not re.fullmatch(r"\d+\.\d+\.\d+(?:[a-zA-Z0-9.+-]*)?", result.get(key)):
                 raise CcxError(f"{key} must be an exact package version.")
-        for prefix in ("INFERENCE", "EMBEDDING"):
-            result.url(prefix)
-            # The gateway writes the key into an nginx header directive.
-            if not HEADER_SAFE.fullmatch(result.get(f"{prefix}_API_KEY")):
-                raise CcxError(
-                    f"{prefix}_API_KEY must not contain quotes, backslashes, $, ;, braces "
-                    "or whitespace."
-                )
+        result._validate_endpoint("INFERENCE")
         result.validate_isolation()
+
+    def _validate_endpoint(self, prefix: str) -> None:
+        self.url(prefix)
+        # The gateway writes the key into an nginx header directive.
+        if not HEADER_SAFE.fullmatch(self.get(f"{prefix}_API_KEY")):
+            raise CcxError(
+                f"{prefix}_API_KEY must not contain quotes, backslashes, $, ;, braces "
+                "or whitespace."
+            )
+
+    def validate_semantic(self) -> None:
+        """Check what only projects with claude-context need: embeddings and Milvus."""
+        with self._located(inputs(self.home)[1]):
+            self._validate_endpoint("EMBEDDING")
+            remote = self.get("MILVUS_REMOTE_ADDRESS")
+            if remote and not re.fullmatch(r"[a-zA-Z0-9.-]+:\d{1,5}", remote):
+                raise CcxError("MILVUS_REMOTE_ADDRESS must be host:port, without a scheme.")
+            if remote and not 1 <= int(remote.rsplit(":", 1)[1]) <= 65535:
+                raise CcxError("MILVUS_REMOTE_ADDRESS port must be in 1..65535.")
+            if self.get("SIDECAR_MODE") == "remote" and not remote:
+                raise CcxError("SIDECAR_MODE=remote requires MILVUS_REMOTE_ADDRESS.")
+
+    def semantic_problem(self) -> str:
+        """Why no project could include claude-context, or an empty text."""
+        try:
+            self.validate_semantic()
+        except CcxError as exc:
+            return str(exc)
+        return ""
 
     def validate_isolation(self) -> None:
         if self.get("SIDECAR_MODE") not in ("local", "remote"):
             raise CcxError("SIDECAR_MODE must be local or remote.")
-        remote = self.get("MILVUS_REMOTE_ADDRESS")
-        if remote and not re.fullmatch(r"[a-zA-Z0-9.-]+:\d{1,5}", remote):
-            raise CcxError("MILVUS_REMOTE_ADDRESS must be host:port, without a scheme.")
-        if remote and not 1 <= int(remote.rsplit(":", 1)[1]) <= 65535:
-            raise CcxError("MILVUS_REMOTE_ADDRESS port must be in 1..65535.")
-        if self.get("SIDECAR_MODE") == "remote" and not remote:
-            raise CcxError("SIDECAR_MODE=remote requires MILVUS_REMOTE_ADDRESS.")
         if self.get("CCX_PROXY_LOG") not in ("off", "on"):
             raise CcxError("CCX_PROXY_LOG must be off or on.")
         if self.get("CCX_ROTATE_ON_OPEN") not in ("on", "off"):

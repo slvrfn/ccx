@@ -1,5 +1,4 @@
-"""Graphify adapter. No Claude Context dependency is allowed in this package."""
+"""Graphify adapter. No Claude Context dependency is allowed in this package.
 
-from ccx.graph.backend import Graphify
-
-__all__ = ["Graphify"]
+The container imports parts of it, so this file must not import the host's modules.
+"""

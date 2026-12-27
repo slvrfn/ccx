@@ -46,7 +46,7 @@ Guidance for reviewing changes to `ccx` (`code-context-cli`). Use this alongside
 - Pinned versions in `.env.example` / config: `CLAUDE_CONTEXT_VERSION` (0.1.15), `GRAPHIFY_VERSION` (0.9.83), `OPENCODE_IMAGE`, Milvus/etcd/MinIO/Attu images, and the digest-pinned proxy and gateway images. `scripts/check-pins.py` checks the first three.
 - Changing package versions alone fails the image build; update adapter, locks, image guards, contracts, and tests together.
 - `scripts/check-upstream.mjs` verifies expected exports of the pinned Node adapter.
-- `uv.lock` is the only source of Python versions. `scripts/lock.sh` updates it, exports `requirements-container.txt` from it, and regenerates the npm lock. `check-pins.py` fails if the export has a version that is not in `uv.lock`, or lacks a direct dependency.
+- `uv.lock` is the only source of Python versions. `scripts/lock.sh` updates it, exports one `requirements-container*.txt` for each choice of context tools from it, and regenerates the npm lock. `check-pins.py` fails if the export has a version that is not in `uv.lock`, or lacks a direct dependency.
 
 ## Async/thread boundary
 

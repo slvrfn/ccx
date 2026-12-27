@@ -17,13 +17,19 @@ project = tomllib.loads((root / "pyproject.toml").read_text())
 lock = tomllib.loads((root / "uv.lock").read_text())
 npm = json.loads((assets / "package.json").read_text())
 packages = json.loads((assets / "package-lock.json").read_text())["packages"]
-container = (assets / "requirements-container.txt").read_text()
+groups = project["dependency-groups"]
 mcp = "@zilliz/claude-context-mcp"
 
 
 def compare(key: str, *versions: object) -> None:
     if not defaults.get(key) or any(v != defaults[key] for v in (args.get(key), *versions)):
         raise SystemExit(f"{key} mismatch: compare defaults, Dockerfile, manifests and locks")
+
+
+def requirements(tools: str) -> str:
+    """The export for one choice of context tools (see ccx.project.TOOL_CHOICES)."""
+    suffix = "" if tools == "both" else f"-{tools}"
+    return (assets / f"requirements-container{suffix}.txt").read_text()
 
 
 def graph(text: str) -> str:
@@ -36,16 +42,29 @@ def graph(text: str) -> str:
 compare(
     "GRAPHIFY_VERSION",
     guards.get("GRAPHIFY_VERSION"),
-    graph(container),
-    graph("\n".join(project["dependency-groups"]["integration"])),
+    graph(requirements("both")),
+    graph(requirements("graphify")),
+    graph("\n".join(groups["graphify"])),
     next((p["version"] for p in lock["package"] if p["name"] == "graphifyy"), None),
 )
-shipped = set(re.findall(r"^([\w.-]+)==([^\s;]+)", container, re.M))
 locked = {(p["name"], p.get("version")) for p in lock["package"]}
 own = next(p for p in lock["package"] if p["name"] == project["project"]["name"])
-direct = {d["name"] for d in own["dependencies"] + own["dev-dependencies"]["integration"]}
-if shipped - locked or direct - {name for name, _ in shipped}:
-    raise SystemExit("requirements-container.txt differs from uv.lock: run scripts/lock.sh")
+dev = own["dev-dependencies"]
+direct = {
+    "both": own["dependencies"] + dev["integration"],
+    "claude-context": dev["runtime"] + dev["claude-context"],
+    "graphify": dev["runtime"] + dev["graphify"],
+    "none": dev["runtime"],
+}
+for tools, dependencies in direct.items():
+    shipped = set(re.findall(r"^([\w.-]+)==([^\s;]+)", requirements(tools), re.M))
+    names = {name for name, _ in shipped}
+    if shipped - locked or {d["name"] for d in dependencies} - names:
+        raise SystemExit(f"The {tools} requirements differ from uv.lock: run scripts/lock.sh")
+    absent = {"claude-context": {"graphifyy"}, "graphify": {"pymilvus", "milvus-lite"}}
+    absent["none"] = absent["claude-context"] | absent["graphify"]
+    if found := names & absent.get(tools, set()):
+        raise SystemExit(f"The {tools} requirements include {', '.join(sorted(found))}")
 compare(
     "CLAUDE_CONTEXT_VERSION",
     guards.get("CLAUDE_CONTEXT_VERSION"),

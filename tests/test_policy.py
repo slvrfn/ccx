@@ -418,6 +418,7 @@ class FakeMilvus:
     def __init__(self, root_password: str) -> None:
         self.passwords = {"root": root_password}
         self.databases, self.roles = ["default"], ["admin"]
+        self.collections: dict[str, list[str]] = {}
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     def urlopen(self, request: Any, timeout: float) -> io.BytesIO:
@@ -453,6 +454,10 @@ class FakeMilvus:
         elif path == "databases/create":
             assert body["dbName"] not in self.databases
             self.databases.append(body["dbName"])
+        elif path == "collections/list":
+            return self.collections[body["dbName"]]
+        elif path == "collections/drop":
+            self.collections[body["dbName"]].remove(body["collectionName"])
         elif path == "roles/create":
             assert body["roleName"] not in self.roles
             self.roles.append(body["roleName"])
@@ -604,3 +609,17 @@ def test_cli_policy_show_includes_the_project(settings: Settings, project: Proje
 
 def test_assets_policy_baseline_is_packaged() -> None:
     assert (asset_root() / "policy/baseline.yaml").is_file()
+
+
+def test_drop_index_deletes_only_the_projects_collection(
+    settings: Settings, project: Project, milvus: FakeMilvus
+) -> None:
+    provisioner = provision.LocalMilvusProvisioner(settings)
+    provisioner.drop_index(project)  # Nothing was provisioned.
+    credentials = provisioner.provision(project)
+    milvus.collections = {project.milvus_name: [], "default": [project.collection]}
+    provisioner.drop_index(project)  # Nothing was indexed.
+    milvus.collections[project.milvus_name] = [project.collection, "other"]
+    provisioner.drop_index(project)
+    assert milvus.collections == {project.milvus_name: ["other"], "default": [project.collection]}
+    assert provisioner.provision(project) == credentials
