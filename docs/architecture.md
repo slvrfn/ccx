@@ -381,9 +381,13 @@ tags are pinned to versions; the proxy and gateway images are pinned by digest. 
 approve multi-architecture image digests in your registry and scan all dependency
 layers. No vulnerability-free claim is made.
 
-The npm manifest explicitly overrides `langsmith`, `qs`, and `uuid` to patched
-versions. These transitive changes are locked and included in the live semantic
-integration test; unused embedding-provider paths are not thereby certified.
+The npm manifest explicitly overrides `glob`, `langsmith`, `qs`, `uuid`, and `zod` to
+patched versions. These transitive changes are locked and included in the live semantic
+integration test; unused embedding-provider paths are not thereby certified. `glob` and
+`zod` are newer major versions than Claude Context declares: it never imports `glob`, and
+`zod` 4 still ships the `zod/v3` API that LangChain loads. `npm ci` still reports
+`prebuild-install` and `node-domexception` as deprecated. They come from `faiss-node` and
+`@google/genai`, whose newest releases still need them, and have no known advisory.
 
 ## Portable snapshots and failure semantics
 

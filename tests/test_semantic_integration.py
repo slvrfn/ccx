@@ -31,6 +31,8 @@ INDEX_TIMEOUT_SECONDS = 300
     os.environ.get("CCX_TEST_SEMANTIC") != "1",
     reason="Requires opt-in, Node dependencies and local Milvus Lite.",
 )
+# milvus-lite 2.5.1 imports pkg_resources. The setuptools pin keeps that working.
+@pytest.mark.filterwarnings("ignore:pkg_resources is deprecated as an API:UserWarning")
 def test_real_semantic_lifecycle_and_transfer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
