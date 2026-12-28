@@ -18,7 +18,7 @@ description: Load when you need to understand the ccx codebase: its source layou
 - `generated.py` — generated agent files, `runtime.env`, managed OpenCode settings (`managed_config`: role limits, delegation, agent scripts), `guidance()` for the included context tools, the link that gives OpenCode the shared agents.
 - `agent_files.py` — renders the user's agents for a project: sections for context tools, versions for one project (`ccx agents customize`), and other names if the repository has the same agent. `Setup` holds which agents and config a session gets.
 - `policy.py` — egress policy loading, validation, and merging; adds the `INFERENCE_API_BASE_URL` host. `render.py` — Squid and nginx configuration from the policy.
-- `models.py` — loads the inference model list on the host and resolves the default model; reads Bifrost's model details (`Catalog`, `Model`).
+- `models.py` — loads the inference model list on the host, keeps only chat models (`_is_chat`), and resolves the default model; reads Bifrost's model details (`Catalog`, `Model`).
 - `provision.py` — per-project Milvus database, role, user, and stored credential.
 - `plugins.py` — imported OpenCode plugin snapshots, digests, and rendering.
 - `inspection.py` — `config show` report. `dependencies.py` — `deps status` report and build pin guard.

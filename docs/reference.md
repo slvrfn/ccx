@@ -124,7 +124,7 @@ Each `*_API_BASE_URL` is a complete base URL. The embedding values are required 
 projects that include `claude-context`. The shipped default
 points at the organization endpoint; point the setting at your own
 OpenAI-compatible endpoint as needed. `ccx open` loads the model list from the
-inference endpoint, and OpenCode offers all of those models. Set `INFERENCE_MODEL` to
+inference endpoint, and OpenCode offers its chat models. Set `INFERENCE_MODEL` to
 preselect one; see [model selection](#model-selection). Apart from that request, only
 the service gateway uses these URLs; the agent sees `http://inference:8080/v1` and
 `http://embedding:8081/v1` and never receives the real keys.
@@ -1231,19 +1231,28 @@ yourself, and do not put credentials in the URL.
 
 `ccx open` requests `INFERENCE_API_BASE_URL` + `/models` from the host, with
 `INFERENCE_API_KEY` if it is set, and without following redirects. For
-`host.docker.internal` it requests `127.0.0.1`. The model named by `EMBEDDING_MODEL`
-is left out of the list.
+`host.docker.internal` it requests `127.0.0.1`.
 
-| `INFERENCE_MODEL` | Model list | Result |
+OpenCode offers only chat models. ccx leaves out:
+
+- the model named by `EMBEDDING_MODEL`, with or without a provider in front (`provider/model`);
+- models that the server reports as unable to chat or to write text;
+- models whose name shows another purpose, such as `text-embedding-3-small`, `bge-m3`,
+  `qwen3-reranker-8b`, `whisper-1` or `tts-1`.
+
+Few servers report what a model is for, so an image model with an unusual name can still
+appear. If ccx leaves out a model that can chat, set `INFERENCE_MODEL` to its exact name.
+
+| `INFERENCE_MODEL` | Chat models in the list | Result |
 | --- | --- | --- |
-| Set | Loaded | OpenCode offers all models and preselects this one, even if it is not listed |
-| Set | Not available | ccx prints a warning, and OpenCode offers only this model |
-| Empty | One model | That model is the default |
-| Empty | Several models | OpenCode offers all models and uses its own selection |
-| Empty | Not available | `ccx open` stops before it changes any container |
+| Set | Loaded | OpenCode offers all of them and preselects this one, even if it is not listed |
+| Set | None, or no list | ccx prints a warning, and OpenCode offers only this model |
+| Empty | One | That model is the default |
+| Empty | Several | OpenCode offers all of them and uses its own selection |
+| Empty | None, or no list | `ccx open` stops before it changes any container |
 
 `GRAPHIFY_SEMANTIC_EXTRACTION=true` needs one model. If `INFERENCE_MODEL` is
-empty and several models are listed, `ccx open` stops and asks you to set it.
+empty and several chat models are listed, `ccx open` stops and asks you to set it.
 
 #### Bifrost endpoints
 

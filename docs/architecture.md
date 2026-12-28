@@ -536,7 +536,14 @@ whitespace, quotes, backslashes, `$`, `;`, or braces at load time.
 policy is loaded and before any container change. The list goes into `opencode.json`.
 Only the default model goes into `runtime.env`, so a changed list does not recreate the
 stack. `INFERENCE_MODEL` overrides the default model. ccx does not guess a default from
-several models, because a gateway can also list embedding models.
+several models.
+
+Only chat models go into the list. No server reports a model's type directly, so `_is_chat`
+combines four checks: `EMBEDDING_MODEL`, also behind a provider prefix; `supported_methods`;
+`architecture.output_modalities`; and the name. The name is needed because Bifrost passes on the
+other two for only some providers, and not for an OpenAI-compatible server behind it. A model
+without these fields and with an ordinary name counts as a chat model. `INFERENCE_MODEL` skips
+all checks but the first, so that users can bring back a model that ccx leaves out by mistake.
 
 Bifrost serves its own model list at `<root>/v1/models`, where `<root>` is the configured
 path without a trailing `/v1` and `/openai`. ccx requests that first. A list with an

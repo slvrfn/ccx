@@ -31,6 +31,21 @@ MAX_TOKENS = 1_000_000_000
 # Same names and order as in runtime/context-sizes/sizes.mjs.
 CONTEXT_FIELDS = ("max_input_tokens", "context_length", "context_window", "max_model_len")
 MODEL_ID = re.compile(r"[^\s\x00-\x1f\x7f]+")
+# Names in "supported_methods": Bifrost's own, Gemini's and Cohere's.
+CHAT_METHODS = {
+    "chat_completion",
+    "chat_completion_stream",
+    "responses",
+    "responses_stream",
+    "generatecontent",
+    "chat",
+}
+# Most servers do not report what a model is for. These names are not used for chat models.
+NOT_CHAT = re.compile(
+    r"embed|rerank|sentence-transformers/"
+    r"|(?:^|[/._-])(?:bge|gte|e5|minilm|voyage|whisper|tts|moderation)(?:$|[-_.])",
+    re.IGNORECASE,
+)
 # Only the gateway container resolves this name; ccx itself runs on that host.
 CONTAINER_HOST = "host.docker.internal"
 
@@ -66,7 +81,7 @@ class Catalog:
 
 
 def fetch_models(settings: Settings) -> Catalog:
-    """Load the model list, without the embedding model, and detect a Bifrost gateway."""
+    """Load the chat models of the endpoint, and detect a Bifrost gateway."""
     path = endpoint_parts(settings.url("INFERENCE"))[3]
     native, generic = bifrost_models_path(path), f"{path}/models"
     data: Any = None
@@ -87,13 +102,34 @@ def fetch_models(settings: Settings) -> Catalog:
     found: dict[str, Model] = {}
     for entry in entries:
         name = entry.get("id") if isinstance(entry, dict) else None
-        if (
-            isinstance(name, str)
-            and MODEL_ID.fullmatch(name)
-            and name != settings.get("EMBEDDING_MODEL")
-        ):
+        if isinstance(name, str) and MODEL_ID.fullmatch(name) and _is_chat(settings, name, entry):
             found.setdefault(name, _model(name, entry, bifrost))
     return Catalog(tuple(found.values()), bifrost)
+
+
+def _is_chat(settings: Settings, name: str, entry: dict[str, Any]) -> bool:
+    """False if the settings, the endpoint, or the name say that the model cannot chat."""
+    embedding = settings.get("EMBEDDING_MODEL")
+    # Bifrost lists "provider/model" but also accepts requests without the provider.
+    if embedding and (name == embedding or name.endswith(f"/{embedding}")):
+        return False
+    if name == settings.get("INFERENCE_MODEL"):
+        return True  # The user's choice counts, also if the checks below are wrong.
+    methods = _words(entry.get("supported_methods"))
+    if methods and not methods & CHAT_METHODS:
+        return False
+    architecture = entry.get("architecture")
+    outputs = _words(
+        architecture.get("output_modalities") if isinstance(architecture, dict) else None
+    )
+    if outputs and "text" not in outputs:
+        return False
+    return not NOT_CHAT.search(name)
+
+
+def _words(value: Any) -> set[str]:
+    items = value if isinstance(value, list) else []
+    return {item.lower() for item in items if isinstance(item, str)}
 
 
 def _all_pages(settings: Settings, path: str, first: Any) -> list[Any]:
@@ -205,7 +241,7 @@ def resolve_models(settings: Settings) -> tuple[Settings, Catalog]:
     try:
         catalog = fetch_models(settings)
         if not catalog.models:
-            raise CcxError("The inference endpoint lists no usable models.")
+            raise CcxError("The inference endpoint lists no chat models.")
     except CcxError as exc:
         if not override:
             raise CcxError(f"{exc} Check INFERENCE_API_BASE_URL or set INFERENCE_MODEL.") from None

@@ -76,6 +76,75 @@ def test_fetch_filters_ids(settings: Settings, endpoint: Endpoint) -> None:
     assert endpoint.requests == [(NATIVE, None), ("/openai/v1/models", None)]
 
 
+@pytest.mark.parametrize("bifrost", [True, False])
+def test_fetch_omits_the_embedding_model_of_any_provider(
+    settings: Settings, endpoint: Endpoint, bifrost: bool
+) -> None:
+    ids = ["vectors", "dese/vectors", "dese/code", "dese/other-vectors"]
+    body = {"data": [{"id": name} for name in ids], **({"extra_fields": {}} if bifrost else {})}
+    endpoint.native = endpoint.body = json.dumps(body).encode()
+    found = fetch_models(configured(settings, endpoint, EMBEDDING_MODEL="vectors"))
+    assert found.bifrost is bifrost and found.ids == ("dese/code", "dese/other-vectors")
+    assert len(fetch_models(configured(settings, endpoint, EMBEDDING_MODEL="")).ids) == len(ids)
+
+
+@pytest.mark.parametrize(
+    ("entry", "chat"),
+    [
+        ({"supported_methods": ["embedding"]}, False),
+        ({"supported_methods": ["embedContent", "countTokens"]}, False),
+        ({"supported_methods": ["chat_completion", "responses"]}, True),
+        ({"supported_methods": ["generateContent", "countTokens"]}, True),
+        ({"supported_methods": ["embed", "chat"]}, True),
+        ({"supported_methods": []}, True),
+        ({"supported_methods": "embedding"}, True),
+        ({"supported_methods": [None, 3]}, True),
+        ({"architecture": {"output_modalities": ["EMBEDDING"]}}, False),
+        ({"architecture": {"output_modalities": ["image"]}}, False),
+        ({"architecture": {"output_modalities": ["TEXT"]}}, True),
+        ({"architecture": {"output_modalities": ["image", "text"]}}, True),
+        ({"architecture": {"output_modalities": None}}, True),
+        ({"architecture": ["EMBEDDING"]}, True),
+        ({"id": "openai/text-embedding-3-small"}, False),
+        ({"id": "dese/Qwen-Embed-4B"}, False),
+        ({"id": "x/BAAI/bge-m3"}, False),
+        ({"id": "voyage-code-3"}, False),
+        ({"id": "sentence-transformers/all-mpnet-base-v2"}, False),
+        ({"id": "x/qwen3-reranker-8b"}, False),
+        ({"id": "openai/whisper-1"}, False),
+        ({"id": "openai/tts-1"}, False),
+        ({"id": "x/gte5-chat"}, True),
+        ({"id": "x/bgebot"}, True),
+    ],
+)
+def test_fetch_keeps_only_chat_models(
+    settings: Settings, endpoint: Endpoint, entry: dict[str, Any], chat: bool
+) -> None:
+    entry = {"id": "x/model", **entry}
+    for extra in ({}, {"extra_fields": {}}):  # any server, and Bifrost
+        endpoint.native = endpoint.body = json.dumps({"data": [entry], **extra}).encode()
+        assert fetch_models(configured(settings, endpoint)).ids == ((entry["id"],) * chat)
+
+
+def test_fetch_keeps_the_chosen_default_model(settings: Settings, endpoint: Endpoint) -> None:
+    entry = {"id": "x/embed-chat", "context_length": 9000, "supported_methods": ["other"]}
+    endpoint.body = json.dumps({"data": [entry, {"id": "x/embed-2"}]}).encode()
+    found = fetch_models(configured(settings, endpoint, INFERENCE_MODEL="x/embed-chat"))
+    assert found.models == (Model("x/embed-chat", 9000),)
+
+
+def test_the_only_chat_model_is_the_default(
+    settings: Settings, endpoint: Endpoint, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(models, "fetch_models", fetch_models)
+    endpoint.lists("dese/code", "dese/bge-m3")
+    resolved, catalog = resolve_models(configured(settings, endpoint))
+    assert resolved.get("INFERENCE_MODEL") == "dese/code" and catalog.ids == ("dese/code",)
+    endpoint.lists("dese/bge-m3")
+    with pytest.raises(CcxError, match="lists no chat models.*set INFERENCE_MODEL"):
+        resolve_models(configured(settings, endpoint))
+
+
 def test_fetch_sends_configured_key(settings: Settings, endpoint: Endpoint) -> None:
     endpoint.lists("a")
     fetch_models(configured(settings, endpoint, INFERENCE_API_KEY=KEY))
