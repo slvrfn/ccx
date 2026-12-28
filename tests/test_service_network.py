@@ -165,8 +165,10 @@ def test_close_removes_rendered_files(settings: Settings, project: Project) -> N
     runner = ScriptedRunner(GOOD)
     app = app_for(settings, runner)
     app.open(project.path, prepare_only=True, tools="claude-context")
+    proxy = app.store.directory(project) / "proxy"
+    assert (proxy / "gateway/nginx.conf").exists()
     app.close(project)
-    assert not (app.store.directory(project) / "proxy").exists()
+    assert not [path for path in proxy.rglob("*") if path.is_file()]
     assert any(
         c[:3] == ["docker", "ps", "-aq"] and f"label=ccx.slug={project.slug}" in c
         for c in runner.calls

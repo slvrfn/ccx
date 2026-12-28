@@ -18,6 +18,8 @@ TOOL_CHOICES: dict[str, tuple[str, ...]] = {
     GRAPH: (GRAPH,),
     "none": (),
 }
+# How the user works with OpenCode, by the name that ccx open --ui takes.
+UI_CHOICES = TERMINAL, OPENCHAMBER = "terminal", "openchamber"
 TOOL_PINS = {"GRAPHIFY_VERSION": GRAPH, "CLAUDE_CONTEXT_VERSION": SEMANTIC}
 
 
@@ -35,6 +37,8 @@ class Project:
     semantic_enabled: bool = True
     # Graphify is not included, but graph_out may hold a graph that the index must leave out.
     graph_kept: bool = False
+    ui: str = TERMINAL
+    ui_port: int = 0  # On the host's loopback interface. 0 before the first open with a GUI.
 
     @classmethod
     def from_path(
@@ -97,6 +101,15 @@ class Project:
     @property
     def gateway(self) -> str:
         return f"ccx-{self.slug}-gw"
+
+    @property
+    def relay(self) -> str:
+        """The container that publishes the GUI, if the project has one."""
+        return f"ccx-{self.slug}-ui"
+
+    @property
+    def gui(self) -> bool:
+        return self.ui == OPENCHAMBER
 
     @property
     def milvus_name(self) -> str:
@@ -165,6 +178,8 @@ class ProjectStore:
             graph_out,
             data.get("semantic_enabled", True),  # Older projects always include it.
             data.get("graph_kept", (path / graph_out).exists()),
+            data.get("ui", TERMINAL),
+            data.get("ui_port", 0),
         )
 
     def stored(self, project: Project) -> Project | None:

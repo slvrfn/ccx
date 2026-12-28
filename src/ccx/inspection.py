@@ -9,7 +9,7 @@ from ccx.assignments import LEVEL, level_for
 from ccx.compatibility import config_files
 from ccx.config import LEVELS, Settings, asset_root, inputs, shipped_defaults, valid_directory
 from ccx.errors import CcxError
-from ccx.project import ProjectStore
+from ccx.project import UI_CHOICES, ProjectStore
 
 
 def display(key: str, value: str) -> str:
@@ -18,9 +18,13 @@ def display(key: str, value: str) -> str:
         "GRAPHIFY_SEMANTIC_EXTRACTION",
     ) and value.lower() in ("true", "false"):
         return value
-    if key in ("GRAPHIFY_VERSION", "CLAUDE_CONTEXT_VERSION") and re.fullmatch(
-        r"[0-9]+\.[0-9]+\.[0-9]+", value
-    ):
+    if key == "CCX_UI" and value in UI_CHOICES:
+        return value
+    if key in (
+        "GRAPHIFY_VERSION",
+        "CLAUDE_CONTEXT_VERSION",
+        "OPENCHAMBER_VERSION",
+    ) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value):
         return value
     if key == "CCX_AGENT_PERMISSIONS" and value in LEVELS:
         return value
@@ -95,8 +99,10 @@ def inspect_config(home: Path, target: str) -> dict[str, Any]:
         "project": project.slug,
         "path": str(project.path),
         "registered": registered,
-        "stored": {"tools": project.tools, "graph_out": "[hidden]"} if registered else None,
-        "precedence": "open --agent-scripts/--no-agent-scripts > environment > .env > shipped defaults. Context tools: open --tools > this project's last open. Permission level: open --permissions > environment > this project > .env",
+        "stored": {"tools": project.tools, "ui": project.ui, "graph_out": "[hidden]"}
+        if registered
+        else None,
+        "precedence": "open --agent-scripts/--no-agent-scripts > environment > .env > shipped defaults. Context tools: open --tools > this project's last open. Interface: open --ui > this project's last open > environment > .env. Permission level: open --permissions > environment > this project > .env",
         "paths": [
             {"owner": owner, "path": str(path), "exists": path.exists(), "action": action}
             for owner, path, action in locations

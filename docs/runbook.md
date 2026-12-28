@@ -129,6 +129,9 @@ volume of each project whose sessions you may need with the old version.
 - **Watcher appears stalled:** check `watch.log`, `watch.json`, and `ccx status`.
   A long active index operation delays graceful shutdown. File locks are released
   automatically when processes exit; stale PID values are never used to kill.
+- **OpenChamber does not start or answer:** run `ccx open <path>` again; it starts what is missing. Then
+  read `docker exec ccx-<slug> cat /home/ccx/.ccx/openchamber.log`, and `docker logs ccx-<slug>-ui` for
+  the relay. HTTP 502 means that the relay runs and OpenChamber does not.
 - **Import refuses existing data:** use a new registered target or explicitly
   clear the old semantic index and graph after exporting a backup.
 - **Interrupted import:** connect Attu to Milvus as `root`, open the project database
@@ -269,7 +272,8 @@ network, and rendered proxy files; it keeps volumes and the project's stored
 Milvus credential (`projects/<slug>/credentials.json`, mode 0600 inside a 0700
 directory). Exiting an interactive session stops the watcher and removes the same
 containers and network unless you passed `--keep-alive`; it leaves the rendered proxy
-files in place. If the agent exits with an error, the containers and watcher stay; run
+files in place. A project with [OpenChamber](guides/openchamber.md) has no such end: its containers stay
+until `ccx close`, which also stops its watcher. If the agent exits with an error, the containers and watcher stay; run
 `ccx watch <project> --stop`, then `ccx close`.
 `ccx platform down` stops shared services but retains volumes.
 
@@ -284,7 +288,8 @@ does not stop it.
 
 On reopen, `ccx open` reuses the running agent, proxy, and gateway containers
 when `projects/<slug>/stack.json` exists, its content hash still matches
-everything that affects the stack, and all three containers are running. The
+everything that affects the stack, and all of these containers are running, with the relay if the project uses
+OpenChamber. The
 generated agent configuration is re-seeded and the context refresh still runs.
 Any stack-affecting change, a stopped or removed container, or a missing
 `stack.json` recreates the full stack, retaining the HOME volume. Stop watchers before reopening so they do not
@@ -308,13 +313,15 @@ should be backed up separately and retained according to your source-code policy
 ## Release procedure
 
 1. Set the ccx version in `pyproject.toml` and `src/ccx/__init__.py`, then update
-   dependency pins in `pyproject.toml`, `src/ccx/assets/package.json` and Docker stages.
+   dependency pins in `pyproject.toml`, `src/ccx/assets/package.json`,
+   `src/ccx/assets/openchamber/package.json` and Docker stages.
 2. Run `scripts/lock.sh` and review lock diffs.
 3. Run `scripts/test.sh`, optional real Graphify tests, and upstream contracts.
 4. Build the wheel and source archive with `scripts/build.sh`.
 5. On Linux and macOS Docker hosts, run the Docker smoke test with disposable code.
    It includes `ccx verify` for two projects and the proxy logging checks.
-6. Test the TUI manually, including tool approvals and both inference endpoints.
+6. Test the TUI and OpenChamber manually, including tool approvals and both inference endpoints. After an
+   upgrade of OpenCode or OpenChamber, first run `tests/test_openchamber.py` with `CCX_RUN_DOCKER_TESTS=1`.
 7. Export/import a representative project; compare counts, search and graph results.
 8. Scan images and packages. Pin every new container image by digest.
 

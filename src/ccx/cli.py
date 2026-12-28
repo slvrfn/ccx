@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 import click
 
-from ccx import __version__, agent_files, assignments, dependencies, plugins, watch
+from ccx import __version__, agent_files, assignments, dependencies, openchamber, plugins, watch
 from ccx import policy as policies
 from ccx.agents import agent_names, get_agent
 from ccx.assignments import Proposal
@@ -30,7 +30,7 @@ from ccx.generated import plugin as built_in_plugin
 from ccx.inspection import describe, inspect_config
 from ccx.overrides import Overrides, RepoPermissions, quote
 from ccx.permissions import check_pattern
-from ccx.project import GRAPH, SEMANTIC, TOOL_CHOICES, Project, ProjectStore
+from ccx.project import GRAPH, SEMANTIC, TOOL_CHOICES, UI_CHOICES, Project, ProjectStore
 from ccx.service import (
     Application,
     ContextSize,
@@ -535,6 +535,13 @@ def ask_output_limit(limit: OutputLimit) -> int | None:
     default=None,
     help="Set and remember which context tools the project includes. ccx asks at the first open.",
 )
+@click.option(
+    "--ui",
+    type=click.Choice(UI_CHOICES),
+    default=None,
+    help="Set and remember how you work with OpenCode: in the terminal, or with OpenChamber, a GUI "
+    "in your browser that runs until ccx close (default for new projects from CCX_UI).",
+)
 @click.option("--watch", "enable_watch", is_flag=True)
 @click.option(
     "--interval",
@@ -548,7 +555,8 @@ def ask_output_limit(limit: OutputLimit) -> int | None:
 @click.option(
     "--keep-alive",
     is_flag=True,
-    help="Leave the project containers and any watcher running after /exit (default: stop them).",
+    help="Leave the project containers and any watcher running after /exit (default: stop them). "
+    "With --ui openchamber, they always stay until ccx close.",
 )
 @click.option(
     "--reindex-on-change",
@@ -599,6 +607,7 @@ def open_project(
     path: Path,
     agent: str,
     tools: str | None,
+    ui: str | None,
     enable_watch: bool,
     interval: float | None,
     no_interactive: bool,
@@ -644,6 +653,7 @@ def open_project(
     project = app.open(
         path,
         tools=tools,
+        ui=ui,
         rebuild=rebuild,
         prepare_only=prepare_only,
         agent=harness,
@@ -679,6 +689,17 @@ def open_project(
             interval or app.settings.number("WATCH_DEBOUNCE_SECONDS"),
         )
     if no_interactive:
+        return
+    if project.gui:
+        click.echo("Starting OpenChamber...")
+        app.start_ui(project)
+        password = openchamber.password_file(app.store.location(project)).read_text()
+        click.echo(
+            f"OpenChamber: {openchamber.url(project)}\n"
+            f"Password: {password}\n"
+            f"For the first chat, choose the project {project.slug} above the message box.\n"
+            f"It runs in the background. To stop it, run: ccx close {project.slug}"
+        )
         return
     app.docker.interactive(project, harness.command(app.settings, project))
     # OpenCode exited (/exit or session end): stop the watcher and project containers, unless
@@ -911,7 +932,7 @@ def policy_denied(app: Application, target: str) -> None:
 @click.argument("target")
 @pass_app
 def close(app: Application, target: str) -> None:
-    """Remove the project's agent container, proxy, gateway and network. Keeps volumes."""
+    """Remove the project's containers and network, and stop its GUI. Keeps volumes."""
     app.close(app.store.resolve(target))
     click.echo("Project containers and network removed. Volumes and indexes are kept.")
 

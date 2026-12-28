@@ -425,6 +425,7 @@ interactive session unless `--keep-alive` is given.
 | `ccx-<slug>-proxy` (Squid) | int (alias `egress-proxy`), `ccx-egress` | HTTPS `CONNECT` to listed hosts only |
 | `ccx-<slug>-gw` (nginx) | int (one alias per route), `ccx-egress`, and `context-net` in local mode | Model endpoints, Milvus, `tcp_services` |
 | `ccx-<slug>` (agent) | int only | OpenCode, MCP servers, project tools |
+| `ccx-<slug>-ui` (nginx) | `ccx-egress`, int | Only with [OpenChamber](#gui): publishes it on `127.0.0.1` |
 
 The agent runs with `--dns 127.0.0.1`, so public names do not resolve. Docker's
 embedded DNS still resolves the aliases on the internal network. The agent has
@@ -446,6 +447,48 @@ tmpfs for writable paths. The agent also gets `--pids-limit`, `--memory`, and
 `--cpus`, and read-only `.git/hooks` and `.git/config` when
 `CCX_PROTECT_GIT_HOOKS=true`. The proxy and gateway images are pinned by digest.
 
+### GUI
+
+[OpenChamber](https://github.com/openchamber/openchamber) is an optional interface for OpenCode
+(`Project.ui`, `ccx open --ui openchamber`). It must not change what an agent can do or reach.
+
+```text
+browser -> 127.0.0.1:PORT -> ccx-<slug>-ui (nginx) -> ccx-<slug>:3000 OpenChamber
+                                                        -> 127.0.0.1:4096 opencode serve
+```
+
+**In the agent container.** OpenChamber has a terminal, a Git view and a file editor. In the agent
+container these have the same mounts, network and limits as the agent. On the host they would be a way
+around all of them.
+
+**Relay.** Docker does not publish ports of a container that is only on an internal network. The relay
+is on both networks and does publish one, on `127.0.0.1` only. It uses the gateway's image and
+restrictions, has no credentials, and has one fixed target. It refuses every host name except `127.0.0.1` and
+`localhost`, so a website cannot reach OpenChamber by pointing its own name at this address. The gateway
+is not used for this, because it holds the real credentials.
+
+**Processes.** `docker exec -d` runs `ccx.runtime.openchamber`, which starts `opencode serve` and
+OpenChamber and ends both when one ends. OpenCode's server gets a new random password at each start.
+It has the same environment, `/ccx-config` and `/etc/opencode` as in the terminal, so levels, roles and
+EGM's guard apply. OpenChamber does not start or configure OpenCode (`OPENCODE_SKIP_START`).
+
+**Permission questions.** OpenChamber can answer them itself ("Safety" and "Accept everything"). It does
+this in its server and in an OpenCode plugin that it can add to OpenCode's config. ccx blocks this
+with OpenChamber's administrator policy, `/etc/openchamber/policy.json`, which its settings and API
+cannot change: `permissionModes` has only `ask`, and `enterpriseMode` turns off tunnels, pairing with
+other devices, account sync, provider sign-in and extensions. `allowNetworkAccess` must be on, because
+the relay is another container. With `CCX_AGENT_DELEGATION=limited`, the managed settings also remove the
+plugin (`-openchamber`), because it gives agents tools to start sessions and schedules.
+`tests/test_openchamber.py` tries to get around both.
+
+**Image.** OpenChamber needs a newer Node.js than ccx gives to projects. Both are in `/opt/openchamber`, which
+is not on `PATH`. The build argument `CCX_UI` chooses the last stage, so other projects' images do not
+contain them. `scripts/check-pins.py` fails if OpenChamber's OpenCode client has another version than
+`OPENCODE_IMAGE`: after an upgrade of OpenCode, upgrade OpenChamber too.
+
+**Lifetime.** `ccx open` returns while OpenChamber runs, so nothing marks the end of a session.
+The links to the user's shared agents and the containers stay until `ccx close`.
+
 ### Container reuse
 
 `ccx open` records a content hash of everything that affects the project's
@@ -455,15 +498,15 @@ configs, the rendered nginx gateway config, gateway aliases, `SIDECAR_MODE`,
 the resource limits (`CCX_MEMORY`, `CCX_CPUS`, `CCX_PIDS_LIMIT`), git hook
 protection and the computed read-only `.git` mounts, the project's
 `rendered-agents/` contents, the proxy log settings, the digest-pinned egress proxy and
-gateway images (`CCX_PROXY_IMAGE`, `CCX_GATEWAY_IMAGE`), and the project path
-and mount.
+gateway images (`CCX_PROXY_IMAGE`, `CCX_GATEWAY_IMAGE`), the project path
+and mount, and for the GUI its port, policy, password, and relay configuration.
 
 On a later open of the same project, a matching hash and all three containers
-(agent, proxy, gateway) still running let ccx reuse them: no `docker rm`, no
+(agent, proxy, gateway), and the GUI's relay if there is one, still running let ccx reuse them: no `docker rm`, no
 network recreation, and no container re-creation. The generated agent
 configuration is still re-seeded into the container, and the semantic and graph
 refresh still runs. The full stack is recreated as before when any hashed input
-changes, when any of the three containers is not running, or when `stack.json` is
+changes, when any of these containers is not running, or when `stack.json` is
 missing. Both `ccx close` and the end of an interactive session remove the
 containers but keep `stack.json`, so reuse applies after `--keep-alive` or
 `--no-interactive`. An interactive open after an unattended one, or the reverse, still
@@ -671,6 +714,9 @@ Known limits:
   OpenCode can run `bun install` there. Without npm in the policy this fails
   and OpenCode continues.
 - The remote provisioner is a stub.
+- An agent that can use a shell can read the GUI's password and the key of OpenCode's server, and then
+  answer its own permission questions. The permission rules are not a security boundary; the container
+  is.
 - `ccx verify` requires Docker Engine 26 or later and fails on older versions.
 
 Do not expose ports to the internet or mount untrusted repositories with privileged

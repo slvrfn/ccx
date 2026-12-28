@@ -6,13 +6,13 @@ container never mounts this directory. The gateway directory holds upstream cred
 
 import base64
 import re
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
 from ccx.config import HEADER_SAFE, Settings, asset_root
 from ccx.errors import CcxError
 from ccx.io import atomic_write
+from ccx.openchamber import GUI_PORT
 from ccx.policy import (
     GATEWAY_PORTS,
     HARD_DENY,
@@ -21,6 +21,7 @@ from ccx.policy import (
     bifrost_models_path,
     endpoint_parts,
 )
+from ccx.project import Project
 
 CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
 SAFE_NAME = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]{0,254}")
@@ -201,5 +202,26 @@ def write_proxy_files(
     return squid, gateway
 
 
+def write_relay_files(state: Path, project: Project) -> Path:
+    """Write the config of the container that publishes the GUI. Return its directory."""
+    relay = proxy_directory(state) / "relay"
+    relay.mkdir(parents=True, exist_ok=True, mode=0o700)
+    relay.chmod(0o700)
+    config = (
+        _template("openchamber/nginx.conf.in")
+        .replace("@PORT@", str(GUI_PORT))
+        .replace("@UPSTREAM@", f"{project.container}:{GUI_PORT}")
+    )
+    atomic_write(relay / "nginx.conf", config)
+    return relay
+
+
 def remove_proxy_files(state: Path) -> None:
-    shutil.rmtree(proxy_directory(state), ignore_errors=True)
+    """Delete the rendered files, which hold credentials.
+
+    The directories stay: Docker Desktop does not find a mounted directory again if it was deleted
+    and created anew, so the next open would fail.
+    """
+    for path in proxy_directory(state).rglob("*"):
+        if not path.is_dir():
+            path.unlink(missing_ok=True)

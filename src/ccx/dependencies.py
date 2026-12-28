@@ -8,9 +8,9 @@ from ccx import __version__
 from ccx.config import Settings, asset_root, inputs, shipped_defaults, template_changes
 from ccx.errors import CcxError
 from ccx.inspection import display, issue
-from ccx.project import TOOL_CHOICES, TOOL_PINS
+from ccx.project import OPENCHAMBER, TERMINAL, TOOL_CHOICES, TOOL_PINS
 
-PINS = ("GRAPHIFY_VERSION", "CLAUDE_CONTEXT_VERSION", "OPENCODE_IMAGE")
+PINS = ("GRAPHIFY_VERSION", "CLAUDE_CONTEXT_VERSION", "OPENCHAMBER_VERSION", "OPENCODE_IMAGE")
 REVIEW = "different/review"
 
 
@@ -20,24 +20,29 @@ def guards(path: Path) -> dict[str, str]:
     return dict(re.findall(r'^RUN test "\$(\w+)" = "([\d.]+)"', path.read_text(), re.M))
 
 
-def check_dockerfile(home: Path, tools: str) -> None:
-    """Fail if the user's own Dockerfile would install tools that a project does not include."""
+def check_dockerfile(home: Path, tools: str, ui: str = TERMINAL) -> None:
+    """Fail if the user's own Dockerfile cannot build an image with these tools and this UI."""
     path = home / "Dockerfile"
-    if tools == "both" or not path.is_file() or "Dockerfile" in template_changes(home)[0]:
+    if not path.is_file() or "Dockerfile" in template_changes(home)[0]:
         return
-    if not re.search(r"^ARG CCX_TOOLS\b", path.read_text(), re.M):
-        raise CcxError(
-            f"{path} was edited and always installs both claude-context and graphify. Merge the "
-            f"lines that use CCX_TOOLS from {asset_root() / 'Dockerfile'}, or run ccx init "
-            "--force to replace all edited templates."
-        )
+    for argument, needed, problem in (
+        ("CCX_TOOLS", tools != "both", "always installs both claude-context and graphify"),
+        ("CCX_UI", ui != TERMINAL, "does not install OpenChamber"),
+    ):
+        if needed and not re.search(rf"^ARG {argument}\b", path.read_text(), re.M):
+            raise CcxError(
+                f"{path} was edited and {problem}. Merge the "
+                f"lines that use {argument} from {asset_root() / 'Dockerfile'}, or run ccx init "
+                "--force to replace all edited templates."
+            )
 
 
-def check_build(settings: Settings, tools: str) -> None:
-    check_dockerfile(settings.home, tools)
+def check_build(settings: Settings, tools: str, ui: str = TERMINAL) -> None:
+    check_dockerfile(settings.home, tools, ui)
     _, sources, _ = inputs(settings.home)
     for key, pin in guards(settings.home / "Dockerfile").items():
-        if TOOL_PINS[key] in TOOL_CHOICES[tools] and settings.get(key) != pin:
+        used = ui == OPENCHAMBER if key not in TOOL_PINS else TOOL_PINS[key] in TOOL_CHOICES[tools]
+        if used and settings.get(key) != pin:
             raise CcxError(
                 f"{key}: Dockerfile requires {pin}; correct {sources[key]} or remove the override, then run ccx deps status --check."
             )

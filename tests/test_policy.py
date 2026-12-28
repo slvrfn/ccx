@@ -298,18 +298,19 @@ def test_rendered_files_are_private(settings: Settings, tmp_path: Path) -> None:
     write_proxy_files(tmp_path, policy.load(settings), settings, ROUTE)
     assert not (squid / "logd.sh").exists()
     remove_proxy_files(tmp_path)
-    assert not (tmp_path / "proxy").exists()
+    assert not [path for path in (tmp_path / "proxy").rglob("*") if path.is_file()]
 
 
 def test_remove_proxy_files_keeps_credentials_and_stack(settings: Settings, tmp_path: Path) -> None:
-    # remove_proxy_files only rmtree's the proxy directory; the credential and
-    # the stack record are siblings and must survive so reuse keeps working.
+    # The credential and the stack record are siblings of the proxy directory and must survive so
+    # reuse keeps working. Docker Desktop does not find a mounted directory that was recreated.
     squid, gateway = write_proxy_files(tmp_path, policy.load(settings), settings, ROUTE)
     credentials = write(tmp_path / "credentials.json", '{"token": "t", "database": "d"}\n')
     stack = write(tmp_path / "stack.json", '{"hash": "abc"}\n')
     assert squid.is_dir() and gateway.is_dir()
     remove_proxy_files(tmp_path)
-    assert not (tmp_path / "proxy").exists()
+    assert squid.is_dir() and gateway.is_dir()
+    assert not any(squid.iterdir()) and not any(gateway.iterdir())
     assert credentials.is_file() and stack.is_file()
 
 

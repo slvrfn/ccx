@@ -132,6 +132,7 @@ Run these in your project's folder.
 | Get more out of search and the code graph | [Context tools](docs/guides/context-tools.md) |
 | Fix a problem | [Troubleshooting](docs/guides/troubleshooting.md) |
 | Look up a command or setting | [Reference](docs/reference.md) |
+| Use the agent in the browser instead of the terminal | [OpenChamber](docs/guides/openchamber.md) |
 | Open a project that already has OpenCode config | [Existing OpenCode config](docs/guides/existing-opencode-config.md) |
 | Let the agent reach another internet host | [Writing a local overlay](docs/runbook.md#writing-a-local-overlay) |
 | Update ccx | [Updating an installation](docs/runbook.md#updating-an-installation) |

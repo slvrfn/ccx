@@ -1,10 +1,22 @@
 # syntax=docker/dockerfile:1.7
+# The interface for OpenCode: terminal or openchamber. It selects the last stage.
+ARG CCX_UI=terminal
 # The official image is the authoritative OpenCode version. Its Alpine/musl
 # runtime cannot use all Graphify/PyMilvus binary wheels, so use the same official
 # npm release in a glibc runtime. See docs/architecture.md for this explicit deviation.
 ARG OPENCODE_IMAGE=ghcr.io/anomalyco/opencode:2.6.7
 FROM ${OPENCODE_IMAGE} AS opencode-release
 RUN opencode --version | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' > /opencode-version
+
+# OpenChamber (ccx open --ui openchamber) needs a newer Node than the one projects get. Its
+# install scripts only rebuild binaries that its packages already include.
+FROM node:24.24.0-bookworm-slim AS openchamber
+ARG OPENCHAMBER_VERSION=2.12.1
+WORKDIR /opt/openchamber
+COPY src/ccx/assets/openchamber/package.json src/ccx/assets/openchamber/package-lock.json ./
+RUN test "$OPENCHAMBER_VERSION" = "2.12.1" \
+ && npm ci --omit=dev --ignore-scripts \
+ && mkdir bin && cp /usr/local/bin/node bin/node
 
 FROM node:22.22.3-bookworm-slim AS node
 FROM ghcr.io/astral-sh/uv:0.6.14 AS uv
@@ -55,3 +67,10 @@ USER ccx
 WORKDIR /workspace
 ENTRYPOINT []
 CMD ["opencode"]
+
+FROM runtime AS ui-terminal
+
+FROM runtime AS ui-openchamber
+COPY --from=openchamber /opt/openchamber /opt/openchamber
+
+FROM ui-${CCX_UI}

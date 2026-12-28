@@ -12,5 +12,7 @@ for tool in claude-context graphify; do
 done
 uv export --quiet --frozen --only-group runtime --no-emit-project \
   -o src/ccx/assets/requirements-container-none.txt
-(cd src/ccx/assets && npm install --package-lock-only --ignore-scripts)
+for directory in src/ccx/assets src/ccx/assets/openchamber; do
+  (cd "$directory" && npm install --package-lock-only --ignore-scripts)
+done
 

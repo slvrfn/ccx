@@ -28,13 +28,14 @@ description: Load when you need to understand the ccx codebase: its source layou
 - `compatibility.py` — notes about repository OpenCode config that cannot work in the container (models, MCP servers, npm plugins, variables, parent folders). Reads only; `replaced_model` decides whether ccx's default model goes into the managed settings.
 - `conflicts.py` — agents, default agent, and folders of the repository that conflict with ccx's; the user's choice (`repo-config.json`) and the `Setup` that follows from it.
 - `egm.py` — the Elephant-Goldfish Model: design documents, and reviewers that do not see the conversation. `assets/egm/` is upstream's unmodified OpenCode adapter; regenerate it with `scripts/update-egm.sh`.
+- `openchamber.py` — the optional GUI for OpenCode (`Project.ui`): administrator policy, password, and port. The relay container is in `docker.py` (`start_relay`), the processes in `runtime/openchamber.py`.
 - `semantic.py` — `ClaudeContext` host adapter: invoke MCP tools inside the container via `docker exec` + stdio MCP client.
 - `graph/` — Graphify adapter: `backend.py` (build/status/query), `output.py` (ownership marker guard), `serve.py` (read-only MCP allowlist), `status.py`.
-- `runtime/` — Container-side entry points: `mcp_server.py` (FastMCP facade), `graph_build.py`, `clear_graph.py`, `forget_index.py`, `transfer.py` (Milvus export/import), `state.py` (locks, paths, embedding identity), `prepare_home.py` (OpenCode config seeding), `netcheck.py` (`ccx verify` checks), `*.mjs` (Claude Context adapter), `context-sizes/` (OpenCode plugin and store for model context sizes).
+- `runtime/` — Container-side entry points: `mcp_server.py` (FastMCP facade), `graph_build.py`, `clear_graph.py`, `forget_index.py`, `transfer.py` (Milvus export/import), `state.py` (locks, paths, embedding identity), `prepare_home.py` (OpenCode config seeding), `netcheck.py` (`ccx verify` checks), `openchamber.py` (GUI processes), `*.mjs` (Claude Context adapter), `context-sizes/` (OpenCode plugin and store for model context sizes).
 - `watch.py` — Native file watcher: observer queue + debounce foreground loop, one watcher per project; exits when the project container is gone.
 - `transfer.py` — Host-side ZIP bundle creation/validation for export/import.
 - `mcp_client.py` — stdio MCP client session and error wrapping.
-- `assets/` — Dockerfile, Compose, `.env.example`, proxy/gateway templates, baseline policy, shared agents, dependency locks, EGM bundle.
+- `assets/` — Dockerfile, Compose, `.env.example`, proxy/gateway templates, baseline policy, shared agents, dependency locks, `openchamber/` (npm lock, relay template), EGM bundle.
 - `io.py` — Atomic writes, JSON read/write, `safe_child` path traversal guard.
 - `errors.py` — `CcxError` (user-facing failures).
 - `__main__.py`, `__init__.py` — package entry.

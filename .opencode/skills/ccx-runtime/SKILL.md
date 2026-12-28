@@ -29,6 +29,7 @@ Guidance for working with ccx's container-side runtime in `src/ccx/runtime/`. Th
 - `src/ccx/runtime/clear_graph.py` — deletes the owned graph directory under the lock.
 - `src/ccx/runtime/prepare_home.py` — run after each open; pins `@opencode/plugin` in `OPENCODE_CONFIG_DIR` so OpenCode skips its start-up install.
 - `src/ccx/runtime/netcheck.py` — isolation checks for `ccx verify`; prints one JSON object, never a credential.
+- `src/ccx/runtime/openchamber.py` — `run` (started with `docker exec -d`) holds a lock, starts `opencode serve` and OpenChamber, and ends both when one ends; a second `run` only reloads OpenCode's config. `wait` returns when both answer, or prints the log's end. Add no option that lets OpenChamber start or configure OpenCode.
 - `src/ccx/runtime/context-sizes/` — OpenCode plugin: `sizes.mjs` (store and comparison, also run by `ccx open`), `server.mjs` (applies limits), `tui.mjs` (dialogs, `/limits`), `rpc.mjs`.
 - `src/ccx/mcp_client.py` — stdio MCP session with `result_text`, `session()`, `call()`; timeout and `ExceptionGroup`/timeout wrapping.
 

@@ -17,6 +17,7 @@ from dotenv.parser import parse_stream
 
 from ccx.errors import CcxError
 from ccx.io import atomic_write, read_json, safe_child, write_json
+from ccx.project import UI_CHOICES
 
 HEADER_SAFE = re.compile(r'[^\s"\\$;{}]*')
 GENERATED = "CHANGE_ME_GENERATED_ON_INIT"
@@ -25,6 +26,7 @@ GENERATED = "CHANGE_ME_GENERATED_ON_INIT"
 PROJECT_PINS = (
     "CLAUDE_CONTEXT_VERSION",
     "GRAPHIFY_VERSION",
+    "OPENCHAMBER_VERSION",
     "OPENCODE_IMAGE",
     "CCX_PROXY_IMAGE",
     "CCX_GATEWAY_IMAGE",
@@ -167,7 +169,7 @@ class Settings:
         # 1 is excluded: rounding can put even identical vectors slightly below it.
         if not 0 < result.number("SAME_EMBEDDING_COSINE") < 1:
             raise CcxError("SAME_EMBEDDING_COSINE must be above 0 and below 1.")
-        for key in ("MILVUS_PORT", "MINIO_CONSOLE_PORT", "ATTU_PORT"):
+        for key in ("MILVUS_PORT", "MINIO_CONSOLE_PORT", "ATTU_PORT", "CCX_UI_PORT"):
             if not valid_integer(result.get(key), 65535):
                 raise CcxError(f"{key} must be a port in 1..65535.")
         for key in ("UV_HTTP_TIMEOUT", "UV_CONCURRENT_DOWNLOADS"):
@@ -181,6 +183,8 @@ class Settings:
             raise CcxError("CCX_AGENT_PERMISSIONS must be strict, standard or open.")
         if not re.fullmatch(r"[\w./-]*", result.get("CCX_START_AGENT"), re.ASCII):
             raise CcxError("CCX_START_AGENT must be the name of an OpenCode agent, or empty.")
+        if result.get("CCX_UI") not in UI_CHOICES:
+            raise CcxError(f"CCX_UI must be {' or '.join(UI_CHOICES)}.")
         if result.get("CCX_AGENT_DELEGATION") not in ("limited", "full"):
             raise CcxError("CCX_AGENT_DELEGATION must be limited or full.")
         if result.get("CCX_REPO_PERMISSIONS") not in ("ask", "enforce", "allow"):
@@ -206,7 +210,7 @@ class Settings:
             safe_child(Path("/workspace/repository"), result.get("GRAPHIFY_OUT_DIR"))
         except (CcxError, ValueError, OSError):
             raise CcxError("GRAPHIFY_OUT_DIR must be a safe relative directory.") from None
-        for key in ("GRAPHIFY_VERSION", "CLAUDE_CONTEXT_VERSION"):
+        for key in ("GRAPHIFY_VERSION", "CLAUDE_CONTEXT_VERSION", "OPENCHAMBER_VERSION"):
             if not re.fullmatch(r"\d+\.\d+\.\d+(?:[a-zA-Z0-9.+-]*)?", result.get(key)):
                 raise CcxError(f"{key} must be an exact package version.")
         result._validate_endpoint("INFERENCE")

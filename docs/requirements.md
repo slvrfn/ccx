@@ -9,6 +9,7 @@ What ccx must do, where it is implemented, and how it is checked. See
 | Stable per-project isolation | `Project`, `ProjectStore`, Docker binds/volumes | Identity and command-contract tests |
 | OpenCode as the default agent | Official version stage + matching npm release | Image version assertion; Docker build required |
 | Other agents | `agents.py` adapter protocol; `ccx.agents` entry points | Adapter tests |
+| Optional GUI for OpenCode with the same rules and isolation | `openchamber.py`, `runtime/openchamber.py`, `Docker.start_relay`, `CCX_UI` in the Dockerfile | `test_openchamber.py`, with real containers if opted in; `ccx verify` |
 | Separate inference and embedding services | `Settings`, `generated.py` | Config tests |
 | Required CLI commands | `cli.py` | CLI registration/help tests |
 | First semantic index and incremental refresh | Python MCP facade and pinned JS seam | Facade tests; live Milvus smoke required |

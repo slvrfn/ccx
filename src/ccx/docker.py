@@ -13,9 +13,10 @@ from ccx.agent_files import RENDERED
 from ccx.config import Settings, asset_root
 from ccx.errors import CcxError
 from ccx.io import read_json, write_json
+from ccx.openchamber import CONFIG_DIR, GUI_PORT, directory
 from ccx.policy import PROXY_ALIAS
 from ccx.process import Result, Runner
-from ccx.project import TOOL_CHOICES, TOOL_PINS, Project
+from ccx.project import OPENCHAMBER, TERMINAL, TOOL_CHOICES, TOOL_PINS, Project
 from ccx.render import proxy_directory
 
 EGRESS_NETWORK = "ccx-egress"
@@ -68,13 +69,15 @@ class Docker:
             *(["--profile", "ui"] if ui else []), "up", "-d", "--wait", "--wait-timeout", "180"
         )
 
-    def _versions(self, tools: str) -> list[str]:
-        """The version settings that shape the image with these tools (see TOOL_CHOICES)."""
+    def _versions(self, tools: str, ui: str) -> list[str]:
+        """The version settings that shape the image (see TOOL_CHOICES and UI_CHOICES)."""
         included = TOOL_CHOICES[tools]
-        return ["OPENCODE_IMAGE", *(key for key, tool in TOOL_PINS.items() if tool in included)]
+        versions = [key for key, tool in TOOL_PINS.items() if tool in included]
+        gui = ["OPENCHAMBER_VERSION"] if ui == OPENCHAMBER else []
+        return ["OPENCODE_IMAGE", *versions, *gui]
 
-    def image_tag(self, tools: str) -> str:
-        material = "|".join([tools, *map(self.settings.get, self._versions(tools))])
+    def image_tag(self, tools: str, ui: str = TERMINAL) -> str:
+        material = "|".join([tools, ui, *map(self.settings.get, self._versions(tools, ui))])
         material += f"|{os.getuid()}|{os.getgid()}"
         for path in sorted(asset_root().parent.rglob("*")):
             if path.is_file() and (
@@ -83,32 +86,34 @@ class Docker:
                 material += hashlib.sha256(path.read_bytes()).hexdigest()
         return "ccx-opencode:" + hashlib.sha256(material.encode()).hexdigest()[:12]
 
-    def build(self, tools: str, rebuild: bool = False) -> None:
+    def build(self, tools: str, rebuild: bool = False, ui: str = TERMINAL) -> None:
         if os.getuid() == 0 or os.getgid() == 0:
             raise CcxError(
                 "Run ccx as a non-root host user so repository files retain safe ownership."
             )
         if not rebuild:
             try:
-                self.runner.run(["docker", "image", "inspect", self.image_tag(tools)])
+                self.runner.run(["docker", "image", "inspect", self.image_tag(tools, ui)])
                 return
             except CcxError:
                 pass
         from ccx.dependencies import check_build
 
-        check_build(self.settings, tools)
+        check_build(self.settings, tools, ui)
         args = [
             "docker",
             "build",
             "-t",
-            self.image_tag(tools),
+            self.image_tag(tools, ui),
             "-f",
             str(self.settings.home / "Dockerfile"),
         ]
-        for key in self._versions(tools):
+        for key in self._versions(tools, ui):
             args += ["--build-arg", f"{key}={self.settings.get(key)}"]
         if tools != "both":  # The default. An older Dockerfile that you edited does not know it.
             args += ["--build-arg", f"CCX_TOOLS={tools}"]
+        if ui != TERMINAL:
+            args += ["--build-arg", f"CCX_UI={ui}"]
         args += [
             "--build-arg",
             f"CCX_UID={os.getuid()}",
@@ -148,7 +153,7 @@ class Docker:
         return self._names("ps", "-aq", *filters)
 
     def remove(self, project: Project) -> None:
-        """Remove the project's agent container, proxy, gateway and internal network.
+        """Remove the project's agent container, proxy, gateway, relay and internal network.
 
         The data volume is kept: project.volume is never touched.
         """
@@ -301,6 +306,42 @@ class Docker:
             networks.append(PLATFORM_NETWORK)
         self._sidecar(project.gateway, networks)
 
+    def start_relay(self, project: Project, relay: Path) -> None:
+        """Publish the GUI on the host's loopback interface.
+
+        Docker cannot publish a port of the agent container, because its network is internal. The
+        relay has no credentials, and forwards only to the GUI's port. The agent container must
+        run already, because nginx looks up its name at the start.
+        """
+        args = [
+            "docker",
+            "create",
+            *self._common(project, project.relay, "ui"),
+            "--network",
+            EGRESS_NETWORK,
+            "--publish",
+            f"127.0.0.1:{project.ui_port}:{GUI_PORT}",
+            "--user",
+            f"{os.getuid()}:{os.getgid()}",
+            "--pids-limit",
+            "64",
+            "--memory",
+            "256m",
+            "--tmpfs",
+            "/tmp:rw,nosuid,nodev,noexec",
+            "--mount",
+            f"type=bind,src={relay},dst=/etc/ccx-relay,readonly",
+            "--entrypoint",
+            "nginx",
+            self.settings.get("CCX_GATEWAY_IMAGE"),
+            "-e",
+            "stderr",
+            "-c",
+            "/etc/ccx-relay/nginx.conf",
+        ]
+        self.runner.run(args)
+        self._sidecar(project.relay, [project.network])
+
     def git_mounts(self, project: Project) -> list[str]:
         if not self.settings.boolean("CCX_PROTECT_GIT_HOOKS"):
             return []
@@ -324,6 +365,12 @@ class Docker:
             return []
         return ["--mount", f"type=bind,src={managed},dst=/etc/opencode,readonly"]
 
+    def gui_mounts(self, project: Project, state: Path) -> list[str]:
+        """The GUI's administrator policy and its password."""
+        if not project.gui:
+            return []
+        return ["--mount", f"type=bind,src={directory(state)},dst={CONFIG_DIR},readonly"]
+
     def stack_hash(
         self,
         project: Project,
@@ -340,7 +387,7 @@ class Docker:
         shared agents, log directory and project identity all feed the hash, so
         any change forces a full rebuild on the next ensure().
         """
-        parts = [self.image_tag(project.tools), _file_digest(state / "runtime.env")]
+        parts = [self.image_tag(project.tools, project.ui), _file_digest(state / "runtime.env")]
         if squid.is_dir():
             for path in sorted(squid.iterdir()):
                 if path.is_file():
@@ -368,6 +415,10 @@ class Docker:
         parts.extend(self.git_mounts(project))
         if mounts := self.managed_mounts(state):
             parts += [*mounts, _file_digest(state / "agent" / "managed" / "opencode.json")]
+        if mounts := self.gui_mounts(project, state):
+            parts += [*mounts, str(project.ui_port)]
+            for path in (*sorted(directory(state).iterdir()), gateway.parent / "relay/nginx.conf"):
+                parts += [path.name, _file_digest(path)]
         agents = state / RENDERED
         if agents.is_dir():
             for path in sorted(agents.rglob("*")):
@@ -379,11 +430,12 @@ class Docker:
         return hashlib.sha256("\n".join(parts).encode()).hexdigest()
 
     def stack_running(self, project: Project) -> bool:
-        """True only when the agent, proxy and gateway containers are all running."""
+        """True only when all containers that the project needs are running."""
         return (
             self.running(project.container)
             and self.running(project.proxy)
             and self.running(project.gateway)
+            and (not project.gui or self.running(project.relay))
         )
 
     def ensure(
@@ -395,7 +447,7 @@ class Docker:
         aliases: Sequence[str],
         log_dir: Path | None = None,
     ) -> None:
-        self.build(project.tools, rebuild)
+        self.build(project.tools, rebuild, project.ui)
         squid, gateway = proxy_directory(state) / "squid", proxy_directory(state) / "gateway"
         desired = self.stack_hash(project, state, squid, gateway, aliases, log_dir)
         try:
@@ -407,7 +459,7 @@ class Docker:
             and stored.get("hash") == desired
             and self.stack_running(project)
         ):
-            # Nothing that shapes the stack changed and all three containers are
+            # Nothing that shapes the stack changed and all containers are
             # running: reuse them and only refresh the seeded config.
             self.seed_config(project)
             return
@@ -448,6 +500,7 @@ class Docker:
             "--mount",
             f"type=bind,src={state / 'agent'},dst=/ccx-config,readonly",
             *self.managed_mounts(state),
+            *self.gui_mounts(project, state),
             "--mount",
             f"type=volume,src={project.volume},dst=/home/ccx",
         ]
@@ -457,17 +510,19 @@ class Docker:
         args += [
             "--workdir",
             project.mount,
-            self.image_tag(project.tools),
+            self.image_tag(project.tools, project.ui),
             "sleep",
             "infinity",
         ]
         self.runner.run(args)
         self.wait_running(project.container)
+        if project.gui:
+            self.start_relay(project, proxy_directory(state) / "relay")
         write_json(
             state / "stack.json",
             {
                 "hash": desired,
-                "image": self.image_tag(project.tools),
+                "image": self.image_tag(project.tools, project.ui),
                 "updated": datetime.now(UTC).isoformat(),
             },
         )
@@ -478,7 +533,7 @@ class Docker:
 
         Runs in a container of its own, so the project's containers need not exist.
         """
-        self.build(project.tools)
+        self.build(project.tools, ui=project.ui)
         self.runner.run(
             [
                 "docker",
@@ -489,7 +544,7 @@ class Docker:
                 "none",
                 "--mount",
                 f"type=volume,src={project.volume},dst=/home/ccx",
-                self.image_tag(project.tools),
+                self.image_tag(project.tools, project.ui),
                 "python",
                 "-m",
                 "ccx.runtime.forget_index",
@@ -519,6 +574,10 @@ class Docker:
         except (CcxError, ValueError):
             return False
 
+    def published(self, name: str) -> list[str]:
+        """The host addresses on which a container's ports are published."""
+        return [line.rsplit(" ", 1)[-1] for line in self._names("port", name) if line]
+
     def gone(self, name: str) -> bool:
         """True only when Docker confirms the container is stopped or missing.
 
@@ -541,12 +600,14 @@ class Docker:
         capture: bool = True,
         tty: bool = False,
         stream: bool = False,
+        detach: bool = False,
     ) -> Result:
         return self.runner.run(
             [
                 "docker",
                 "exec",
                 *(["-it"] if tty else []),
+                *(["-d"] if detach else []),
                 "--workdir",
                 project.mount,
                 project.container,

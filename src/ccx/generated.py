@@ -13,6 +13,7 @@ from ccx.config import Settings, safe_home_root
 from ccx.errors import CcxError
 from ccx.io import atomic_write, read_json, write_json
 from ccx.models import Catalog, Model
+from ccx.openchamber import PLUGIN as GUI_PLUGIN
 from ccx.overrides import (
     legacy_rules,
     links_into,
@@ -175,6 +176,7 @@ def managed_config(
     pinned: Mapping[str, Any] | None = None,
     model: str = "",
     start: str = "",
+    gui: bool = False,
 ) -> dict[str, Any]:
     """OpenCode's managed settings, mounted at /etc/opencode.
 
@@ -183,7 +185,7 @@ def managed_config(
     the level's questions. That is not the default, because OpenCode then offers no "Allow always".
     trusted is as for permission_rules. pinned are MCP servers that a repository cannot replace.
     model replaces the default model of a repository, if that one is not available, and start its
-    default agent, if the user prefers ccx's.
+    default agent, if the user prefers ccx's. gui is whether the project uses OpenChamber.
     """
     level = settings.values.get("CCX_AGENT_PERMISSIONS", "")
     # Anything but an explicit "full" stays limited.
@@ -213,6 +215,8 @@ def managed_config(
     }
     if limited:
         config["plugins"].append(f"-{CROSS_SESSION_PLUGIN}")
+        if gui:  # One click there adds a plugin with tools that start and prompt sessions, too.
+            config["plugins"].append(f"-{GUI_PLUGIN}")
         config["automations"] = False
         # Two levels; roles let only read-only agents start on the second. OpenCode uses only this
         # "experimental" block, except for all_flags, which would turn on the other experiments.
@@ -368,6 +372,7 @@ def write_opencode_files(context: AgentContext) -> None:
             pinned,
             context.settings.get("INFERENCE_MODEL") if replaced else "",
             context.setup.start,
+            project.gui,
         ),
     )
     # OPENCODE_CONFIG_DIR is read-only in the container, so OpenCode skips its

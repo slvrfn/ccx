@@ -19,6 +19,9 @@ npm = json.loads((assets / "package.json").read_text())
 packages = json.loads((assets / "package-lock.json").read_text())["packages"]
 groups = project["dependency-groups"]
 mcp = "@zilliz/claude-context-mcp"
+gui = "@openchamber/web"
+gui_npm = json.loads((assets / "openchamber/package.json").read_text())
+gui_packages = json.loads((assets / "openchamber/package-lock.json").read_text())["packages"]
 
 
 def compare(key: str, *versions: object) -> None:
@@ -72,5 +75,16 @@ compare(
     packages[""]["dependencies"].get(mcp),
     packages.get("node_modules/" + mcp, {}).get("version"),
 )
+compare(
+    "OPENCHAMBER_VERSION",
+    guards.get("OPENCHAMBER_VERSION"),
+    gui_npm["dependencies"].get(gui),
+    gui_packages[""]["dependencies"].get(gui),
+    gui_packages.get("node_modules/" + gui, {}).get("version"),
+)
 compare("OPENCODE_IMAGE")
-print("Graphify, Claude Context and OpenCode versions agree.")
+opencode = (defaults["OPENCODE_IMAGE"] or "").rsplit(":", 1)[-1]
+clients = {p["version"] for k, p in gui_packages.items() if k.endswith("/@opencode/client")}
+if clients != {opencode}:
+    raise SystemExit(f"OpenChamber is made for OpenCode {clients}, but ccx uses {opencode}")
+print("Graphify, Claude Context, OpenChamber and OpenCode versions agree.")

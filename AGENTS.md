@@ -58,8 +58,8 @@ The default pytest suite does not require Docker or model services.
   `agents.py`, `agent_files.py`, `generated.py`, `policy.py`, `render.py`, `provision.py`,
   `plugins.py`, `inspection.py`, `dependencies.py`, `updates.py`, `overrides.py`,
   `compatibility.py`, `conflicts.py`, `permissions.py`, `assignments.py`, `egm.py`,
-  `__main__.py`, and `assets/` with Docker/Compose, proxy, gateway, policy, and agent templates, dependency
-  locks, and the EGM bundle), `scripts/`, `docs/`.
+  `openchamber.py`, `__main__.py`, and `assets/` with Docker/Compose, proxy, gateway, policy, and agent templates,
+  dependency locks, OpenChamber's lock and relay, and the EGM bundle), `scripts/`, `docs/`.
 - Tests check documentation: `tests/test_guides.py` runs the `ccx` commands and
   resolves the links in `docs/guides/`.
 
@@ -87,6 +87,9 @@ The default pytest suite does not require Docker or model services.
   Never edit it. How ccx connects it is in `docs/architecture.md`.
 - After an upgrade of OpenCode or EGM, run `CCX_RUN_DOCKER_TESTS=1 uv run --no-sync pytest
   tests/test_opencode_permissions.py`. It needs Docker and the OpenCode image, but no network.
+- OpenChamber (`openchamber.py`, `runtime/openchamber.py`, `assets/openchamber/`) is an optional GUI. It must
+  follow the same rules as the terminal; `docs/architecture.md` says how. After an upgrade of OpenCode or
+  OpenChamber, run `tests/test_openchamber.py` with `CCX_RUN_DOCKER_TESTS=1`. It needs network access.
 - `graphify-out/` is local generated output (gitignored); it may be stale —
   cross-check graph results against source files.
 - Semantic index and graph may be stale; cross-check against source before

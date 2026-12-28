@@ -132,5 +132,14 @@ echo '{}' > "$DROPPED"
 expect both "graphify claude-context pymilvus "
 ccx search "$PLAIN" "main entry point"
 [[ ! -e "$DROPPED" ]] || { echo 'The index was not rebuilt'; exit 1; }
+# The GUI: same isolation, an address on this computer only, and nothing left after going back.
+ccx open "$PLAIN" --ui openchamber | grep -F 'OpenChamber: http://127.0.0.1:'
+ccx verify "$PLAIN"
+ccx status "$PLAIN" | python3 -c 'import json,sys; assert json.load(sys.stdin)["gui"]["ready"]'
+RELAY="$(container_of "$PLAIN")-ui"
+docker inspect "$RELAY" >/dev/null
+ccx open "$PLAIN" --ui terminal --no-interactive
+if docker inspect "$RELAY" >/dev/null 2>&1; then echo 'The GUI relay still exists'; exit 1; fi
+ccx verify "$PLAIN"
 echo "Smoke workflow completed. Inspect results, then remove fixtures/containers deliberately: $WORK"
 

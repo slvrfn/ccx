@@ -8,7 +8,7 @@ What the automated checks cover, how to run them, and what they do not prove.
 | --- | --- | --- |
 | `./scripts/test.sh` | uv | Ruff lint and format, strict mypy, ty, the default pytest suite with coverage, Bash syntax |
 | `./scripts/test-integrations.sh` | Node/npm, network for packages | Real Graphify, and the real Claude Context adapter against Milvus Lite with a local embedding stub |
-| `uv run python scripts/check-pins.py` | uv | Graphify, Claude Context, and OpenCode versions agree across defaults, Dockerfile, manifests, and locks, and the container's Python lock has only versions from `uv.lock` and every direct dependency; also part of the default suite |
+| `uv run python scripts/check-pins.py` | uv | Graphify, Claude Context, OpenCode, and OpenChamber versions agree across defaults, Dockerfile, manifests, and locks, and the container's Python lock has only versions from `uv.lock` and every direct dependency; also part of the default suite |
 | `scripts/check-upstream.mjs` | Node, installed npm lock | The pinned npm packages still export what the adapter uses |
 | `./scripts/build.sh` | uv | Wheel and source distribution build |
 | `ccx verify TARGET` | Docker, a running project | Network isolation and credential scoping |
@@ -25,6 +25,7 @@ repository contents, from the agent container through the gateway. Use disposabl
 | `tests/test_graphify_integration.py` | `CCX_TEST_GRAPHIFY=1`; set by `test-integrations.sh` |
 | `tests/test_semantic_integration.py` | `CCX_TEST_SEMANTIC=1`; set by `test-integrations.sh` |
 | `tests/test_opencode_permissions.py` | `CCX_RUN_DOCKER_TESTS=1`, and the pinned OpenCode image is on this computer. It runs real tool calls from a scripted model in an offline container. Run it after an upgrade of OpenCode or EGM |
+| The `test_real_*` tests in `tests/test_openchamber.py` | `CCX_RUN_DOCKER_TESTS=1`. They build the image (network needed), open a project with OpenChamber and a scripted model, and try to get around ccx's permission questions. Run them after an upgrade of OpenCode or OpenChamber |
 | `tests/test_gitlab_ci.py` | `.gitlab-ci.yml` exists |
 | `test_squid_parses_rendered_config`, `test_nginx_parses_rendered_config` | `squid` or `nginx` is on `PATH`; `CCX_REQUIRE_PROXY_PARSERS=1` makes a missing parser fail instead of skip |
 
@@ -50,6 +51,7 @@ smoke test check a running stack.
 | Rendered credentials are private | `test_rendered_files_are_private` | none; smoke test checks file modes |
 | Local and remote mode give the same agent configuration | `test_local_and_remote_agent_config_are_identical` | none |
 | The proxy logs only when enabled, with five fields | `test_log_directory_only_when_logging`, `test_log_format_has_five_fields`, `test_denied_counts` | none; smoke test checks the log |
+| The GUI is reachable only from this computer, with a login and under its own host name | `test_the_relay_is_the_only_published_port`, `test_status_and_verify` | `gui.published`, `gui.without_login` is 401, `gui.foreign_host` is 403 |
 
 `ccx verify` also fails on a Docker Engine older than 26.
 
@@ -80,6 +82,10 @@ smoke test check a running stack.
   tools. With `CCX_RUN_DOCKER_TESTS=1`, a real OpenCode shows what it sends to the model for each choice.
   The Docker smoke test builds all four images and removes and adds both tools.
 - **Container reuse:** each hashed input that changes forces a rebuild.
+- **GUI:** unit tests cover the choice, image, policy, password, ports, relay, and lifetime, and that a
+  project without it has nothing of it. With `CCX_RUN_DOCKER_TESTS=1`, real containers show that a session
+  in OpenChamber's automatic mode still asks, that roles still deny, and that login, terminal
+  connection, restart, and `ccx close` work.
 - **Guides:** commands and links in `docs/guides/` are tested, and the plugin guide is
   run without a real OpenCode session.
 
@@ -94,6 +100,8 @@ host before relying on a build:
 - Import into standalone Milvus through the project gateway.
 - The interactive OpenCode session, tool approvals, and plugin loading; see
   [OpenCode plugins](guides/opencode-plugins.md).
+- OpenChamber in a browser: log in, choose the project, send a message, answer a question, and use the
+  terminal.
 - `uv sync`, tests, and `git commit` inside the read-only agent container.
 - Your inference and embedding endpoints, and retrieval quality. Switch
   `EMBEDDING_API_BASE_URL` to a server with another model and check that `ccx open` asks;

@@ -52,6 +52,7 @@ The isolation, egress policy, credential handling, and permissions are the same 
 | Combined watcher | Refreshes both enabled backends after file changes | Opt in with `--watch` or `ccx watch` |
 | Egress proxy | Allows HTTPS only to hosts in the egress policy | One per project, started by `ccx open` |
 | Service gateway | Forwards to the model endpoints, Milvus, and policy services; holds the real credentials | One per project, started by `ccx open` |
+| OpenChamber | Optional [GUI for OpenCode](#a-gui-in-the-browser) in the browser, with a small relay container | `ccx open . --ui openchamber` |
 
 Each repository has a project container and persistent HOME volume. The project
 container joins only its own internal network. It reaches the internet only
@@ -187,7 +188,7 @@ requirements, especially for watcher startup and destructive operations.
 | `ccx platform up` | Start shared services and wait for health checks | `--ui` |
 | `ccx platform status` | Show Compose service status | No command-specific options |
 | `ccx platform down` | Stop shared platform services; retain volumes | `--yes` |
-| `ccx open PATH` | Register/configure/start a project and normally refresh it | `--tools`, `--agent`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild`, `--keep-alive`, `--reindex-on-change`, `--update`, `--permissions`, `--repo-permissions`, `--repo-config`, `--agent-conflicts`, `--agent-scripts`, `--no-agent-scripts` |
+| `ccx open PATH` | Register/configure/start a project and normally refresh it | `--tools`, `--ui`, `--agent`, `--watch`, `--interval`, `--no-interactive`, `--prepare-only`, `--rebuild`, `--keep-alive`, `--reindex-on-change`, `--update`, `--permissions`, `--repo-permissions`, `--repo-config`, `--agent-conflicts`, `--agent-scripts`, `--no-agent-scripts` |
 | `ccx status TARGET` | Show project, container, watcher, and context status | No command-specific options |
 | `ccx search TARGET QUERY` | Search indexed code semantically | No command-specific options |
 | `ccx graph-status TARGET` | Read local graph status and counts | No command-specific options |
@@ -394,6 +395,7 @@ Normally it then refreshes the included context tools before launching the agent
 | --- | --- | --- |
 | `--agent NAME` | `opencode` | Select a built-in or installed adapter; see `ccx open --help` |
 | `--tools CHOICE` | Ask at the first open, then keep | `both`, `claude-context`, `graphify` or `none`: set and remember the project's [context tools](#context-tools) |
+| `--ui CHOICE` | `CCX_UI` at the first open, then keep | `terminal` or `openchamber`: set and remember [how you use OpenCode](#a-gui-in-the-browser) in this project |
 | `--watch` | Off | Start the detached combined watcher after setup |
 | `--interval SECONDS` | `WATCH_DEBOUNCE_SECONDS`, initially `5` | Set watcher quiet-period debounce; CLI minimum is `0.1` seconds |
 | `--no-interactive` | Off | Prepare the chosen agent but do not launch its interface |
@@ -414,6 +416,7 @@ ccx open .                              # Refresh and enter OpenCode
 ccx open . --no-interactive             # Refresh and return to the shell
 ccx open . --tools claude-context       # Semantic search without the graph, from now on
 ccx open . --tools none                 # Only the isolated environment
+ccx open . --ui openchamber             # OpenCode in the browser, from now on
 ccx open . --keep-alive                 # Keep containers and any watcher after exiting
 ccx open . --watch --interval 2         # Interactive, with watching
 ccx open . --watch --no-interactive     # Headless setup with a detached watcher
@@ -516,6 +519,34 @@ add it.
 - **Projects from an older ccx** keep `claude-context`, and Graphify if their last open had it.
 - **An edited `Dockerfile`** in the ccx home must use `CCX_TOOLS` like the shipped one. Otherwise ccx
   accepts only `both` and says what to merge.
+
+### A GUI in the browser
+
+`ccx open . --ui openchamber` starts [OpenChamber](https://github.com/openchamber/openchamber), a
+browser interface for OpenCode, instead of the terminal. The [guide](guides/openchamber.md) shows how
+to use it. ccx remembers the choice for the project, and `--ui terminal` changes it back. `CCX_UI` is
+the choice for new projects. ccx never asks about it.
+
+- **Only for OpenCode.** With another `--agent`, `--ui openchamber` is an error, and so is a remembered
+  `openchamber`. `CCX_UI` is ignored.
+- **The command returns.** It prints the address and the password, and OpenChamber keeps running with
+  its containers until `ccx close`. So `--keep-alive` has no further effect. `--no-interactive`
+  prepares the project without starting OpenChamber.
+- **Opening again** while it runs refreshes the context, starts what is missing, and prints the address
+  again. A changed setting recreates the containers, which interrupts agents that are working. If a
+  watcher runs, stop it first, as always; `ccx status` also shows the address.
+- **Address:** `http://127.0.0.1:PORT`. Each project keeps its own port, the first free one from
+  `CCX_UI_PORT`. If another program uses it later, ccx takes another one and says so. Only this
+  computer can reach it.
+- **Password:** created once for each project and stored in `projects/<slug>/openchamber/password`. To
+  replace it, delete the file and open the project again.
+- **Rules:** permission levels, roles, managed settings, the egress policy, and credentials are the same
+  as in the terminal. In addition, ccx gives OpenChamber a policy that turns off its automatic answers to
+  permission questions, remote access, workflows, extensions, and sign-in to other model providers.
+- **Image:** only projects with this choice have OpenChamber in their image. An edited `Dockerfile` in
+  the ccx home must use `CCX_UI` like the shipped one.
+- **Files:** settings and login sessions are in the project's HOME volume. The log is
+  `~/.ccx/openchamber.log` in the container.
 
 ### Working inside OpenCode
 
@@ -865,7 +896,8 @@ forward arbitrary Graphify CLI flags.
 ### `ccx status TARGET`
 
 Prints JSON with the project slug/path, container-running state, collection name,
-watcher-running state, graph-enabled setting, and graph information. If the project
+watcher-running state, graph-enabled setting, and graph information. For a project with
+OpenChamber, `gui` has its address, the file with its password, and whether it answers. If the project
 container is running, it also attempts to retrieve semantic indexing status.
 
 ```bash
@@ -1089,9 +1121,10 @@ never bypass the protection by manually adding a marker to a source directory.
 
 ### `ccx close TARGET`
 
-Removes the project's agent container, egress proxy, service gateway, internal
+Removes the project's agent container, egress proxy, service gateway, OpenChamber's relay, internal
 network, and rendered proxy files. It keeps the HOME volume, indexes, graph,
-and the stored Milvus credential (`credentials.json`). Stop the watcher first.
+and the stored Milvus credential (`credentials.json`). Stop the watcher first; for a project with
+OpenChamber, `close` stops it itself.
 Exiting an interactive session does the same, except that the rendered proxy files
 stay in the state directory; use `close` after `--keep-alive` or `--no-interactive`.
 `ccx open` creates everything again; with `CCX_ROTATE_ON_OPEN=off` (the
@@ -1105,7 +1138,9 @@ address, public DNS, `host.docker.internal`, the metadata address, a private
 address, `etcd`, or `minio` is reachable; if `pypi.org:443` is blocked; if the
 project can list or query another registered project's collection; or if a real
 key appears in any agent process environment. It also fails on a Docker Engine
-older than 26. The cross-project check needs a second registered project.
+older than 26. The cross-project check needs a second registered project. For a project with OpenChamber,
+it also fails if its port is reachable from other computers, or if it answers without a login or under
+another host name.
 
 ### `ccx policy check [PATH]`, `ccx policy show TARGET`, `ccx policy denied TARGET`
 
@@ -1129,6 +1164,9 @@ tells you how to turn it on.
 4. The agent container. It joins the internal network only. It does not join
    `context-net` and does not get `host.docker.internal`. Public DNS names do not
    resolve inside it.
+5. Only with [OpenChamber](#a-gui-in-the-browser): a relay `ccx-<slug>-ui` (nginx) on the internal network
+   and `ccx-egress`. It passes requests from `127.0.0.1` on your computer to OpenChamber in the agent
+   container, and holds no credentials.
 
 The agent container holds no real credential. The inference key, embedding key,
 and the project's Milvus password are only in the gateway configuration under
@@ -1323,6 +1361,8 @@ credential rotation and service-image upgrades as coordinated platform changes.
 | `CCX_AGENT_PERMISSIONS` | `standard` | How much OpenCode agents ask in new projects: `strict`, `standard` or `open` |
 | `CCX_REPO_PERMISSIONS` | `ask` | When a repository's OpenCode config allows what the level asks about: `ask` at `ccx open`, always `enforce` the questions, or `allow` it without a check |
 | `CCX_START_AGENT` | `orchestrator` | The agent that OpenCode starts with. Empty for OpenCode's own default |
+| `CCX_UI` | `terminal` | How new projects use OpenCode: `terminal`, or `openchamber` for the [GUI](#a-gui-in-the-browser) |
+| `CCX_UI_PORT` | `3900` | First port to try for a project's GUI, on `127.0.0.1` |
 | `CCX_AGENT_DELEGATION` | `limited` | How far OpenCode agents may delegate on their own; `full` allows new sessions and automations, and does not hold agents to their role |
 | `CCX_AGENT_SCRIPTS` | `false` | `true` lets agents start other agents from scripts, for `ultracode`. Experimental in OpenCode; can use many model requests at once. `ccx open --agent-scripts` or `--no-agent-scripts` replaces it for one open |
 
@@ -1362,6 +1402,7 @@ the cache or replace CUDA requirements merely to make a failing install shorter.
 | Variable | Shipped default |
 | --- | --- |
 | `OPENCODE_IMAGE` | `ghcr.io/anomalyco/opencode:2.6.7` |
+| `OPENCHAMBER_VERSION` | `2.12.1` |
 | `CLAUDE_CONTEXT_VERSION` | `0.1.15` |
 | `GRAPHIFY_VERSION` | `0.9.83` |
 | `MILVUS_IMAGE` | `milvusdb/milvus:v2.6.28` |
@@ -1370,7 +1411,7 @@ the cache or replace CUDA requirements merely to make a failing install shorter.
 | `ATTU_IMAGE` | `zilliz/attu:v3.2.0` |
 
 These are maintenance controls, not a promise that arbitrary versions work.
-The Dockerfile explicitly requires the pinned Claude Context and Graphify
+The Dockerfile explicitly requires the pinned Claude Context, Graphify and OpenChamber
 versions; changing those values alone fails the build. Update the adapter,
 dependency locks, image guards, and tests together.
 
@@ -1484,7 +1525,8 @@ snapshots.
 ### Stop work and resume later
 
 Exit OpenCode. This stops the watcher and removes the project containers unless you
-opened with `--keep-alive` or `--no-interactive`; in those cases stop them yourself.
+opened with `--keep-alive` or `--no-interactive`; in those cases stop them yourself. With
+[OpenChamber](#a-gui-in-the-browser), always use `ccx close`.
 
 ```bash
 # After --keep-alive or --no-interactive:
@@ -1519,7 +1561,7 @@ most often inspect. Replace the home path if using `CCX_HOME` or `--home`.
   milvus-user.yaml             Milvus settings; enables authentication
   templates.json               Shipped version behind each editable template
   projects/<slug>/
-    project.json               Registered source path and context tools
+    project.json               Registered source path, context tools, and interface
     credentials.json           Project Milvus user and password; mode 0600
     stack.json                 Content hash for container stack reuse
     generated.json             Which ccx build generated the project
@@ -1540,6 +1582,10 @@ most often inspect. Replace the home path if using `CCX_HOME` or `--home`.
     proxy/                     Mode 0700; never mounted in the agent
       squid/squid.conf         Egress proxy rules
       gateway/nginx.conf       Gateway routes; contains the real credentials
+      relay/nginx.conf         Only with OpenChamber: the relay to it
+    openchamber/               Only with OpenChamber; mounted read-only at /etc/openchamber
+      policy.json              What OpenChamber may do
+      password                 Login password; mode 0600
     logs/access.log            Only when CCX_PROXY_LOG=on
     last-refresh.json          Latest refresh results/errors, not an event history
     watch.log                  Appended watcher errors/output
@@ -1567,7 +1613,7 @@ named volume `ccx-<slug>-home` persists `/home/ccx`. It holds semantic snapshots
 runtime state such as `.context` and `.ccx`; platform volumes separately persist
 Milvus, MinIO, and etcd data.
 
-Do not share `.env`, the `proxy/` directory, `credentials.json`, full container
+Do not share `.env`, the `proxy/` and `openchamber/` directories, `credentials.json`, full container
 inspection output, or unreviewed logs publicly. The local shared platform is not
 a hardened multi-tenant service, and anyone with Docker access can inspect
 container environments, the gateway configuration, and volumes.
@@ -1591,6 +1637,7 @@ reach for a destructive rebuild unnecessarily.
 | Watcher is already running | `ccx watch TARGET --stop`, wait for shutdown, then restart with the desired interval |
 | Stop requested but watcher still running | Let the active indexing call finish; inspect status and watcher logs before reopening |
 | `This project does not include ...` | Run the `ccx open PATH --tools ...` command in the message if you want the tool |
+| OpenChamber does not start or answer | Run `ccx open PATH` again. For its log, run `docker exec ccx-SLUG cat /home/ccx/.ccx/openchamber.log` |
 | Unmanaged graph directory refused | Choose a new dedicated output directory or move old generated artifacts aside; do not forge a marker |
 | Graph missing or stale | Run `ccx build-graph TARGET`; use `--full` when deliberately forcing extraction |
 | Import target already exists | Export a backup, stop watcher, then explicitly clear the index and graph |
@@ -1641,6 +1688,7 @@ src/ccx/
   policy.py, render.py      Egress policy and proxy/gateway configuration
   provision.py              Per-project Milvus credentials
   plugins.py                OpenCode plugin snapshots and rendering
+  openchamber.py            Optional GUI: its policy, password and port
   inspection.py             Read-only configuration report
   dependencies.py           Read-only dependency report
   semantic.py               Claude Context host adapter

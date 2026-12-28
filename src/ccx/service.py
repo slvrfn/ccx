@@ -11,7 +11,15 @@ from typing import Any, Literal, cast
 
 from filelock import FileLock, Timeout
 
-from ccx import agent_files, assignments, compatibility, conflicts, overrides, updates
+from ccx import (
+    agent_files,
+    assignments,
+    compatibility,
+    conflicts,
+    openchamber,
+    overrides,
+    updates,
+)
 from ccx import policy as policies
 from ccx.agent_files import Setup
 from ccx.agents import Agent, OpenCode
@@ -32,9 +40,17 @@ from ccx.models import resolve_models
 from ccx.overrides import Overrides, RepoPermissions
 from ccx.permissions import BUILTIN_TEAM, permission_rules
 from ccx.process import Runner, SubprocessRunner
-from ccx.project import GRAPH, SEMANTIC, TOOL_CHOICES, Project, ProjectStore
+from ccx.project import (
+    GRAPH,
+    OPENCHAMBER,
+    SEMANTIC,
+    TERMINAL,
+    TOOL_CHOICES,
+    Project,
+    ProjectStore,
+)
 from ccx.provision import Provisioner, get_provisioner, milvus_route
-from ccx.render import remove_proxy_files, write_proxy_files
+from ccx.render import remove_proxy_files, write_proxy_files, write_relay_files
 from ccx.semantic import ClaudeContext
 from ccx.transfer import Transfers
 from ccx.watch import is_running
@@ -121,6 +137,7 @@ class Application:
         path: Path,
         *,
         tools: str | None = None,
+        ui: str | None = None,
         rebuild: bool = False,
         prepare_only: bool = False,
         agent: Agent | None = None,
@@ -144,6 +161,7 @@ class Application:
         tools names the context tools to include, as in TOOL_CHOICES. Without it, the project
         keeps those of its last open; see choose_tools for a new project. on_remove_tools decides
         about the data of tools that the project no longer includes. Without it, ccx keeps the data.
+        ui is terminal or openchamber, as in UI_CHOICES; see choose_ui. This does not start the GUI.
         on_embedding_change receives the reason when the index does not match the live
         embedding endpoint. Without it, a mismatch is an error. on_context_size returns the
         size to use for the default model, or None to cancel. Without it, ccx only warns.
@@ -174,12 +192,14 @@ class Application:
                 project = replace(project, graph_out=previous.graph_out)
                 kept = previous.graph_enabled or previous.graph_kept
             project = replace(project, graph_kept=kept)
+        ui = self.choose_ui(previous, ui, agent)
+        project = replace(project, ui=ui, ui_port=previous.ui_port if previous else 0)
         if project.semantic_enabled:
             self.settings.validate_semantic()
         graph_directory = safe_child(project.path, project.graph_out)
         if project.graph_enabled and graph_directory.exists() and any(graph_directory.iterdir()):
             require_owned(graph_directory)
-        check_dockerfile(self.settings.home, tools)
+        check_dockerfile(self.settings.home, tools, ui)
         agent_files.rendered(self.settings.home, project)  # Fails for a section that is not valid.
         state = self.store.location(project)
         if is_running(state):
@@ -235,6 +255,9 @@ class Application:
         with FileLock(state / "operation.lock", timeout=30):
             if is_running(state):
                 raise CcxError("Stop the watcher before reopening.")
+            if project.gui:
+                project = self._with_port(project)
+                openchamber.write_files(state)
             if previous is None:  # So that ccx close works if the containers start only partly.
                 self.store.save(project)
             # Save the answers first, so that a later error does not cause the same questions.
@@ -293,6 +316,8 @@ class Application:
                 provisioner = self.provisioner or get_provisioner(self.settings)
                 route = milvus_route(self.settings, provisioner.provision(project))
             write_proxy_files(state, policy, self.settings, route)
+            if project.gui:
+                write_relay_files(state, project)
             was_running = self.docker.inspect_running(project)
             self.docker.ensure(
                 project,
@@ -346,6 +371,42 @@ class Application:
         if answer is None:
             raise CcxError("Cancelled; nothing was changed.")
         return answer
+
+    def choose_ui(self, previous: Project | None, option: str | None, agent: Agent | None) -> str:
+        """The interface for the next open, as a name in UI_CHOICES. Never needs an answer."""
+        remembered = previous.ui if previous else None
+        if agent is None or isinstance(agent, OpenCode):
+            return option or remembered or self.settings.get("CCX_UI")
+        if (option or remembered) == OPENCHAMBER:
+            raise CcxError(
+                "OpenChamber works with OpenCode only. To use another agent, add --ui terminal."
+            )
+        return TERMINAL
+
+    def _with_port(self, project: Project) -> Project:
+        """The project with a port for its GUI: the one of its last open, if possible."""
+        port = project.ui_port
+        if port and (self.docker.running(project.relay) or openchamber.free(port)):
+            return project
+        reserved = {other.ui_port for other in self.store.all() if other.slug != project.slug}
+        first = int(self.settings.get("CCX_UI_PORT"))
+        chosen = replace(project, ui_port=openchamber.choose_port(first, reserved))
+        if port:
+            print(
+                f"Note: another program uses port {port}, so the GUI moves to port "
+                f"{chosen.ui_port}.",
+                file=sys.stderr,
+            )
+        return chosen
+
+    def start_ui(self, project: Project) -> None:
+        """Start the GUI in the background and wait until it is ready.
+
+        If it runs already, OpenCode only reads its config again.
+        """
+        module = ["python", "-m", "ccx.runtime.openchamber"]
+        self.docker.exec(project, [*module, "run"], detach=True)
+        self.docker.exec(project, [*module, "wait"])
 
     def removal(self, previous: Project | None, project: Project) -> Removal:
         """What the project's last open included and this one does not."""
@@ -424,7 +485,7 @@ class Application:
             )
         # Everything that is likely to fail comes before the first deletion.
         stored = self.store.stored(project) or project  # Usually, its image exists already.
-        self.docker.build(stored.tools)
+        self.docker.build(stored.tools, ui=stored.ui)
         if self.settings.get("SIDECAR_MODE") == "local":
             print("Starting the shared services to delete the index...", file=sys.stderr)
             self.docker.platform_up()
@@ -738,7 +799,14 @@ class Application:
             "tools": project.tools,
             "watcher_running": is_running(self.store.directory(project)),
             "graph_enabled": project.graph_enabled,
+            "ui": project.ui,
         }
+        if project.gui:
+            result["gui"] = {
+                "url": openchamber.url(project),
+                "password_file": str(openchamber.password_file(self.store.location(project))),
+                "ready": running and openchamber.request(project, "/health") == 200,
+            }
         if project.graph_enabled:
             result["graph"] = self.graph.status(project)
         if project.semantic_enabled:
@@ -760,11 +828,14 @@ class Application:
         return directory
 
     def close(self, project: Project) -> None:
-        """Remove the agent container, proxy, gateway and internal network. Keep volumes."""
+        """Remove the project's containers and internal network. Keep volumes."""
         state = self.store.directory(project)
+        if project.gui:  # No session in a terminal ends and stops it.
+            stop_watcher(state)
         if is_running(state):
             raise CcxError("Stop the watcher before closing the project.")
         self.docker.remove(project)
+        self.release_shared_agents(project)
         remove_proxy_files(state)
 
     def end_session(self, project: Project) -> bool:
@@ -869,4 +940,27 @@ class Application:
             value = self.settings.get(key)
             if len(value) >= 8 and value in environ:
                 failures.append(f"The agent container environment holds {key}.")
+        if project.gui:
+            checks["gui"], problems = self.verify_gui(project)
+            failures += problems
         return {"checks": checks, "failures": failures, "ok": not failures}
+
+    def verify_gui(self, project: Project) -> tuple[dict[str, Any], list[str]]:
+        """Check that only this computer reaches the GUI, and only with the password."""
+        published = self.docker.published(project.relay)
+        expected = f"127.0.0.1:{project.ui_port}"
+        checks = {
+            "published": published,
+            "without_login": openchamber.request(project, "/api/config/settings"),
+            "foreign_host": openchamber.request(project, "/health", "ccx.invalid"),
+        }
+        failures: list[str] = []
+        if published != [expected]:
+            failures.append(f"The GUI should be published on {expected} only, not: {published}")
+        if checks["without_login"] in (0, 502, 504):  # The last two are from the relay.
+            failures.append("The GUI does not run, so its login was not checked. Run ccx open.")
+        elif checks["without_login"] != 401:
+            failures.append("The GUI should refuse requests without a login.")
+        if checks["foreign_host"] != 403:
+            failures.append("The GUI should refuse requests for another host name.")
+        return checks, failures
