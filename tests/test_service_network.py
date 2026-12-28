@@ -53,7 +53,9 @@ GOOD: dict[str, Any] = {
         "other_list_status": 0,
         "other_collections": [],
         "other_query_status": -1,
+        "other_query_reason": "StatusCode.PERMISSION_DENIED",
         "other_describe_status": -1,
+        "other_describe_reason": "StatusCode.PERMISSION_DENIED",
     },
 }
 
@@ -240,7 +242,36 @@ def test_cli_verify_exit_code(
 def test_verify_detects_cross_project_access(settings: Settings, project: Project) -> None:
     checks = {**GOOD, "milvus": {"own_collections": ["code_other"], "other_list_status": 0}}
     result = app_for(settings, ScriptedRunner(checks)).verify(project)
-    assert len(result["failures"]) == 2
+    # Its own list, the other project's list, and the two calls without a result.
+    assert len(result["failures"]) == 4
+
+
+def test_verify_without_another_project(settings: Settings, project: Project) -> None:
+    checks = {**GOOD, "milvus": {"own_status": 0, "own_collections": []}}
+    assert app_for(settings, ScriptedRunner(checks)).verify(project)["ok"]
+
+
+@pytest.mark.parametrize("call", ["query", "describe"])
+@pytest.mark.parametrize(
+    ("status", "reason"),
+    [
+        # What Milvus 2.5.6 answers if the other project has no index, or no database.
+        (100, "collection not found[database=ccx_other][collection=code_other]"),
+        (800, "database not found[database=ccx_other]"),
+        (-1, "StatusCode.UNAVAILABLE"),
+        (-1, "StatusCode.DEADLINE_EXCEEDED"),
+        (65535, ""),
+    ],
+)
+def test_verify_accepts_only_a_denial(
+    settings: Settings, project: Project, call: str, status: int, reason: str
+) -> None:
+    answer = {f"other_{call}_status": status, f"other_{call}_reason": reason}
+    checks = {**GOOD, "milvus": {**GOOD["milvus"], **answer}}
+    failures = app_for(settings, ScriptedRunner(checks)).verify(project)["failures"]
+    assert failures == [
+        f"Milvus other_{call}_status should be a permission error, not: {reason or 'no reason'}"
+    ]
 
 
 @pytest.mark.parametrize(

@@ -853,9 +853,15 @@ class Application:
             # may see. A result without the names counts as a failure.
             if milvus.get("other_list_status") == 0 and milvus.get("other_collections", True):
                 failures.append("Milvus lists the collections of another project.")
-            for key in ("other_query_status", "other_describe_status"):
-                if key in milvus and milvus[key] == 0:
+            # Only a denial proves the isolation. Milvus checks permissions before it looks for the
+            # collection, so "not found" means that this project was allowed to look.
+            for call in ("query", "describe") if "other_list_status" in milvus else ():
+                key = f"other_{call}_status"
+                reason = milvus.get(f"other_{call}_reason") or "no reason"
+                if milvus.get(key) == 0:
                     failures.append(f"Milvus {key} should be a permission error.")
+                elif reason != "StatusCode.PERMISSION_DENIED":
+                    failures.append(f"Milvus {key} should be a permission error, not: {reason}")
         environ = self.docker.exec(
             project, ["sh", "-c", "cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'"]
         ).stdout

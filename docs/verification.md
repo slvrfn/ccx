@@ -45,7 +45,7 @@ smoke test check a running stack.
 | The hard deny list wins over an overlay | `test_hard_deny_wins_over_overlay` | `proxy_private`, `proxy_metadata` |
 | An invalid overlay stops before any container change | `test_invalid_overlay_stops_before_docker` | none |
 | A project sees only its own collections | `test_local_provisioner_rest_calls`, `test_verify_detects_cross_project_access` | `milvus.own_collections` |
-| A project cannot use another project's database | `test_verify_passes_other_project`, `test_verify_checks_each_way_into_another_project` | `other_query_status` and `other_describe_status` are nonzero, and `other_collections` is empty (Milvus filters the list and does not reject the call); needs a second registered project |
+| A project cannot use another project's database | `test_verify_passes_other_project`, `test_verify_checks_each_way_into_another_project`, `test_verify_accepts_only_a_denial` | `other_query_reason` and `other_describe_reason` are `StatusCode.PERMISSION_DENIED` (another error, such as "not found", proves nothing and fails), and `other_collections` is empty (Milvus filters the list and does not reject the call); needs a second registered project |
 | The agent holds no real key | `test_generated_files_do_not_embed_keys`, `test_verify_detects_real_key_in_environment` | Scan of `/proc/*/environ` for keys of 8 or more characters |
 | Rendered credentials are private | `test_rendered_files_are_private` | none; smoke test checks file modes |
 | Local and remote mode give the same agent configuration | `test_local_and_remote_agent_config_are_identical` | none |
