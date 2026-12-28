@@ -2,7 +2,8 @@
 
 This file gives coding agents guidance for working on the `code-context-cli`
 (`ccx`) repository. It is agent-facing documentation, not the user guide; the
-user guide is `README.md` and operational details live in `docs/`.
+introduction for users is `README.md`, the command and settings reference is `docs/reference.md`, and
+operational details live in `docs/`. Keep the README short: new options go in the reference.
 
 ## Project
 

@@ -27,7 +27,7 @@ Exit the session before you open the project again with another choice, because 
 
 ## What still limits it
 
-Your permission level and the agents' roles apply to every agent that a script starts. `ultracode` cannot edit files itself. In `strict`, OpenCode asks before each agent that can edit, so expect many questions. See "Agent permissions" in the [README](../../README.md).
+Your permission level and the agents' roles apply to every agent that a script starts. `ultracode` cannot edit files itself. In `strict`, OpenCode asks before each agent that can edit, so expect many questions. See "Agent permissions" in the [reference](../reference.md).
 
 ## Limits
 

@@ -61,7 +61,7 @@ After the first `ccx open`, `ccx policy show .` lists the hosts that the contain
 | Note | Smallest repair |
 |---|---|
 | A model is not available | Use a listed model as `ccx/MODEL`, or remove the setting so that the default model applies. |
-| The container cannot reach a host | Confirm the host with the policy owner, then add it to an overlay, as "Network isolation and egress policy" in the [README](../../README.md) describes. |
+| The container cannot reach a host | Confirm the host with the policy owner, then add it to an overlay, as "Network isolation and egress policy" in the [reference](../reference.md) describes. |
 | A server needs a program | Add it to your custom Dockerfile, or switch the server off with `"enabled": false`. |
 
 An agent cannot change `opencode.json`, agents, commands or plugins without asking you. This includes commands because OpenCode runs their `` !`shell` `` parts without a permission check. Read the commands of a repository that you do not trust before you use them.

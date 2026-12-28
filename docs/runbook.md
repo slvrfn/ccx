@@ -116,7 +116,7 @@ volume of each project whose sessions you may need with the old version.
   `rebuild`, or run `ccx reindex <project> --full`. This is intentionally not an
   incremental update. If you did not change `.env`, ask the endpoint's operator whether
   the model was replaced. If it is the same model, see `SAME_EMBEDDING_COSINE` in the
-  README.
+  [reference](reference.md#change-embedding-service-or-recover-a-failed-semantic-index).
 - **Milvus authentication fails with a reused credential:** with the default
   `CCX_ROTATE_ON_OPEN=off`, each open reuses the credential in
   `projects/<slug>/credentials.json`. If that Milvus user was removed out of

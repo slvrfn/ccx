@@ -177,7 +177,7 @@ permission level. `index_codebase` is always allowed, including its `force` para
 
 ## OpenCode permissions
 
-The [README](../README.md#agent-permissions) describes levels and roles. This section
+The [reference](reference.md#agent-permissions) describes levels and roles. This section
 explains how ccx makes them hold. It follows OpenCode 2.6.7 and must be checked again on an
 upgrade; `tests/test_opencode_permissions.py` does that with the real OpenCode.
 
