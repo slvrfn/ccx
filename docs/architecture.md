@@ -333,6 +333,7 @@ follows (`egm.py`, `generated.py`, `permissions.py`):
 | What | Where | Why |
 | --- | --- | --- |
 | `skills`, `agents`, `commands` | `agent/opencode.json` | Upstream's `default_agent` is left out, so `CCX_START_AGENT` decides |
+| No catch-all rule for `egm` | `agents()` in `egm.py` | Upstream's first rule asks before everything. An agent's rules load after the level's, so `ls` would ask even in `open`. Upstream's narrower rules stay |
 | The guard | Managed `plugins` | A repository could turn off a plugin from `opencode.json`. Managed plugins also load last, so the guard can remove what ccx's and the user's plugins add |
 | Role `designer` for `egm` | Managed `agents` | Limits edits to designs and reports. It does not deny starting agents: that would hide the tool, and the guard allows only its reviewers |
 | Reviewers may start, and read their bundle | Level rules, at every level | Otherwise `strict` asks, and with `enforce` its policies outrank the guard |

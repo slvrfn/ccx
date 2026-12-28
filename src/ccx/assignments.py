@@ -129,7 +129,7 @@ def inventory(home: Path, project: Project, setup: Setup) -> tuple[list[Agent], 
     found = {name: Agent(name, mode) for name, mode in BUILTIN_MODES.items()}
     # Its reviewers are not listed: OpenCode would create them from ccx's rules, even without the
     # guard plugin that holds them to a review.
-    designer = native_agent(egm.AGENT, egm.config()["agents"][egm.AGENT], "built-in")
+    designer = native_agent(egm.AGENT, egm.agents()[egm.AGENT], "built-in")
     found[egm.AGENT] = Agent(egm.AGENT, designer.mode or "primary", rules=designer.rules)
     for layer in layers:
         name = layer.agent

@@ -157,7 +157,8 @@ def opencode_config(
         },
         "plugins": [{"package": CONTEXT_SIZES, "options": _size_options(catalog)}],
         # Its default agent is left out, and its plugin is in the managed settings.
-        **{key: adapter[key] for key in ("skills", "agents", "commands")},
+        **{key: adapter[key] for key in ("skills", "commands")},
+        "agents": egm.agents(),
         "mcp": mcp,
         "permission": permission_rules(
             settings.values.get("CCX_AGENT_PERMISSIONS", ""),

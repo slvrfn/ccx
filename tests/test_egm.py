@@ -46,6 +46,15 @@ def test_bundle_has_the_paths_of_the_image() -> None:
         assert (asset_root().parent / Path(path).relative_to("/opt/ccx/ccx")).exists(), path
 
 
+def test_only_the_catch_all_is_left_out() -> None:
+    # If upstream changes this rule, check what the agent may do before changing egm.CATCH_ALL.
+    upstream, ours = egm.config()["agents"], egm.agents()
+    assert upstream.keys() == ours.keys() == {egm.AGENT}
+    rules = upstream[egm.AGENT].pop("permissions")
+    assert rules == [egm.CATCH_ALL, *ours[egm.AGENT].pop("permissions")]
+    assert egm.CATCH_ALL not in rules[1:] and upstream == ours
+
+
 def test_adapter_is_merged(settings: Settings, project: Project) -> None:
     config = opencode_config(settings, project, {}, {})
     assert config["default_agent"] == "orchestrator"
@@ -63,12 +72,24 @@ def test_elephant_only_edits_designs(
     settings: Settings, project: Project, level: str, enforce: bool
 ) -> None:
     outcome = outcomes(settings, project, level, enforce)
+    work = "ask" if level == "strict" else "allow"
     for path in ("docs/designs/a.md", ".egm/critic_report.md"):
-        assert outcome("egm", "edit", path) == "ask"  # Upstream asks before each write.
+        assert outcome("egm", "edit", path) == work
     for path in ("app.py", "docs/a.md", "tests/test_a.py", ".opencode/agents/a.md"):
         assert outcome("egm", "edit", path) == "deny"
-    assert outcome("egm", "shell", "git status") == "ask"
+    for command in ("git status", "ls", "ls -la src", "head -5 app.py", "cat app.py"):
+        # As for every read-only shell: enforce asks for every command in strict.
+        assert outcome("egm", "shell", command) == (work if enforce else "allow"), command
+    assert outcome("egm", "shell", "cat .env") == ("allow" if level == "open" else "ask")
     assert outcome("egm", "shell", "touch x") == "deny"
+    assert outcome("egm", "claude-context_search_code", "*") == "allow"
+    assert outcome("egm", "graphify_query_graph", "*") == "allow"
+    assert outcome("egm", "claude-context_clear_index", "*") == "ask"
+    assert outcome("egm", "other_tool", "*") == work
+    # Upstream's narrower rules still apply.
+    assert outcome("egm", "read", ".env") == "ask"
+    assert outcome("egm", "external_directory", "/etc/*") == "ask"
+    assert outcome("egm", "skill", "other") == "deny"
     # The guard answers this question. A denial would hide the tool.
     assert outcome("egm", "subagent", "egm-design") == "ask"
     # The level itself must not ask, because its policies outrank the guard.

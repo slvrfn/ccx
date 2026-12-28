@@ -694,7 +694,7 @@ def test_elephant_only_writes_designs(session: OpenCodeSession, design: str, lev
     allowed = [write("docs/designs/b.md"), write(".egm/report.md")]
     denied = [write("app.py"), write("docs/b.md"), write("tests/test_app.py"), shell("touch x")]
     session.add("egm", "elephant", *allowed, *denied, start("general", script("never")), auto=True)
-    session.add("egm", "asks", write("docs/designs/c.md"))
+    session.add("egm", "unattended", shell("ls"), write("docs/designs/c.md"))  # Without --auto.
     for agent in ("orchestrator", "design-orchestrator", "build"):
         session.add(agent, agent, start("egm-zoom-out", script("never")), auto=True)
     session.add("", "default", shell("ls"))
@@ -703,7 +703,9 @@ def test_elephant_only_writes_designs(session: OpenCodeSession, design: str, lev
     assert all("Created" in text for text in results[:2])
     assert len(results) == 6 and all(DENIED in text for text in results[2:])
     assert "only EGM reviewers" in other and "never" not in result
-    assert ASKED in result["asks"]["results"][0]
+    listed, wrote = result["unattended"]["results"]
+    assert "docs" in listed and ASKED not in listed
+    assert (ASKED if level == "strict" else "Created") in wrote
     assert "You are Orchestrator" in result["default"]["system"]
     assert "You are Design Orchestrator" in result["design-orchestrator"]["system"]
 

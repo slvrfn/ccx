@@ -38,7 +38,7 @@ If you are not sure which command comes next, use `/egm` and describe what you w
 | `docs/designs/` | Designs. Commit them. |
 | `.egm/` | Drafts and review reports. ccx adds it to `.gitignore`; delete it when you no longer need the reports. |
 
-`egm` can edit only these two folders and asks before each write.
+`egm` can edit only these two folders. It asks before each write only if the project's [permission level](../reference.md) is `strict`.
 
 ## Limits
 

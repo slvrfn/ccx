@@ -860,7 +860,10 @@ the starting agent.
 - **Commands:** `/egm`, `/egm-brainstorm`, `/egm-draft`, `/egm-review`, `/egm-review-loop`,
   `/egm-resolve`, `/egm-lite`, `/egm-bootstrap`, and `/egm-drift-report`. The guide lists what does
   not work in ccx.
-- **Status:** ccx ships upstream's OpenCode adapter without changes. Upstream calls it experimental.
+- **Permissions:** `egm` follows the project's [level](#levels) and its role. It also always asks before
+  it reads a `.env` file with the read tool, or anything outside the repository.
+- **Status:** ccx ships the files of upstream's OpenCode adapter without changes, but leaves out its
+  rule that asks before everything. Upstream calls the adapter experimental.
 - **Other harnesses** do not get EGM from ccx.
 
 ## Searching and inspecting context
