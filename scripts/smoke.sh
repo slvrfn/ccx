@@ -40,6 +40,33 @@ ccx verify "$WORK/restore"
 ccx policy check >/dev/null
 ccx policy show "$WORK/source" >/dev/null
 
+# One small chat request from the agent container: gateway, TLS, key and model work together.
+docker exec -i "$AGENT" python - <<'PY'
+import json
+import os
+import urllib.error
+import urllib.request
+
+model = os.environ.get("CCX_INFERENCE_MODEL")
+if not model:
+    print("Skipped the chat request: INFERENCE_MODEL is not set.")
+    raise SystemExit
+body = {"model": model, "max_tokens": 16, "messages": [{"role": "user", "content": "Say hi"}]}
+request = urllib.request.Request(
+    os.environ["CCX_INFERENCE_BASE_URL"] + "/chat/completions",
+    json.dumps(body).encode(),
+    {"Content-Type": "application/json"},
+)
+try:
+    with urllib.request.urlopen(request, timeout=120) as response:
+        choices = json.load(response).get("choices")
+except urllib.error.HTTPError as exc:
+    raise SystemExit(f"The chat request failed: HTTP {exc.code}") from None
+if not choices:
+    raise SystemExit("The chat request returned no choices.")
+print(f"Chat request to {model} succeeded.")
+PY
+
 # The agent container mounts no policy, rendered, or log files, and no Docker socket.
 MOUNTS="$(docker inspect --format '{{json .Mounts}}' "$AGENT")"
 for forbidden in /proxy /logs policy docker.sock; do

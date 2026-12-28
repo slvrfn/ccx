@@ -284,6 +284,7 @@ def test_export_writes_the_bundle_and_cleans_up(host: Host, tmp_path: Path) -> N
     assert destination.read_text() == "bundle"
     run, copy, clean = host.effects()
     remote = run[-1]
+    assert remote.startswith("/home/ccx/")  # A volume: docker cp does not see a tmpfs.
     assert run == host.in_container("python", "-m", "ccx.runtime.transfer", "export", remote)
     assert copy[:3] == ["docker", "cp", f"{host.project.container}:{remote}"]
     assert clean == host.in_container("rm", "-f", remote)
@@ -294,6 +295,7 @@ def test_import_copies_the_bundle_and_cleans_up(host: Host, tmp_path: Path) -> N
     assert host.run("import TARGET --yes", str(bundle)).exit_code == 0
     copy, run, clean = host.effects()
     remote = copy[3].removeprefix(f"{host.project.container}:")
+    assert remote.startswith("/home/ccx/")  # A volume: the root filesystem is read-only.
     assert copy == ["docker", "cp", str(bundle), f"{host.project.container}:{remote}"]
     assert run == host.in_container("python", "-m", "ccx.runtime.transfer", "import", remote)
     assert clean == host.in_container("rm", "-f", remote)
@@ -305,7 +307,7 @@ def test_import_copies_the_bundle_and_cleans_up(host: Host, tmp_path: Path) -> N
         ("platform up", ["up", "-d", "--wait", "--wait-timeout", "180"]),
         ("platform status", ["ps"]),
         # No --volumes: the data of every project must survive.
-        ("platform down --yes", ["down"]),
+        ("platform down --yes", ["--profile", "ui", "down"]),
     ],
 )
 def test_platform_commands(host: Host, command: str, expected: list[str]) -> None:

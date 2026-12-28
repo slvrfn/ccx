@@ -580,7 +580,12 @@ only (`collection *`). See the Milvus docs on
 [privileges](https://milvus.io/docs/v2.5.x/grant_privileges.md),
 [users and roles](https://milvus.io/docs/v2.5.x/users_and_roles.md), and
 [authentication](https://milvus.io/docs/v2.5.x/authenticate.md).
-`milvus-user.yaml` sets `common.security.authorizationEnabled: true`.
+`milvus-user.yaml` sets `common.security.authorizationEnabled: true`. It also sets
+`enablePublicPrivilege: false`: Milvus otherwise grants the `public` role, which every user
+has, `DescribeCollection`, `ListAliases`, and `IndexDetail` on all databases at each start.
+`LocalMilvusProvisioner` revokes those grants if an earlier start stored them.
+Milvus has no privilege for `HasCollection`: a project that knows the exact names of another
+project's database and collection can still learn that the collection exists.
 `LocalMilvusProvisioner` uses the Milvus REST API on host loopback as `root`:
 it changes the default root password to `MILVUS_ROOT_PASSWORD` on first use,
 and creates the database, role, and grants. `CCX_ROTATE_ON_OPEN` in the ccx
@@ -598,9 +603,13 @@ credential lives on disk and persists across opens. Set `on` when you want
 fresh credentials per open at the cost of recreating the container stack on
 every open.
 
-**gRPC filtering.** Not needed. Database-level RBAC already rejects a
-request that names another project's database in its body, so the gateway does
-not parse gRPC messages. `ccx verify` checks this with raw gRPC requests.
+**gRPC filtering.** Not needed with Milvus 2.6.26 or later. Database-level RBAC
+rejects a request that names another project's database in its body, so the gateway
+does not parse gRPC messages. Earlier versions, and all of 2.5, check the privilege
+against the `dbname` metadata but use the database in the body
+(`privilege_interceptor.go`). Because the gateway always sets `dbname` to the project's
+own database, every project could then read the others. `ccx verify` checks this with raw
+gRPC requests; do not lower `MILVUS_IMAGE` below 2.6.26.
 
 Import cannot use `RenameCollection` (cluster-level), so it writes rows
 directly into the target collection and drops it on failure.

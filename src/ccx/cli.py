@@ -275,7 +275,7 @@ def platform_up(app: Application, ui: bool) -> None:
 @pass_app
 def platform_down(app: Application, yes: bool) -> None:
     if yes or click.confirm("Stop shared services for ALL ccx projects? Volumes will be retained"):
-        app.docker.compose("down")
+        app.docker.compose("--profile", "ui", "down")  # Without the profile, Attu keeps running.
 
 
 @platform.command("status")

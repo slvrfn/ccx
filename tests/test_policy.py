@@ -419,6 +419,7 @@ class FakeMilvus:
         self.passwords = {"root": root_password}
         self.databases, self.roles = ["default"], ["admin"]
         self.collections: dict[str, list[str]] = {}
+        self.public: list[dict[str, str]] = []  # Grants of the role that every user has.
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     def urlopen(self, request: Any, timeout: float) -> io.BytesIO:
@@ -461,6 +462,11 @@ class FakeMilvus:
         elif path == "roles/create":
             assert body["roleName"] not in self.roles
             self.roles.append(body["roleName"])
+        elif path == "roles/describe":
+            return self.public if body["roleName"] == "public" else []
+        elif path == "roles/revoke_privilege":
+            assert body["roleName"] == "public"
+            self.public.remove({k: v for k, v in body.items() if k != "roleName"})
         elif path == "roles/grant_privilege_v2":
             assert body["roleName"] in self.roles and body["dbName"] in self.databases
         else:
@@ -493,6 +499,28 @@ def test_local_provisioner_rest_calls(
     assert credentials.database == name
     assert credentials.token == f"{name}:{milvus.passwords[name]}"
     assert milvus.passwords["root"] not in credentials.token
+
+
+def test_provisioner_revokes_what_milvus_grants_to_everyone(
+    settings: Settings, project: Project, milvus: FakeMilvus
+) -> None:
+    def grant(kind: str, privilege: str, database: str = "*") -> dict[str, str]:
+        return {
+            "objectType": kind,
+            "objectName": "*",
+            "privilege": privilege,
+            "dbName": database,
+        }
+
+    own = [grant("Global", "ListAliases", "shared"), grant("Collection", "Query")]
+    milvus.public = [
+        grant("Global", "DescribeCollection"),
+        grant("Global", "ListAliases"),
+        *own,
+        grant("Collection", "IndexDetail"),
+    ]
+    provision.LocalMilvusProvisioner(settings).provision(project)
+    assert milvus.public == own  # What an administrator granted stays.
 
 
 def test_provisioner_replaces_the_default_root_password(

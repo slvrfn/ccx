@@ -2,13 +2,22 @@
 
 import json
 import re
+import ssl
 import sys
 from dataclasses import dataclass, replace
 from http.client import HTTPException
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.request import (
+    HTTPRedirectHandler,
+    HTTPSHandler,
+    ProxyHandler,
+    Request,
+    build_opener,
+)
+
+import certifi
 
 from ccx.config import Settings
 from ccx.errors import CcxError
@@ -144,6 +153,18 @@ def _origin(settings: Settings) -> str:
     return f"{scheme}://{target}:{port}"
 
 
+def _tls_context() -> ssl.SSLContext:
+    """Trust the system's CA certificates, or certifi's if Python has none.
+
+    Python from python.org for macOS has none until its user runs Install Certificates.command.
+    """
+    context = ssl.create_default_context()
+    paths = ssl.get_default_verify_paths()
+    if paths.cafile is None and paths.capath is None:
+        context.load_verify_locations(certifi.where())
+    return context
+
+
 def _get(settings: Settings, path: str) -> Any:
     origin = _origin(settings)
     request = Request(origin + path, headers={"Accept": "application/json"})
@@ -151,7 +172,8 @@ def _get(settings: Settings, path: str) -> Any:
     if key:
         request.add_header("Authorization", f"Bearer {key}")
     local = endpoint_parts(settings.url("INFERENCE"))[1] == CONTAINER_HOST
-    opener = build_opener(_NoRedirect, *([ProxyHandler({})] if local else []))
+    handlers = [ProxyHandler({})] if local else []
+    opener = build_opener(_NoRedirect, HTTPSHandler(context=_tls_context()), *handlers)
     try:
         with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
             body = response.read(MAX_BYTES + 1)

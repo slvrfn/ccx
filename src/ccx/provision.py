@@ -24,6 +24,8 @@ from ccx.render import MilvusRoute
 
 DEFAULT_ROOT_PASSWORD = "Milvus"  # Milvus default; replaced on first provisioning.
 PRIVILEGE_GROUPS = ("DatabaseAdmin", "CollectionAdmin")
+# What Milvus grants to every user on every database, unless enablePublicPrivilege is off.
+PUBLIC_PRIVILEGES = ("DescribeCollection", "ListAliases", "IndexDetail")
 
 
 @dataclass(frozen=True)
@@ -101,6 +103,14 @@ class LocalMilvusProvisioner:
             ) from exc
         self.admin.call("users/list", {})
 
+    def revoke_public_privileges(self) -> None:
+        """Remove the default grants that a Milvus without our milvus-user.yaml stored."""
+        for grant in self.admin.call("roles/describe", {"roleName": "public"}) or []:
+            if grant.get("dbName") == "*" and grant.get("privilege") in PUBLIC_PRIVILEGES:
+                keys = ("objectType", "objectName", "privilege", "dbName")
+                body = {"roleName": "public", **{key: grant[key] for key in keys}}
+                self.admin.call("roles/revoke_privilege", body)
+
     def provision(self, project: Project) -> Credentials:
         state = ProjectStore(self.settings.home).location(project)
         name = project.milvus_name
@@ -113,6 +123,7 @@ class LocalMilvusProvisioner:
         if self.settings.get("MILVUS_ROOT_PASSWORD").startswith("CHANGE_ME"):
             raise CcxError("MILVUS_ROOT_PASSWORD is not set. Run ccx init.")
         self.ensure_root_password()
+        self.revoke_public_privileges()
         if name not in (self.admin.call("databases/list", {}) or []):
             self.admin.call("databases/create", {"dbName": name})
         if name not in (self.admin.call("roles/list", {}) or []):

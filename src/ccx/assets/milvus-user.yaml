@@ -3,3 +3,6 @@
 common:
   security:
     authorizationEnabled: true
+    # Milvus otherwise lets every user describe the collections of every database, and grants
+    # this again at each start.
+    enablePublicPrivilege: false

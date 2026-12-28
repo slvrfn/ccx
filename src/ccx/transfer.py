@@ -18,6 +18,8 @@ if TYPE_CHECKING:  # The container imports this module too, and does not have wh
 
 MAX_UNPACKED = 10 * 1024**3
 MAX_FILES = 100_000
+# docker cp cannot use /tmp: it does not see tmpfs mounts, and the root filesystem is read-only.
+STAGING = "/home/ccx"
 
 
 def digest(path: Path) -> str:
@@ -93,7 +95,7 @@ class Transfers:
         if destination.exists():
             raise CcxError("Export destination exists; choose a new file.")
         destination.parent.mkdir(parents=True, exist_ok=True)
-        remote = f"/tmp/ccx-export-{uuid.uuid4().hex}.zip"
+        remote = f"{STAGING}/ccx-export-{uuid.uuid4().hex}.zip"
         with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
             temporary = Path(directory) / "bundle.zip"
             try:
@@ -113,7 +115,7 @@ class Transfers:
         # Validate locally before copying anything into the running container.
         with tempfile.TemporaryDirectory() as temporary:
             extract_bundle(source, Path(temporary))
-        remote = f"/tmp/ccx-import-{uuid.uuid4().hex}.zip"
+        remote = f"{STAGING}/ccx-import-{uuid.uuid4().hex}.zip"
         try:
             self.docker.runner.run(["docker", "cp", str(source), f"{project.container}:{remote}"])
             # docker cp keeps host mode; the mapped host UID can read it.

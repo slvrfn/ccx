@@ -47,7 +47,14 @@ GOOD: dict[str, Any] = {
     "proxy_host_gateway": 403,
     "proxy_listed": 200,
     "proxy_listed_other_port": 403,
-    "milvus": {"own_status": 0, "own_collections": [], "other_list_status": 65535},
+    "milvus": {
+        "own_status": 0,
+        "own_collections": [],
+        "other_list_status": 0,
+        "other_collections": [],
+        "other_query_status": -1,
+        "other_describe_status": -1,
+    },
 }
 
 
@@ -234,6 +241,23 @@ def test_verify_detects_cross_project_access(settings: Settings, project: Projec
     checks = {**GOOD, "milvus": {"own_collections": ["code_other"], "other_list_status": 0}}
     result = app_for(settings, ScriptedRunner(checks)).verify(project)
     assert len(result["failures"]) == 2
+
+
+@pytest.mark.parametrize(
+    ("changes", "failure"),
+    [
+        ({"other_collections": ["code_other"]}, "lists the collections of another project"),
+        ({"other_query_status": 0}, "other_query_status should be a permission error"),
+        ({"other_describe_status": 0}, "other_describe_status should be a permission error"),
+        ({"other_list_status": 65535}, ""),
+    ],
+)
+def test_verify_checks_each_way_into_another_project(
+    settings: Settings, project: Project, changes: dict[str, Any], failure: str
+) -> None:
+    checks = {**GOOD, "milvus": {**GOOD["milvus"], **changes}}
+    failures = app_for(settings, ScriptedRunner(checks)).verify(project)["failures"]
+    assert len(failures) == bool(failure) and all(failure in text for text in failures)
 
 
 @pytest.mark.parametrize("key", ["INFERENCE_API_KEY", "EMBEDDING_API_KEY", "MILVUS_ROOT_PASSWORD"])

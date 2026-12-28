@@ -849,7 +849,11 @@ class Application:
             extra = set(milvus.get("own_collections", [])) - {project.collection}
             if extra:
                 failures.append(f"Project credentials see other collections: {sorted(extra)}")
-            for key in ("other_list_status", "other_query_status"):
+            # Milvus does not reject the list call: it returns only the collections that the user
+            # may see. A result without the names counts as a failure.
+            if milvus.get("other_list_status") == 0 and milvus.get("other_collections", True):
+                failures.append("Milvus lists the collections of another project.")
+            for key in ("other_query_status", "other_describe_status"):
                 if key in milvus and milvus[key] == 0:
                     failures.append(f"Milvus {key} should be a permission error.")
         environ = self.docker.exec(

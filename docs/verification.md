@@ -15,7 +15,8 @@ What the automated checks cover, how to run them, and what they do not prove.
 | `CCX_RUN_DOCKER_TESTS=1 ./scripts/smoke.sh REPO` | Docker, configured endpoints | The full workflow on two disposable copies of `REPO` |
 
 `scripts/smoke.sh` can send the repository's contents to the configured embedding
-endpoint. Use disposable, non-sensitive code.
+endpoint. If `INFERENCE_MODEL` is set, it also sends one small chat request, without
+repository contents, from the agent container through the gateway. Use disposable, non-sensitive code.
 
 ### Tests that skip by default
 
@@ -40,11 +41,11 @@ smoke test check a running stack.
 | The host, metadata address, and private addresses are unreachable | `test_docker_command_isolated`, `test_proxy_and_gateway_containers` | `host_docker_internal_dns`, `direct_metadata`, and `direct_private` false; `proxy_host_gateway`, `proxy_metadata`, and `proxy_private` not 200 |
 | etcd and MinIO are unreachable | `test_storage_is_separate_from_project_networks` | `etcd` and `minio` false |
 | A listed host works, on listed ports only | `test_baseline_shipped_hosts`, `test_merge_order_and_first_source_wins` | `proxy_listed` is 200, `proxy_listed_other_port` is not |
-| The host of `INFERENCE_API_BASE_URL` is allowed, on its port only | `test_inference_host_is_allowed`, `test_squid_defines_every_source` | none |
+| The host of `INFERENCE_API_BASE_URL` is allowed, on its port only | `test_inference_host_is_allowed`, `test_squid_defines_every_source` | none; smoke test sends a chat request through the gateway |
 | The hard deny list wins over an overlay | `test_hard_deny_wins_over_overlay` | `proxy_private`, `proxy_metadata` |
 | An invalid overlay stops before any container change | `test_invalid_overlay_stops_before_docker` | none |
 | A project sees only its own collections | `test_local_provisioner_rest_calls`, `test_verify_detects_cross_project_access` | `milvus.own_collections` |
-| A project cannot use another project's database | `test_verify_passes_other_project` | `other_list_status` and `other_query_status` are nonzero; needs a second registered project |
+| A project cannot use another project's database | `test_verify_passes_other_project`, `test_verify_checks_each_way_into_another_project` | `other_query_status` and `other_describe_status` are nonzero, and `other_collections` is empty (Milvus filters the list and does not reject the call); needs a second registered project |
 | The agent holds no real key | `test_generated_files_do_not_embed_keys`, `test_verify_detects_real_key_in_environment` | Scan of `/proc/*/environ` for keys of 8 or more characters |
 | Rendered credentials are private | `test_rendered_files_are_private` | none; smoke test checks file modes |
 | Local and remote mode give the same agent configuration | `test_local_and_remote_agent_config_are_identical` | none |

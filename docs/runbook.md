@@ -60,6 +60,38 @@ environment sets them. An update reports such an override and keeps it. The shar
 service images (`MILVUS_IMAGE`, `ETCD_IMAGE`, `MINIO_IMAGE`, `ATTU_IMAGE`) are set in
 `.env` and never change by themselves; upgrade them separately.
 
+### Upgrade Milvus from 2.5
+
+Milvus before 2.6.26 lets a project read the indexes of other projects, and `ccx verify`
+reports this as `Milvus other_query_status`. An `.env` from an earlier ccx still has
+`MILVUS_IMAGE=milvusdb/milvus:v2.5.6`. Set these values, which belong together because
+Attu 3 needs Milvus 2.6:
+
+```dotenv
+MILVUS_IMAGE=milvusdb/milvus:v2.6.28
+ATTU_IMAGE=zilliz/attu:v3.2.0
+ATTU_PORT=8080
+```
+
+Run `ccx init` so that `compose.yaml` and `milvus-user.yaml` match the new versions. Then choose one way:
+
+- **Build the indexes again.** This is the simpler way, because indexes come from your code.
+  Run `ccx platform down`, delete the volumes `ccx-platform_milvus-data`,
+  `ccx-platform_etcd-data` and `ccx-platform_minio-data`, and delete `credentials.json` in each
+  `projects/<slug>/`, because its Milvus user is gone. Then run
+  `ccx open <path> --update --prepare-only` and `ccx reindex <path> --full` for each project.
+- **Keep the data.** Back up the three volumes. Milvus requires 2.5.16 or later before 2.6, so
+  first start the platform with `MILVUS_IMAGE=milvusdb/milvus:v2.5.16`. The message queue must
+  not change during the upgrade, and 2.6 has another default, so add `mq: {type: rocksmq}` to
+  `milvus-user.yaml` before you start 2.6. Open one project with `CCX_ROTATE_ON_OPEN=on`, so
+  that ccx removes the default privileges that Milvus stored. ccx does not test this way. See the
+  [Milvus upgrade guide](https://milvus.io/docs/v2.6.x/upgrade_milvus_standalone-docker.md).
+
+Run `ccx verify` in a project afterwards. It needs a second project with `claude-context` to
+check the isolation between projects.
+
+### Roll back
+
 To roll back, install the previous source tree or wheel the same way, restore the
 backed-up templates, and repeat the steps from `ccx init`. Do not restore old
 credentials, project records, or database files over current ones.
@@ -99,7 +131,7 @@ volume of each project whose sessions you may need with the old version.
   automatically when processes exit; stale PID values are never used to kill.
 - **Import refuses existing data:** use a new registered target or explicitly
   clear the old semantic index and graph after exporting a backup.
-- **Interrupted import:** log in to Attu as `root`, open the project database
+- **Interrupted import:** connect Attu to Milvus as `root`, open the project database
   (`ccx_<name>_<digest8>`), and compare the target collection's row count with
   the import manifest before manually dropping it. Never delete a
   collection merely because its name looks old.

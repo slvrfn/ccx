@@ -737,8 +737,11 @@ def test_compose_persistence_and_loopback() -> None:
     for service in data["services"].values():
         for binding in service.get("ports", []):
             assert binding.startswith("127.0.0.1:")
-    assert data["services"]["attu"]["profiles"] == ["ui"]
-    assert len(data["volumes"]) == 3
+    attu = data["services"]["attu"]
+    assert attu["profiles"] == ["ui"]
+    assert attu["environment"] == {"MILVUS_ADDRESS": "milvus:19530"}  # No Milvus password.
+    assert attu["volumes"] == ["attu-data:/data"]
+    assert set(data["volumes"]) == {"etcd-data", "minio-data", "milvus-data", "attu-data"}
     assert data["networks"]["context-net"]["name"] == "context-net"
     assert data["networks"]["ccx-storage"]["name"] == "ccx-storage"
 
@@ -753,7 +756,10 @@ def test_storage_is_separate_from_project_networks() -> None:
     assert milvus["networks"]["context-net"]["aliases"] == ["milvus-upstream"]
     assert "./milvus-user.yaml:/milvus/configs/user.yaml:ro" in milvus["volumes"]
     user = yaml.safe_load((asset_root() / "milvus-user.yaml").read_text())
-    assert user["common"]["security"]["authorizationEnabled"] is True
+    assert user["common"]["security"] == {
+        "authorizationEnabled": True,
+        "enablePublicPrivilege": False,
+    }
 
 
 def test_graph_build_streams_and_reads_host_status(settings: Settings, project: Project) -> None:

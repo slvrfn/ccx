@@ -1,4 +1,5 @@
 import json
+import ssl
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
@@ -221,6 +222,19 @@ def test_fetch_errors_hide_the_key(
         fetch_models(configured(settings, endpoint, INFERENCE_API_KEY=KEY))
     assert f"http://127.0.0.1:{endpoint.port}" in str(error.value)
     assert KEY not in str(error.value)
+
+
+@pytest.mark.parametrize("found", ["", "cafile", "capath"])
+def test_ca_certificates_when_python_has_none(monkeypatch: pytest.MonkeyPatch, found: str) -> None:
+    paths = ssl.get_default_verify_paths()._replace(cafile=None, capath=None)
+    if found:
+        paths = paths._replace(**{found: "/system"})
+    empty = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    monkeypatch.setattr(ssl, "create_default_context", lambda: empty)
+    monkeypatch.setattr(ssl, "get_default_verify_paths", lambda: paths)
+    context = models._tls_context()
+    assert (context.cert_store_stats()["x509_ca"] > 0) == (not found)
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
 
 
 def test_fetch_unreachable(settings: Settings, endpoint: Endpoint) -> None:

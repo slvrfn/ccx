@@ -8,6 +8,7 @@ import argparse
 import json
 import os
 import socket
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -49,6 +50,17 @@ def _rpc_reason(exc: "grpc.RpcError") -> str:
     return str(code() if callable(code) else exc)
 
 
+def _attempt(call: Callable[[], Any]) -> tuple[int, str]:
+    """Status and reason of a call that should be denied. 0 means that it succeeded."""
+    import grpc
+
+    try:
+        status = call().status
+        return int(status.code or status.error_code), status.reason[:200]
+    except grpc.RpcError as exc:
+        return -1, _rpc_reason(exc)
+
+
 def milvus_scope(other_database: str | None, other_collection: str | None) -> dict[str, Any]:
     """List collections with the project identity; try another project's database."""
     import grpc
@@ -68,25 +80,25 @@ def milvus_scope(other_database: str | None, other_collection: str | None) -> di
                 result["other_list_status"] = int(other.status.code or other.status.error_code)
                 result["other_list_reason"] = other.status.reason[:200]
                 result["other_collections"] = list(other.collection_names)
-            except grpc.RpcError as exc:  # a rejected call is the expected outcome
+            except grpc.RpcError as exc:
                 result["other_list_status"] = -1
                 result["other_list_reason"] = _rpc_reason(exc)
         if other_database and other_collection:
-            try:
-                query = stub.Query(
-                    milvus_pb2.QueryRequest(
-                        db_name=other_database,
-                        collection_name=other_collection,
-                        expr="",
-                        output_fields=["count(*)"],
-                    ),
-                    timeout=30,
-                )
-                result["other_query_status"] = int(query.status.code or query.status.error_code)
-                result["other_query_reason"] = query.status.reason[:200]
-            except grpc.RpcError as exc:
-                result["other_query_status"] = -1
-                result["other_query_reason"] = _rpc_reason(exc)
+            query = milvus_pb2.QueryRequest(
+                db_name=other_database,
+                collection_name=other_collection,
+                expr="",
+                output_fields=["count(*)"],
+            )
+            describe = milvus_pb2.DescribeCollectionRequest(
+                db_name=other_database, collection_name=other_collection
+            )
+            result["other_query_status"], result["other_query_reason"] = _attempt(
+                lambda: stub.Query(query, timeout=30)
+            )
+            result["other_describe_status"], result["other_describe_reason"] = _attempt(
+                lambda: stub.DescribeCollection(describe, timeout=30)
+            )
     return result
 
 

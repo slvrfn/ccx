@@ -67,8 +67,12 @@ services:
     image: ${ATTU_IMAGE}
     profiles: [ui]
     environment:
-      # Log in as root with MILVUS_ROOT_PASSWORD from the ccx .env file.
-      MILVUS_URL: milvus:19530
+      # Attu asks for its own admin account first. Then connect to Milvus as root with
+      # MILVUS_ROOT_PASSWORD from the ccx .env file.
+      MILVUS_ADDRESS: milvus:19530
+    volumes:
+      # Attu's accounts and saved connections, which can include the Milvus password.
+      - attu-data:/data
     ports:
       - "127.0.0.1:${ATTU_PORT}:3000"
     networks: [context-net]
@@ -86,4 +90,5 @@ volumes:
   etcd-data:
   minio-data:
   milvus-data:
+  attu-data:
 

@@ -422,6 +422,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "anyio" },
+    { name = "certifi" },
     { name = "click" },
     { name = "dotenv" },
     { name = "filelock" },
@@ -479,6 +480,7 @@ runtime = [
 [package.metadata]
 requires-dist = [
     { name = "anyio", specifier = ">=4,<5" },
+    { name = "certifi", specifier = ">=2024.7.4" },
     { name = "click", specifier = ">=8.1,<9" },
     { name = "dotenv", specifier = ">=0.9.9" },
     { name = "filelock", specifier = ">=3.16,<4" },
