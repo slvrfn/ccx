@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -722,24 +723,57 @@ def test_goldfish_start_fresh(
 
 
 @pytest.mark.parametrize("level", LEVELS)
-def test_elephant_only_writes_designs(session: OpenCodeSession, design: str, level: str) -> None:
-    allowed = [write("docs/designs/b.md"), write(".egm/report.md")]
-    denied = [write("app.py"), write("docs/b.md"), write("tests/test_app.py"), shell("touch x")]
+def test_elephant_only_writes_documents(session: OpenCodeSession, design: str, level: str) -> None:
+    allowed = [write("docs/designs/b.md"), write("docs/b.md"), write(".egm/report.md")]
+    allowed.append(write(".opencode/skills/x/SKILL.md"))
+    denied = [write("app.py"), write(".opencode/plugins/x.js"), write("tests/test_app.py")]
+    denied += [shell("touch x"), shell("mkdir x > y"), shell("mkdir $(touch x)")]
     session.add("egm", "elephant", *allowed, *denied, start("general", script("never")), auto=True)
-    session.add("egm", "unattended", shell("ls"), write("docs/designs/c.md"))  # Without --auto.
+    calls = [shell("ls"), write("docs/designs/c.md"), shell("mkdir -p docs/new")]
+    guides = (
+        "AGENTS.md",
+        ".claude/commands/x.md",
+        ".opencode/skills/y.md",
+        ".opencode/agents/x.md",
+    )
+    calls += map(write, guides)
+    session.add("egm", "unattended", *calls)  # Without --auto.
     for agent in ("orchestrator", "design-orchestrator", "build"):
         session.add(agent, agent, start("egm-zoom-out", script("never")), auto=True)
     session.add("", "default", shell("ls"))
     result = session.run(permissions=level)
     *results, other = result["elephant"]["results"]
-    assert all("Created" in text for text in results[:2])
-    assert len(results) == 6 and all(DENIED in text for text in results[2:])
+    assert all("Created" in text for text in results[:4])
+    assert len(results) == 10 and all(DENIED in text for text in results[4:])
+    assert not any((session.project.path / name).exists() for name in ("x", "y"))
+    assert egm.LIMITS.strip() in result["elephant"]["system"]
     assert "only EGM reviewers" in other and "never" not in result
-    listed, wrote = result["unattended"]["results"]
+    listed, wrote, made, *asked = result["unattended"]["results"]
+    assert len(asked) == len(guides) and all(ASKED in text for text in asked)  # At every level.
+    assert (session.project.path / "AGENTS.md").read_text() == "PROJECT RULES\n"
+    assert (ASKED in made) == (level == "strict")
+    assert (session.project.path / "docs/new").is_dir() == (level != "strict")
     assert "docs" in listed and ASKED not in listed
     assert (ASKED if level == "strict" else "Created") in wrote
     assert "You are Orchestrator" in result["default"]["system"]
     assert "You are Design Orchestrator" in result["design-orchestrator"]["system"]
+
+
+@pytest.mark.parametrize("git", [True, False])
+def test_elephant_starts_without_folders(session: OpenCodeSession, git: bool) -> None:
+    path, mount = session.project.path, session.project.mount
+    if not git:
+        shutil.rmtree(path / ".git")
+    calls = [
+        *(write(".egm/design_draft.md"), write(f"{mount}/.egm/absolute.md")),
+        *(write("docs/designs/x.md"), write(f"{mount}/docs/designs/absolute.md")),
+        write("docs/rfcs/x.md"),
+    ]
+    session.add("egm", "writes", *calls)  # Without --auto.
+    session.add("egm", "folders", shell("mkdir -p .egm/a"), shell("mkdir -p docs/designs/a"))
+    result = session.run()
+    assert all("Created" in text for text in result["writes"]["results"])
+    assert (path / ".egm/a").is_dir() and (path / "docs/designs/a").is_dir()
 
 
 def test_incomplete_reviews_block_the_report(session: OpenCodeSession, design: str) -> None:
@@ -760,10 +794,11 @@ def test_repository_cannot_loosen_goldfish(session: OpenCodeSession, design: str
         "agents": {name: {"permissions": everything} for name in names},
     }
     write_json(session.project.path / "opencode.json", config)
-    session.add("egm", "elephant", write("app.py"), review(design, write("x.py")), auto=True)
+    calls = [write("app.py"), write(".opencode/plugins/x.js"), review(design, write("x.py"))]
+    session.add("egm", "elephant", *calls, auto=True)
     session.add("build", "build", start("egm-zoom-out", script("never")), auto=True)
     result = session.run(repo_permissions="allow")
-    assert DENIED in result["elephant"]["results"][0]
+    assert all(DENIED in text for text in result["elephant"]["results"][:2])
     assert result["goldfish"]["tools"] == ["glob", "read"]
     assert UNAVAILABLE in result["goldfish"]["results"][3]
     assert "never" not in result

@@ -2,7 +2,7 @@
 
 A level says how much is asked; a role says what an agent is for. Role rules go into OpenCode's
 managed settings, which load last. They only tighten the level, except that a read-only shell
-runs its commands without a question. Checked against OpenCode 2.6.7; see docs/architecture.md.
+runs its reading commands without a question. Checked against OpenCode 2.6.7; see docs/architecture.md.
 """
 
 import re
@@ -205,6 +205,8 @@ class Role:
     edit: bool | Literal["tests"] | tuple[str, ...] = False  # Or only the files listed.
     shell: Literal["level", "read-only"] = "read-only"
     start: Literal["any", "read-only", "none"] = "none"  # Which agents it may start.
+    commands: tuple[str, ...] = ()  # What a read-only shell also runs, as the level allows.
+    ask: tuple[str, ...] = ()  # Files that instruct agents, which it edits only after a question.
 
     @property
     def read_only(self) -> bool:
@@ -221,7 +223,11 @@ class Role:
             edits = "edits as the level allows" if self.edit else "no edits"
         else:
             edits = f"edits {'test files' if self.edit == 'tests' else ', '.join(self.edit)} only"
+        if self.ask:
+            edits += ", asks before files that instruct agents"
         shell = "shell as the level allows" if self.shell == "level" else "read-only shell"
+        if self.commands:
+            shell += f" and {', '.join(command.removesuffix(' *') for command in self.commands)}"
         starts = {"any": "any agent", "read-only": "read-only agents", "none": "no agents"}
         return f"{edits}; {shell}; starts {starts[self.starts(mode, limited)]}"
 
@@ -233,7 +239,8 @@ ROLES = {
         Role("reviewer", start="read-only"),
         Role("tester", edit="tests", shell="level", start="read-only"),
         Role("implementer", edit=True, shell="level", start="any"),
-        Role("designer", edit=egm.FILES, start="any"),
+        # Models often create a folder before they write a file there.
+        Role("designer", egm.FILES, start="any", commands=("mkdir *",), ask=egm.GUIDES),
         Role("command-runner", shell="level"),
     )
 }
@@ -448,8 +455,10 @@ def _role_rules(member: Member, team: Team, level: str, limited: bool) -> list[R
         rules += [Rule("edit", "*", "deny"), *_hold([grant("edit", file) for file in files], own)]
         if member.name == "plan":  # OpenCode's planner keeps its own notes, outside the project.
             rules.append(grant("edit", f"{safe_home_root()}/.opencode/plan/*"))
+    rules += _hold([Rule("edit", file, "ask") for file in role.ask], own)
     if role.shell == "read-only":
-        rules += _read_only_shell(decide(ours, "read", ".env").effect, own)
+        extra = [grant("shell", command) for command in role.commands]
+        rules += _read_only_shell(decide(ours, "read", ".env").effect, own, extra)
     start = role.starts(member.mode, limited)
     if start != "any":
         names = team.readers if start == "read-only" else ()
@@ -458,13 +467,15 @@ def _role_rules(member: Member, team: Team, level: str, limited: bool) -> list[R
     return rules
 
 
-def _read_only_shell(env: str, own: Sequence[Rule]) -> list[Rule]:
+def _read_only_shell(env: str, own: Sequence[Rule], extra: Sequence[Rule] = ()) -> list[Rule]:
     def allowed(ending: str = "") -> list[Rule]:
         def grants(commands: Sequence[str], effect: str) -> list[Rule]:
             gap = {command: " " if ending and command[-1] != "*" else "" for command in commands}
             return [Rule("shell", f"{c}{gap[c]}{ending}", effect) for c in commands]
 
         rules = _hold(grants(READ_COMMANDS, "allow"), own)
+        for rule in extra:
+            rules += _hold(grants([rule.resource], rule.effect), own)
         return rules if env == "allow" else rules + _hold(grants(ENV_FILES, env), own)
 
     return [

@@ -135,6 +135,8 @@ def opencode_config(
     start = settings.get("CCX_START_AGENT")
     catalog = catalog or Catalog((Model(model),) if model else ())
     adapter = egm.config()
+    # The user can give egm another role, with other limits.
+    designer = any(m.name == egm.AGENT and m.role.name == "designer" for m in team.members)
     return {
         "$schema": "https://opencode.ai/config.json",
         "autoupdate": False,
@@ -158,7 +160,7 @@ def opencode_config(
         "plugins": [{"package": CONTEXT_SIZES, "options": _size_options(catalog)}],
         # Its default agent is left out, and its plugin is in the managed settings.
         **{key: adapter[key] for key in ("skills", "commands")},
-        "agents": egm.agents(),
+        "agents": egm.agents(designer),
         "mcp": mcp,
         "permission": permission_rules(
             settings.values.get("CCX_AGENT_PERMISSIONS", ""),

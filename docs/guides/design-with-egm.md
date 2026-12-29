@@ -15,7 +15,7 @@ ccx open .
 ```
 
 1. Switch to the `egm` agent and run `/egm-brainstorm` with your idea. Goldfish challenge it, and `egm` saves the agreed direction.
-2. Run `/egm-draft`. `egm` writes the design section by section and waits for you after each one. Save it in `docs/designs/`.
+2. Run `/egm-draft`. `egm` writes the design section by section and waits for you after each one. Save it in `docs/designs/`, or name another place in the repository.
 3. Run `/egm-review docs/designs/NAME.md` and choose how thorough the review should be:
 
    | Choice | What runs |
@@ -35,15 +35,15 @@ If you are not sure which command comes next, use `/egm` and describe what you w
 
 | Path | Content |
 |---|---|
-| `docs/designs/` | Designs. Commit them. |
+| `docs/designs/`, or the place that you choose | Designs. Commit them. |
 | `.egm/` | Drafts and review reports. ccx adds it to `.gitignore`; delete it when you no longer need the reports. |
 
-`egm` can edit only these two folders. It asks before each write only if the project's [permission level](../reference.md) is `strict`.
+`egm` can edit any Markdown file, and everything in `.egm/`. It creates missing folders itself. It cannot edit code. It asks before each write only if the project's [permission level](../reference.md) is `strict`, but always before it changes Markdown that instructs agents, such as `AGENTS.md` or files in `.opencode/` and `.claude/`. Read such a change before you allow it: text in a document that `egm` read could have caused it.
 
 ## Limits
 
 - `/egm-lite` can plan and review a small change, but its `exec` step cannot edit code here. Use `orchestrator` or `build` for that.
-- `/egm-bootstrap` cannot write outside `docs/designs/`, and upstream does not support its workers in OpenCode.
+- `/egm-bootstrap` needs workers that upstream does not support in OpenCode.
 - Design formats that need the OpenSpec command line do not work, because it is not in the image.
 - Goldfish read only the repository and EGM's own files, never `.env` or `AGENTS.md`. They cannot use the semantic index or the graph.
 - A slash command runs text such as an exclamation mark followed by a command in backticks. Do not paste text that you do not trust after one; send it as a normal message.

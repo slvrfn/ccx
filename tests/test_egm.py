@@ -7,10 +7,10 @@ import pytest
 
 from ccx import egm
 from ccx.agent_files import Setup
-from ccx.assignments import inventory
+from ccx.assignments import inventory, propose, set_role
 from ccx.config import LEVELS, Settings, asset_root
 from ccx.generated import managed_config, opencode_config, write_project_files
-from ccx.io import read_json
+from ccx.io import read_json, write_json
 from ccx.permissions import AGENT_ROLES, ROLES
 from ccx.project import Project
 from ccx.watch import relevant
@@ -55,6 +55,25 @@ def test_only_the_catch_all_is_left_out() -> None:
     assert egm.CATCH_ALL not in rules[1:] and upstream == ours
 
 
+def test_prompt_fits_the_role(settings: Settings, project: Project) -> None:
+    upstream = egm.config()["agents"][egm.AGENT]["system"]
+    settings.home.mkdir(exist_ok=True)
+    (settings.home / "roles.yaml").write_text("writer: {edit: ['docs/*']}\n")
+    state = settings.home / "projects" / project.slug
+
+    def prompt() -> str:
+        team = propose(settings.home, project, state, setup=Setup(True)).team()
+        config = opencode_config(settings, project, {}, {}, team=team)
+        return str(config["agents"][egm.AGENT]["system"])
+
+    assert prompt() == upstream + egm.LIMITS
+    for role in ("implementer", "reviewer", "writer"):
+        set_role(settings.home, project.path, egm.AGENT, role)
+        assert prompt() == upstream, role
+    set_role(settings.home, project.path, egm.AGENT, "designer")
+    assert prompt() == upstream + egm.LIMITS
+
+
 def test_adapter_is_merged(settings: Settings, project: Project) -> None:
     config = opencode_config(settings, project, {}, {})
     assert config["default_agent"] == "orchestrator"
@@ -68,20 +87,43 @@ def test_adapter_is_merged(settings: Settings, project: Project) -> None:
 
 @pytest.mark.parametrize("enforce", [False, True])
 @pytest.mark.parametrize("level", LEVELS)
-def test_elephant_only_edits_designs(
+def test_elephant_only_edits_documents(
     settings: Settings, project: Project, level: str, enforce: bool
 ) -> None:
     outcome = outcomes(settings, project, level, enforce)
     work = "ask" if level == "strict" else "allow"
-    for path in ("docs/designs/a.md", ".egm/critic_report.md"):
-        assert outcome("egm", "edit", path) == work
-    for path in ("app.py", "docs/a.md", "tests/test_a.py", ".opencode/agents/a.md"):
-        assert outcome("egm", "edit", path) == "deny"
+    designs = ("docs/designs/a.md", "docs/rfcs/a.md", "DESIGN.md", "packages/a/docs/designs/a.md")
+    for path in (
+        *designs,
+        "openspec/changes/a/proposal.md",
+        ".egm/critic_report.md",
+        ".egm/a.html",
+    ):
+        assert outcome("egm", "edit", path) == work, path
+    for path in ("app.py", "docs/a.py", "docs/designs/a.sh", "tests/test_a.py", "a.md.py"):
+        assert outcome("egm", "edit", path) == "deny", path
+    guides = ["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", "GEMINI.md", ".claude/commands/a.md"]
+    guides += [".opencode/skills/a/SKILL.md", ".opencode/agents/a.md", ".agents/skills/a/SKILL.md"]
+    guides += [".cursor/a.md", ".gemini/a.md", ".github/copilot-instructions.md"]
+    for path in (*guides, *(f"packages/x/{guide}" for guide in guides)):
+        assert outcome("egm", "edit", path) == "ask", path
+    assert outcome("build", "edit", "AGENTS.md") == work  # Only egm asks.
+    for path in (
+        "opencode.json",
+        ".opencode/plugins/a.js",
+        ".opencode/skills/a/run.py",
+        ".claude/a.py",
+    ):
+        assert outcome("egm", "edit", path) == "deny", path
     for command in ("git status", "ls", "ls -la src", "head -5 app.py", "cat app.py"):
         # As for every read-only shell: enforce asks for every command in strict.
         assert outcome("egm", "shell", command) == (work if enforce else "allow"), command
     assert outcome("egm", "shell", "cat .env") == ("allow" if level == "open" else "ask")
-    assert outcome("egm", "shell", "touch x") == "deny"
+    for command in ("mkdir -p .egm", "mkdir -p docs/designs 2>/dev/null"):
+        assert outcome("egm", "shell", command) == work, command
+        assert outcome("code-reviewer", "shell", command) == "deny", command
+    for command in ("touch x", "mkdir x > y", "mkdirs x"):
+        assert outcome("egm", "shell", command) == "deny", command
     assert outcome("egm", "claude-context_search_code", "*") == "allow"
     assert outcome("egm", "graphify_query_graph", "*") == "allow"
     assert outcome("egm", "claude-context_clear_index", "*") == "ask"
@@ -97,11 +139,25 @@ def test_elephant_only_edits_designs(
     assert outcome("build", "external_directory", f"{egm.BUNDLE}/*") == "allow"
 
 
+@pytest.mark.parametrize("effect", ["allow", "deny"])
+def test_repository_rules_for_guides(settings: Settings, project: Project, effect: str) -> None:
+    write_json(project.path / "opencode.json", {"permission": {"edit": {"AGENTS.md": effect}}})
+    outcome = outcomes(settings, project, "open")
+    assert outcome("egm", "edit", "AGENTS.md") == ("deny" if effect == "deny" else "ask")
+    assert outcome("egm", "edit", "CLAUDE.md") == "ask"
+    assert outcome("egm", "edit", "docs/designs/a.md") == "allow"
+
+
 def test_agents_and_roles(settings: Settings, project: Project) -> None:
     agents = {agent.name: agent for agent in inventory(settings.home, project, Setup(True))[0]}
     assert agents["egm"].mode == "primary" and not agents["egm"].custom
     assert not agents.keys() & set(egm.reviewers())
-    assert ROLES[AGENT_ROLES["egm"]].edit == egm.FILES
+    role = ROLES[AGENT_ROLES["egm"]]
+    assert role.edit == egm.FILES
+    assert role.describe() == (
+        "edits *.md, .egm/* only, asks before files that instruct agents; "
+        "read-only shell and mkdir; starts any agent"
+    )
     assert AGENT_ROLES["design-orchestrator"] == AGENT_ROLES["orchestrator"]
 
 

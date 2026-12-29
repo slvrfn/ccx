@@ -568,8 +568,8 @@ Two things decide what an OpenCode agent may do:
 - The project's **level** says how much OpenCode asks you, and what it never allows.
 - The agent's **role** says what the agent is for. A reviewer never edits files, for example.
 
-A role only limits. The one exception is the read-only shell: its commands run without a question,
-even in `strict`. Rules in an agent's own file can also be
+A role only limits. The one exception is the read-only shell: its reading commands run without a
+question, even in `strict`. Rules in an agent's own file can also be
 stricter. Looser ones cannot change what the level denies or the role limits, but they can answer
 what the level only asks about. For a repository's files, ccx asks you about that; see
 [Repository permission overrides](#repository-permission-overrides).
@@ -609,14 +609,15 @@ because OpenCode would save it for every file.
 | `reviewer` | None | Read-only | Read-only ones | `code-reviewer`, `plan`, `explore` |
 | `tester` | Test files | By level | Read-only ones | `test-writer` |
 | `implementer` | By level | By level | Any | `build`, `general` |
-| `designer` | `docs/designs/`, `.egm/` | Read-only | Any; `egm` only its own reviewers | `egm` |
+| `designer` | Markdown files, and `.egm/`. Asks before files that instruct agents | Read-only, and `mkdir` by level | Any; `egm` only its own reviewers | `egm` |
 | `command-runner` | None | By level | None | `command-runner` |
 
 - **Read-only shell:** `git status`, `diff`, `log`, `show`, `blame`, `ls-files`, `rev-parse`,
   `merge-base` and `branch --show-current`, and `ls`, `pwd`, `cat`, `head`, `tail`, `wc` and
   `grep`. These run without a question at every level, but naming a `.env` file asks in `strict`
   and `standard`. Everything else is denied. So is any command that contains `>`, even in quotes,
-  unless it only ends in `2>/dev/null` or `2>&1`.
+  unless it only ends in `2>/dev/null` or `2>&1`. A `designer` can also run `mkdir`, as the level
+  allows. OpenCode does not check where the folder is, but only the repository is on your computer.
 - **Subagents:** an agent whose `mode` is `subagent` or `all` can only start read-only agents, and
   only if its role is `implementer` or `coordinator`. This also holds when you start it yourself.
   `CCX_AGENT_DELEGATION=full` lifts it.
@@ -917,8 +918,14 @@ design from review:
 Start with `/egm`, or follow [Design with EGM](guides/design-with-egm.md). `orchestrator` stays
 the starting agent.
 
-- **Files:** designs go in `docs/designs/`, drafts and reports in `.egm/`. `ccx open` adds `/.egm/` to
-  the repository's `.gitignore`. `egm` can edit nothing else.
+- **Files:** designs go in `docs/designs/` unless you name another place, drafts and reports in
+  `.egm/`. `ccx open` adds `/.egm/` to the repository's `.gitignore`. `egm` can edit Markdown files
+  anywhere and any file in `.egm/`, but nothing else. It asks before it changes Markdown that
+  instructs agents, at every level: `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, and
+  files in `.opencode/`, `.claude/`, `.agents/`, `.cursor/`, `.gemini/` or `.github/`, also in
+  subfolders. A run without anyone to answer cannot change them. In `standard` and `open`, "Allow
+  always" there counts for all of these files, except agents and commands in `.opencode/`, because
+  OpenCode saves it for every file.
 - **Commands:** `/egm`, `/egm-brainstorm`, `/egm-draft`, `/egm-review`, `/egm-review-loop`,
   `/egm-resolve`, `/egm-lite`, `/egm-bootstrap`, and `/egm-drift-report`. The guide lists what does
   not work in ccx.

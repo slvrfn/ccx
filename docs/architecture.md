@@ -205,7 +205,8 @@ The managed settings are in `agent/managed/`, mounted read-only at `/etc/opencod
 - **Roles** (`permissions.py`) deny first and then list exceptions. Because these rules load
   last, they would undo stricter rules of the repository or the agent. Each exception therefore
   gets the strictest of the level and those rules, and narrower rules inside it are repeated. Only
-  the commands of the read-only shell do not take the level's questions.
+  the reading commands of the read-only shell do not take the level's questions; `mkdir`, which
+  `designer` adds, does.
   Where ccx cannot express what two patterns share, it chooses the stricter result.
   Rules for nested subagents depend on the agent's `mode`, because OpenCode's rules belong to an
   agent and not to its depth.
@@ -341,8 +342,9 @@ follows (`egm.py`, `generated.py`, `permissions.py`):
 | --- | --- | --- |
 | `skills`, `agents`, `commands` | `agent/opencode.json` | Upstream's `default_agent` is left out, so `CCX_START_AGENT` decides |
 | No catch-all rule for `egm` | `agents()` in `egm.py` | Upstream's first rule asks before everything. An agent's rules load after the level's, so `ls` would ask even in `open`. Upstream's narrower rules stay |
+| Sentences about what `egm` may write | `LIMITS` in `egm.py`, added to its prompt | Upstream does not know the role. Added only while `egm` is a `designer`. After a denied command, a model can conclude that it cannot write at all |
 | The guard | Managed `plugins` | A repository could turn off a plugin from `opencode.json`. Managed plugins also load last, so the guard can remove what ccx's and the user's plugins add |
-| Role `designer` for `egm` | Managed `agents` | Limits edits to designs and reports. It does not deny starting agents: that would hide the tool, and the guard allows only its reviewers |
+| Role `designer` for `egm` | Managed `agents` | Limits edits to Markdown and `.egm/`, because EGM lets the user save a design anywhere. Files that instruct agents (`GUIDES`) ask, because injected text in a document could make `egm` change them. `mkdir` is allowed, because models often create a folder first. The role does not deny starting agents: that would hide the tool, and the guard allows only its reviewers |
 | Reviewers may start, and read their bundle | Level rules, at every level | Otherwise `strict` asks, and with `enforce` its policies outrank the guard |
 | No rules for the reviewers | | OpenCode would create the agents from them, even without the guard |
 | `EGM artifact directory: .egm` | `agent/EGM.md`, an instruction file | Upstream's setting. Reports must be in the repository, because reviewers cannot read elsewhere |
