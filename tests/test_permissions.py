@@ -150,7 +150,17 @@ EXPECTED: list[tuple[str, list[str], tuple[str, str, str]]] = [
     ("claude-context_clear_index", ["*"], ("ask", "ask", "ask")),
     ("graphify_query_graph", ["*"], ("allow", "allow", "allow")),
     ("graphify_add_node", ["*"], ("ask", "ask", "ask")),
-    ("subagent", ["explore", "code-reviewer"], ("allow", "allow", "allow")),
+    (
+        "shell",
+        ["glab mr list", "glab mr view 42 -F json", "ccx-mr check", "ccx-mr fetch 42"],
+        ("ask", "allow", "allow"),
+    ),
+    (
+        "shell",
+        ["glab api user", "glab mr merge 42", "ccx-mr comment 42 --body x", "ccx-mr new"],
+        ("ask", "ask", "ask"),
+    ),
+    ("subagent", ["explore", "code-reviewer", "mr-goldfish"], ("allow", "allow", "allow")),
     ("subagent", ["general"], ("ask", "allow", "allow")),
 ]
 
@@ -250,6 +260,35 @@ def test_roles(settings: Settings, project: Project, level: str, enforce: bool) 
         assert outcome(agent, "opencode_session_move", "*") == "deny"
         read_only = agent in readers or level == "strict"  # The tool never asks.
         assert (outcome(agent, "opencode_worktree_create", "*") == "deny") == read_only
+
+
+@pytest.mark.parametrize("level", LEVELS)
+def test_merge_request_reviewer(settings: Settings, project: Project, level: str) -> None:
+    outcome = outcomes(settings, project, level)
+    work = "ask" if level == "strict" else "allow"
+    reviewer = "mr-reviewer"
+    assert outcome(reviewer, "edit", ".ccx-review/mr-42-1.md") == work
+    for path in ("app.py", "README.md", "x/.ccx-review/a.md", ".opencode/agents/a.md"):
+        assert outcome(reviewer, "edit", path) == "deny"
+    for command in ("ccx-mr check", "ccx-mr fetch 42", "glab mr list", "glab mr diff 42 -R a/b"):
+        assert outcome(reviewer, "shell", command) == work, command
+    comment = "ccx-mr comment 42 --file a.py --line 3 --body .ccx-review/a.md"
+    assert outcome(reviewer, "shell", comment) == outcome(reviewer, "shell", f"{comment} 2>&1")
+    for agent in (reviewer, "build"):
+        assert outcome(agent, "shell", comment) == "ask"
+    for command in (*WRITES, "glab api user", "glab mr approve 1", "ccx-mr", "ccx-mr fetch 1 > x"):
+        assert outcome(reviewer, "shell", command) == "deny", command
+    assert all(outcome(reviewer, "shell", command) == "allow" for command in READS)
+    assert outcome(reviewer, "subagent", "mr-goldfish") == "allow"
+    assert outcome(reviewer, "subagent", "general") == "deny"
+    # Without "Allow always", a saved approval cannot cover the next comment.
+    policies = managed_config(with_level(settings, level))["policies"]
+    always = {"action": "experimental.tool.auto", "effect": "deny"}
+    assert always | {"resource": "shell:ccx-mr comment *"} in policies
+    for command in ("ccx-mr fetch 1", "glab mr view 1", "ccx-mr comment 1", "cat a"):
+        assert outcome("mr-goldfish", "shell", command) == (
+            "allow" if command == "cat a" else "deny"
+        )
 
 
 def test_plan_keeps_its_own_folder(settings: Settings, project: Project) -> None:

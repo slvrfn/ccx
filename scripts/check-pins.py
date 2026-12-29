@@ -83,8 +83,11 @@ compare(
     gui_packages.get("node_modules/" + gui, {}).get("version"),
 )
 compare("OPENCODE_IMAGE")
+glab = set(re.findall(r"/cli/-/releases/v([\d.]+)/downloads/glab_([\d.]+)_linux_", docker))
+if len({version for pair in glab for version in pair}) != 1:
+    raise SystemExit("The Dockerfile must install one version of glab on every architecture")
 opencode = (defaults["OPENCODE_IMAGE"] or "").rsplit(":", 1)[-1]
 clients = {p["version"] for k, p in gui_packages.items() if k.endswith("/@opencode/client")}
 if clients != {opencode}:
     raise SystemExit(f"OpenChamber is made for OpenCode {clients}, but ccx uses {opencode}")
-print("Graphify, Claude Context, OpenChamber and OpenCode versions agree.")
+print("Graphify, Claude Context, OpenChamber, OpenCode and glab versions agree.")

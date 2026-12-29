@@ -18,12 +18,22 @@ RUN test "$OPENCHAMBER_VERSION" = "2.12.1" \
  && npm ci --omit=dev --ignore-scripts \
  && mkdir bin && cp /usr/local/bin/node bin/node
 
+# GitLab's command line client, for reviews of merge requests. The checksums belong to this version.
+FROM python:3.12.10-slim-bookworm AS glab-amd64
+ADD --checksum=sha256:0147da1669cc0833533cc31d444294a9cac14577637eb181a327383c7a063893 https://gitlab.com/gitlab-org/cli/-/releases/v1.141.0/downloads/glab_1.141.0_linux_amd64.tar.gz /tmp/glab.tar.gz
+FROM python:3.12.10-slim-bookworm AS glab-arm64
+ADD --checksum=sha256:0ecd71faac5a744fbf0abd35224d2bda3a008f6211effd7190020c1f461d0e5e https://gitlab.com/gitlab-org/cli/-/releases/v1.141.0/downloads/glab_1.141.0_linux_arm64.tar.gz /tmp/glab.tar.gz
+# BuildKit sets TARGETARCH. An ARG line for it would make it empty.
+FROM glab-${TARGETARCH} AS glab
+RUN tar -xzf /tmp/glab.tar.gz -C /usr/local bin/glab
+
 FROM node:22.22.3-bookworm-slim AS node
 FROM ghcr.io/astral-sh/uv:0.6.14 AS uv
 FROM python:3.12.10-slim-bookworm AS runtime
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 COPY --from=uv /uv /usr/local/bin/uv
+COPY --from=glab /usr/local/bin/glab /usr/local/bin/glab
 COPY --from=opencode-release /opencode-version /tmp/opencode-version
 RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
@@ -56,7 +66,11 @@ ENV PATH="/opt/venv/bin:${PATH}" PYTHONPATH=/opt/ccx \
     PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HOME=/home/ccx NODE_ENV=production
 COPY src/ccx /opt/ccx/ccx
 # The root file system is read-only at run time; keep the pinned version for prepare_home.
-RUN cp /tmp/opencode-version /opt/ccx/opencode-version
+RUN cp /tmp/opencode-version /opt/ccx/opencode-version \
+ && printf '%s\n' '#!/bin/sh' \
+      '# -P keeps Python from importing modules of the repository.' \
+      'PYTHONPATH=/opt/ccx exec /opt/venv/bin/python -P -m ccx.runtime.merge_request "$@"' \
+      > /usr/local/bin/ccx-mr && chmod 755 /usr/local/bin/ccx-mr
 # UID/GID mapping prevents root-owned files in the host repository.
 RUN test "$CCX_UID" -ne 0 && test "$CCX_GID" -ne 0 \
  && (getent group "$CCX_GID" || groupadd -g "$CCX_GID" ccx) \

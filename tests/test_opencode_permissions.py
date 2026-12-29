@@ -150,7 +150,7 @@ def session(settings: Settings, project: Project, tmp_path: Path) -> OpenCodeSes
 @pytest.mark.parametrize("tools", TOOL_CHOICES)
 def test_agents_read_only_about_included_tools(session: OpenCodeSession, tools: str) -> None:
     shared = sorted(path.stem for path in (asset_root() / "agents").glob("*.md"))
-    primary = ["orchestrator", "design-orchestrator", "ultracode", "build"]
+    primary = ["orchestrator", "design-orchestrator", "ultracode", "mr-reviewer", "build"]
     for name in primary:
         others = [start("explore", script(f"{name}-explore"))] if name == "build" else []
         session.add(name, name, *others)
@@ -230,6 +230,38 @@ def test_read_only_shell(session: OpenCodeSession) -> None:
     assert "Unknown tool" in tool
     names = {file.name for file in session.project.path.iterdir()}
     assert names <= {".git", ".gitignore", ".opencode", "app.py", "tests"}
+    assert (session.project.path / "app.py").read_text() == "original"
+
+
+def test_merge_request_reviewer(session: OpenCodeSession) -> None:
+    # This image has no ccx-mr or glab, so an allowed command is "not found".
+    allowed = ["ccx-mr check", "ccx-mr fetch 42", "glab mr view 42 -F json | head -5"]
+    denied = ["glab api user", "glab mr merge 42", "ccx-mr fetch 42 > x", "ccx-mr other", "touch x"]
+    comment = "ccx-mr comment 42 --file app.py --line 1 --body .ccx-review/a.md"
+    goldfish = script("goldfish", shell("cat app.py"), write("app.py"), start("general", "x"))
+    session.add(
+        "mr-reviewer",
+        "review",
+        *map(shell, [*allowed, *denied]),
+        *(write(".ccx-review/a.md"), write("app.py")),
+        *(start("mr-goldfish", goldfish), start("general", script("never"))),
+        auto=True,
+    )
+    # Also with --auto, and for an agent whose shell the level decides.
+    session.add("mr-reviewer", "comment", shell(comment), auto=True)
+    session.add("build", "build", shell(f"ls && {comment}"), auto=True)
+    result = session.run()
+    answers = iter(result["review"]["results"])
+    for command in allowed:
+        assert "not found" in next(answers), command
+    for command in denied:
+        assert DENIED in next(answers), command
+    draft, code, started, _ = answers
+    assert "Created" in draft and DENIED in code and DENIED not in started
+    assert "never" not in result
+    read, edit, nested = result["goldfish"]["results"]
+    assert "original" in read and MISSING in edit and MISSING in nested
+    assert ASKED in result["comment"]["results"][0] and ASKED in result["build"]["results"][0]
     assert (session.project.path / "app.py").read_text() == "original"
 
 

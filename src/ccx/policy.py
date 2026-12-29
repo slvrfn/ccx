@@ -19,6 +19,7 @@ import yaml
 
 from ccx.config import Settings, asset_root
 from ccx.errors import CcxError
+from ccx.gitlab import Access
 
 HARD_DENY = (
     "10.0.0.0/8",
@@ -32,7 +33,8 @@ HARD_DENY = (
     "fe80::/10",
     "fc00::/7",
 )
-GATEWAY_PORTS = {"inference": 8080, "embedding": 8081, "milvus": 19530}
+GITLAB_ALIAS = "gitlab-api"
+GATEWAY_PORTS = {"inference": 8080, "embedding": 8081, GITLAB_ALIAS: 8082, "milvus": 19530}
 RESERVED_ALIASES = {*GATEWAY_PORTS, "egress-proxy", "localhost", "gateway", "proxy"}
 PROXY_ALIAS = "egress-proxy"
 PROXY_PORT = 3128
@@ -81,6 +83,7 @@ class Policy:
     warnings: list[str] = field(default_factory=list)
     files: list[str] = field(default_factory=list)
     semantic: bool = True  # Whether the gateway serves claude-context's embeddings and Milvus.
+    gitlab: Access = field(default_factory=Access)  # The gateway has a route only with projects.
 
     def allows(self, host: str, port: int = 443) -> bool:
         host = host.lower()
@@ -95,7 +98,8 @@ class Policy:
 
     def aliases(self) -> list[str]:
         milvus = ["milvus"] if self.semantic else []
-        return [e.alias for e in self.endpoints] + milvus + [s.alias for s in self.tcp]
+        gitlab = [GITLAB_ALIAS] if self.gitlab.projects else []
+        return [e.alias for e in self.endpoints] + milvus + gitlab + [s.alias for s in self.tcp]
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -118,6 +122,18 @@ class Policy:
             "gateway_endpoints": [
                 {"alias": e.alias, "port": e.listen, "upstream": e.base_url} for e in self.endpoints
             ],
+            **(
+                {
+                    "gitlab": {
+                        "alias": GITLAB_ALIAS,
+                        "port": GATEWAY_PORTS[GITLAB_ALIAS],
+                        "upstream": self.gitlab.url,
+                        "projects": list(self.gitlab.projects),
+                    }
+                }
+                if self.gitlab.projects
+                else {}
+            ),
             "hard_deny": list(HARD_DENY),
             "warnings": self.warnings,
         }
@@ -324,8 +340,15 @@ def merge(files: list[tuple[Path, str]], settings: Settings, semantic: bool = Tr
     return policy
 
 
-def load(settings: Settings, slug: str | None = None, semantic: bool = True) -> Policy:
-    return merge(sources(settings, slug), settings, semantic)
+def load(
+    settings: Settings,
+    slug: str | None = None,
+    semantic: bool = True,
+    gitlab: Access = Access(),  # noqa: B008 (frozen)
+) -> Policy:
+    policy = merge(sources(settings, slug), settings, semantic)
+    policy.gitlab = gitlab
+    return policy
 
 
 def print_warnings(policy: Policy) -> None:

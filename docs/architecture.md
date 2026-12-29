@@ -194,6 +194,7 @@ the agent that started it, and "Allow always" is saved for the project, not the 
 | Limits of a role | Managed `agents.<name>.permissions`, which load last | No |
 | The user's model for an agent | Managed `agents.<name>.model` | No |
 | Edits to OpenCode's config, agents, commands, and plugins | Managed policies, `experimental.tool.auto`: always asks and is never saved | No |
+| Comments with `ccx-mr comment` | The same policy. For a shell command, it compares the text, so another spelling avoids it | No |
 | The level's questions, with `enforce` | Managed policies, `experimental.tool.auto` | No |
 | Delegation limits | Managed `experimental`, `automations`, and `plugins` | No |
 | ccx's model provider | Managed policy, `provider.use` | No |
@@ -356,6 +357,44 @@ reports an error first, and the guard rejects the review for that reason. After 
 or EGM, run `tests/test_opencode_permissions.py`. If it fails, do not patch the bundle silently: keep
 the older version or decide how to replace the adapter.
 
+## GitLab merge requests
+
+`gitlab.py` finds the projects at `ccx open`: the remotes whose host is that of `GITLAB_URL`. The result is
+part of the policy (`Policy.gitlab`), from which the gateway's route, its alias `gitlab-api`, and the
+container's environment follow. If there is no access, the container gets only the reason
+(`CCX_GITLAB_PROBLEM`), which `ccx-mr check` prints.
+
+**Gateway.** `render.py` writes an nginx `map` over `METHOD:URI` with one anchored pattern for each kind of
+request, and everything else gets 403:
+
+| Allowed, only for the repository's projects | For |
+| --- | --- |
+| `GET` of the project and of anything below `merge_requests` | Reading |
+| `POST` to `merge_requests/N/discussions`, `.../discussions/ID/notes`, and `.../notes` | Comments |
+| `git-upload-pack` | Fetching |
+
+- The patterns see `$request_uri`, the URI as the client wrote it, and nginx forwards the same text. So
+  no decoding or `..` can lead past them.
+- The client's headers are dropped, except for five harmless ones. Otherwise, `Sudo`, `Job-Token`, or
+  `X-HTTP-Method-Override` could change who acts or what happens.
+- The token goes into `PRIVATE-TOKEN` for the API, and into Basic authentication for Git.
+- nginx looks up GitLab's name for each request. A fixed name would stop nginx, and with it every
+  `ccx open`, while GitLab cannot be resolved, for example without a VPN.
+- The gateway does not read bodies. A comment with a quick action such as `/merge` would pass, so
+  `ccx-mr comment` refuses it. An agent whose shell is not read-only could post without `ccx-mr`; then
+  only the role of the token limits what happens. That is why the guide recommends Reporter.
+
+**Container.** `runtime/merge_request.py` (`ccx-mr`) reads through the API, fetches with Git, and posts with
+`glab mr note create`, which finds the position of a line in the diff. Upstream calls that command
+experimental, so the version is pinned. `ccx-mr` runs with `python -P`, and Git without hooks, so a repository
+cannot replace its modules or run code through it. The trial merge is `git merge-tree --write-tree`: it
+writes objects, but no branch or file. Comments come from files in `.ccx-review/`, because the
+read-only shell denies `>` even in quotes, and quoting would change the text.
+
+**Goldfish.** EGM's guard starts its reviewers only for `egm`, and only for design documents. `mr-goldfish` is
+therefore an agent of ccx with the role `reviewer`. That it does not see the conversation follows from how
+OpenCode starts subagents. That it does not learn the reviewer's opinion depends on the prompt of `mr-reviewer`.
+
 ## Projects from an older ccx
 
 Each open writes `projects/<slug>/generated.json`: the ccx version, a digest of the
@@ -433,7 +472,7 @@ interactive session unless `--keep-alive` is given.
 | --- | --- | --- |
 | `ccx-<slug>-int` | Docker `--internal` network | No default route, no external DNS |
 | `ccx-<slug>-proxy` (Squid) | int (alias `egress-proxy`), `ccx-egress` | HTTPS `CONNECT` to listed hosts only |
-| `ccx-<slug>-gw` (nginx) | int (one alias per route), `ccx-egress`, and `context-net` in local mode | Model endpoints, Milvus, `tcp_services` |
+| `ccx-<slug>-gw` (nginx) | int (one alias per route), `ccx-egress`, and `context-net` in local mode | Model endpoints, Milvus, GitLab, `tcp_services` |
 | `ccx-<slug>` (agent) | int only | OpenCode, MCP servers, project tools |
 | `ccx-<slug>-ui` (nginx) | `ccx-egress`, int | Only with [OpenChamber](#gui): publishes it on `127.0.0.1` |
 
@@ -528,10 +567,11 @@ gateway configuration changes with it, and the stack is recreated each time.
 ### Credentials
 
 The agent receives only the placeholder `ccx-gateway-managed` for
-`CCX_INFERENCE_API_KEY`, `OPENAI_API_KEY`, and `MILVUS_TOKEN`. The gateway
+`CCX_INFERENCE_API_KEY`, `OPENAI_API_KEY`, `MILVUS_TOKEN`, and `GITLAB_TOKEN`. The gateway
 replaces the client `Authorization` header with the real key for `/v1/` paths
 and returns 404 for other paths. For Milvus, it replaces the gRPC
-`authorization` metadata with the project user and sets `dbname`. The real
+`authorization` metadata with the project user and sets `dbname`. For GitLab, see
+[above](#gitlab-merge-requests). The real
 values live in `projects/<slug>/proxy/gateway/nginx.conf` (mode 0600, in a 0700
 directory), which only the gateway mounts. The project Milvus credential is
 additionally stored in `projects/<slug>/credentials.json`. `ccx verify` reads
@@ -598,7 +638,7 @@ valid DNS name. A missing file is not an error. Overlays only add entries. For a
 occurs in more than one source, the first source keeps its label. The loader
 rejects IP hosts, a bare `*` or broad wildcard, schemes and paths, ports outside
 1 to 65535, invalid aliases, reserved aliases (`inference`, `embedding`,
-`milvus`, `egress-proxy`, and others), one alias with two different upstreams,
+`milvus`, `gitlab-api`, `egress-proxy`, and others), one alias with two different upstreams,
 and gateway port collisions. Each error names the file and line. Wildcards
 such as `*.example.com` give a warning.
 

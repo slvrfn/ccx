@@ -18,6 +18,7 @@ from ccx import (
     agent_files,
     assignments,
     dependencies,
+    gitlab,
     openchamber,
     plugins,
     tui,
@@ -1224,7 +1225,8 @@ def policy_check(app: Application, path: Path | None) -> None:
 def policy_show(app: Application, target: str) -> None:
     """Print the policy that applies to one project."""
     project = app.store.resolve(target)
-    merged = policies.load(app.settings, project.slug, project.semantic_enabled)
+    access = gitlab.find(app.settings, project.path)
+    merged = policies.load(app.settings, project.slug, project.semantic_enabled, access)
     policies.print_warnings(merged)
     emit(merged.as_dict())
 

@@ -11,6 +11,7 @@ from ccx.agent_files import Setup
 from ccx.agents import Agent, AgentContext, OpenCode
 from ccx.config import Settings, safe_home_root
 from ccx.errors import CcxError
+from ccx.gitlab import Access
 from ccx.io import atomic_write, read_json, write_json
 from ccx.models import Catalog, Model
 from ccx.openchamber import PLUGIN as GUI_PLUGIN
@@ -27,13 +28,15 @@ from ccx.permissions import (
     permission_rules,
     protected_policies,
 )
-from ccx.policy import GATEWAY_PORTS, PROXY_ALIAS, PROXY_PORT, Policy
+from ccx.policy import GATEWAY_PORTS, GITLAB_ALIAS, PROXY_ALIAS, PROXY_PORT, Policy
 from ccx.project import CONTEXT_TOOLS, GRAPH, SEMANTIC, TOOL_CHOICES, Project
+from ccx.runtime.merge_request import SCRATCH
 
 # Real keys live only in the service gateway. The agent container gets these values.
 DUMMY_KEY = "ccx-gateway-managed"
 INFERENCE_URL = f"http://inference:{GATEWAY_PORTS['inference']}/v1"
 EMBEDDING_URL = f"http://embedding:{GATEWAY_PORTS['embedding']}/v1"
+GITLAB_ADDRESS = f"{GITLAB_ALIAS}:{GATEWAY_PORTS[GITLAB_ALIAS]}"
 MILVUS_ADDRESS = f"milvus:{GATEWAY_PORTS['milvus']}"
 PROXY_URL = f"http://{PROXY_ALIAS}:{PROXY_PORT}"
 CONTEXT_SIZES = "/opt/ccx/ccx/runtime/context-sizes"
@@ -239,6 +242,23 @@ def managed_config(
     return config
 
 
+def gitlab_environment(access: Access) -> dict[str, str]:
+    """What glab and ccx-mr need. They reach GitLab only through the gateway."""
+    if not access.projects:
+        return {"CCX_GITLAB_PROBLEM": access.problem} if access.problem else {}
+    return {
+        "CCX_GITLAB_URL": access.url,
+        "CCX_GITLAB_PROJECTS": ",".join(access.projects),
+        "GITLAB_HOST": access.host,
+        "GITLAB_API_HOST": GITLAB_ADDRESS,
+        "GLAB_API_PROTOCOL": "http",
+        "GITLAB_TOKEN": DUMMY_KEY,  # glab sends no request without one.
+        "GLAB_NO_PROMPT": "true",
+        "GLAB_CHECK_UPDATE": "false",
+        "GLAB_SEND_TELEMETRY": "false",
+    }
+
+
 def write_project_files(
     settings: Settings,
     project: Project,
@@ -277,6 +297,8 @@ def write_project_files(
     )
     atomic_write(config / "CONTEXT.md", guidance(project), 0o644)
     aliases = ["inference"] + (["embedding", "milvus"] if project.semantic_enabled else [])
+    access = policy.gitlab if policy else Access()
+    aliases += [GITLAB_ALIAS] if access.projects else []
     aliases += [s.alias for s in (policy.tcp if policy else [])]
     no_proxy = ",".join([*aliases, PROXY_ALIAS, "localhost", "127.0.0.1"])
     included: dict[str, str] = {}
@@ -325,6 +347,7 @@ def write_project_files(
         # Flush python/graphify output per line so the host streams build progress live.
         "PYTHONUNBUFFERED": "1",
         **included,
+        **gitlab_environment(access),
         **({} if setup.repository else {"OPENCODE_CONFIG_PROJECT_DISABLE": "1"}),
     }
     for key in (
@@ -342,6 +365,8 @@ def write_project_files(
     atomic_write(state / "runtime.env", "".join(f"{k}={v}\n" for k, v in values.items()))
     if project.graph_enabled and not settings.boolean("GRAPHIFY_COMMIT_OUTPUT"):
         update_ignore(project, [f"/{project.graph_out}/"])
+    if access.projects:
+        update_ignore(project, [f"/{SCRATCH}/"])
 
 
 def write_opencode_files(context: AgentContext) -> None:

@@ -265,6 +265,19 @@ log files yourself.
 OpenCode may check `registry.npmjs.org` at TUI start. Without an npm overlay this
 appears as a `default` deny and is harmless.
 
+## Changing the GitLab token
+
+Tokens expire. `ccx-mr check` and the `mr-reviewer` agent then report that GitLab rejects the token.
+
+1. Create a new token as in [Review a GitLab merge request](guides/review-merge-requests.md), and replace
+   `GITLAB_TOKEN` in `.env`.
+2. Exit the agent and stop the watcher of each project that uses GitLab, then run `ccx open`. Until then,
+   its gateway keeps the old token.
+3. Revoke the old token in GitLab.
+
+To end the access, empty `GITLAB_TOKEN` and open each project again. The rendered gateway config holds the
+token until then, or until `ccx close`.
+
 ## Lifecycle and data retention
 
 `ccx close <project>` removes the agent container, proxy, gateway, internal

@@ -16,6 +16,7 @@ from ccx import (
     assignments,
     compatibility,
     conflicts,
+    gitlab,
     openchamber,
     overrides,
     updates,
@@ -285,7 +286,12 @@ class Application:
                 self._remember_config(state, config, found)
             unlink_shared_agents(self.settings, project, state)
             # An invalid overlay stops here, before any container changes.
-            policy = policies.load(self.settings, project.slug, project.semantic_enabled)
+            policy = policies.load(
+                self.settings,
+                project.slug,
+                project.semantic_enabled,
+                gitlab.find(self.settings, project.path),
+            )
             policies.print_warnings(policy)
             self.settings, catalog = resolve_models(self.settings)
             if (
@@ -974,7 +980,14 @@ class Application:
         environ = self.docker.exec(
             project, ["sh", "-c", "cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'"]
         ).stdout
-        for key in ("INFERENCE_API_KEY", "EMBEDDING_API_KEY", "MILVUS_ROOT_PASSWORD"):
+        if checks.get("gitlab_unlisted", "refused") != "refused":
+            failures.append("The gateway should refuse GitLab requests that reviews do not need.")
+        for key in (
+            "INFERENCE_API_KEY",
+            "EMBEDDING_API_KEY",
+            "MILVUS_ROOT_PASSWORD",
+            "GITLAB_TOKEN",
+        ):
             value = self.settings.get(key)
             if len(value) >= 8 and value in environ:
                 failures.append(f"The agent container environment holds {key}.")

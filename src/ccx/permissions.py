@@ -28,6 +28,7 @@ from ccx.overrides import (
     overlap,
 )
 from ccx.project import CONTEXT_TOOLS
+from ccx.runtime.merge_request import SCRATCH
 
 ROLES_FILE = "roles.yaml"
 ROLE_NAME = re.compile(r"[a-z][a-z0-9-]{0,63}")
@@ -48,6 +49,7 @@ PROTECTED = (
 MOVE_TOOL = "opencode_session_move"
 # Does not ask either, so it is denied where "git worktree" would be denied or every command asks.
 WORKTREE_TOOL = "opencode_worktree_create"
+COMMENT = "ccx-mr comment *"  # Posts to GitLab.
 
 # --- Levels ---
 
@@ -128,6 +130,11 @@ TABLE: tuple[tuple[str, str, Effects], ...] = (
         "reflog expire*",
         "update-ref *",
     ),
+    # Merge requests. "glab api" and others can change GitLab, as far as the gateway allows.
+    ("bash", "glab *", ASK),
+    *(("bash", f"glab mr {command} *", WORK) for command in ("list", "view", "diff")),
+    ("bash", "ccx-mr *", ASK),
+    *(("bash", f"ccx-mr {command} *", WORK) for command in ("check", "fetch")),
     # Recursive, forced deletion in its usual spellings, and scripts piped into a shell. OpenCode
     # checks each command of a pipe by itself, so the shell at the end is a bare "sh".
     *(
@@ -186,6 +193,8 @@ def protected_policies(level: str) -> list[dict[str, str]]:
     for edits and reads are not saved, because OpenCode saves them for every file.
     """
     statements = [("experimental.tool.auto", f"edit:{path}") for path in PROTECTED]
+    # The user confirms each comment, since others see it.
+    statements.append(("experimental.tool.auto", f"shell:{COMMENT}"))
     if level == "strict":
         statements += [("experimental.permission.save", f"{name}:*") for name in ("edit", "read")]
     return [
@@ -242,6 +251,15 @@ ROLES = {
         # Models often create a folder before they write a file there.
         Role("designer", egm.FILES, start="any", commands=("mkdir *",), ask=egm.GUIDES),
         Role("command-runner", shell="level"),
+        Role(
+            "mr-reviewer",
+            (f"{SCRATCH}/*",),
+            start="read-only",
+            commands=(
+                *(f"glab mr {command} *" for command in ("list", "view", "diff")),
+                *("ccx-mr check *", "ccx-mr fetch *", COMMENT),
+            ),
+        ),
     )
 }
 # Agents that ccx ships, and OpenCode's built-in ones.
@@ -254,6 +272,8 @@ AGENT_ROLES = {
     "code-reviewer": "reviewer",
     "test-writer": "tester",
     "command-runner": "command-runner",
+    "mr-reviewer": "mr-reviewer",
+    "mr-goldfish": "reviewer",
     "build": "implementer",
     "general": "implementer",
     "plan": "reviewer",

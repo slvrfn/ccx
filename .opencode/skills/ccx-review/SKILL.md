@@ -38,12 +38,13 @@ Guidance for reviewing changes to `ccx` (`code-context-cli`). Use this alongside
 - The agent container joins only `ccx-<slug>-int`; no `context-net`, public DNS, or `host.docker.internal`.
 - Real keys and the Milvus credential stay in the gateway config and `credentials.json` (0600). `runtime.env` holds placeholders only.
 - The agent never mounts the state root, `proxy/`, or logs. Containers keep `--read-only`, `--cap-drop=ALL`, and `no-new-privileges`.
+- The GitLab token stays in the gateway, too. Its route passes only requests on the allowlist (`gitlab_requests()` in `render.py`), for the repository's own projects. A new one needs near misses in `test_allowlist`.
 - The hard deny list always precedes allow rules. The baseline policy gets no team hosts; the inference host comes from `INFERENCE_API_BASE_URL`.
 - Anything new that shapes the running stack must feed `Docker.stack_hash`, or reopen will reuse stale containers.
 
 ## Version-pinning discipline
 
-- Pinned versions in `.env.example` / config: `CLAUDE_CONTEXT_VERSION` (0.1.15), `GRAPHIFY_VERSION` (0.9.83), `OPENCODE_IMAGE`, `OPENCHAMBER_VERSION` (2.12.1), Milvus/etcd/MinIO/Attu images, and the digest-pinned proxy and gateway images. `scripts/check-pins.py` checks the first four, and that OpenChamber's OpenCode client has OpenCode's version.
+- Pinned versions in `.env.example` / config: `CLAUDE_CONTEXT_VERSION` (0.1.15), `GRAPHIFY_VERSION` (0.9.83), `OPENCODE_IMAGE`, `OPENCHAMBER_VERSION` (2.12.1), Milvus/etcd/MinIO/Attu images, and the digest-pinned proxy and gateway images. `scripts/check-pins.py` checks the first four, and that OpenChamber's OpenCode client has OpenCode's version. `glab` is pinned only in the Dockerfile, with a checksum for each architecture.
 - Changing package versions alone fails the image build; update adapter, locks, image guards, contracts, and tests together.
 - `scripts/check-upstream.mjs` verifies expected exports of the pinned Node adapter.
 - `uv.lock` is the only source of Python versions. `scripts/lock.sh` updates it, exports one `requirements-container*.txt` for each choice of context tools from it, and regenerates the npm lock. `check-pins.py` fails if the export has a version that is not in `uv.lock`, or lacks a direct dependency.

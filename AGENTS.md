@@ -57,7 +57,7 @@ The default pytest suite does not require Docker or model services.
   `models.py`, `transfer.py`, `io.py`, `mcp_client.py`, `errors.py`,
   `agents.py`, `agent_files.py`, `generated.py`, `policy.py`, `render.py`, `provision.py`,
   `plugins.py`, `inspection.py`, `dependencies.py`, `updates.py`, `overrides.py`,
-  `compatibility.py`, `conflicts.py`, `permissions.py`, `assignments.py`, `egm.py`,
+  `compatibility.py`, `conflicts.py`, `permissions.py`, `assignments.py`, `egm.py`, `gitlab.py`,
   `openchamber.py`, `tui.py`, `__main__.py`, and `assets/` with Docker/Compose, proxy, gateway, policy, and agent templates,
   dependency locks, OpenChamber's lock and relay, and the EGM bundle), `scripts/`, `docs/`.
 - Tests check documentation: `tests/test_guides.py` runs the `ccx` commands and
@@ -90,6 +90,10 @@ The default pytest suite does not require Docker or model services.
 - OpenChamber (`openchamber.py`, `runtime/openchamber.py`, `assets/openchamber/`) is an optional GUI. It must
   follow the same rules as the terminal; `docs/architecture.md` says how. After an upgrade of OpenCode or
   OpenChamber, run `tests/test_openchamber.py` with `CCX_RUN_DOCKER_TESTS=1`. It needs network access.
+- GitLab merge requests (`gitlab.py`, `runtime/merge_request.py`, the agents `mr-reviewer` and `mr-goldfish`):
+  the token stays in the gateway, whose allowlist is in `gitlab_requests()` in `render.py`. Extend it only for
+  what a review needs, and add each new request and its near misses to `test_allowlist`. After an upgrade of
+  `glab` (version and checksums in the Dockerfile), run `tests/test_gitlab.py` with `CCX_RUN_DOCKER_TESTS=1`.
 - `graphify-out/` is local generated output (gitignored); it may be stale —
   cross-check graph results against source files.
 - Semantic index and graph may be stale; cross-check against source before

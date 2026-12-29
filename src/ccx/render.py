@@ -6,15 +6,18 @@ container never mounts this directory. The gateway directory holds upstream cred
 
 import base64
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from ccx.config import HEADER_SAFE, Settings, asset_root
 from ccx.errors import CcxError
+from ccx.gitlab import Access
 from ccx.io import atomic_write
 from ccx.openchamber import GUI_PORT
 from ccx.policy import (
     GATEWAY_PORTS,
+    GITLAB_ALIAS,
     HARD_DENY,
     Endpoint,
     Policy,
@@ -22,8 +25,11 @@ from ccx.policy import (
     endpoint_parts,
 )
 from ccx.project import Project
+from ccx.runtime.merge_request import PROJECT
 
 CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
+# ccx verify looks for it, because GitLab itself can also answer 403.
+GITLAB_REFUSAL = "Refused by the ccx gateway: not a request that merge request reviews need."
 SAFE_NAME = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]{0,254}")
 
 
@@ -80,6 +86,16 @@ def log_daemon(settings: Settings) -> str:
     )
 
 
+def _verified_tls(scheme: str, host: str) -> str:
+    if scheme != "https":
+        return ""
+    return (
+        f"      proxy_ssl_server_name on;\n      proxy_ssl_name {host};\n"
+        f"      proxy_ssl_verify on;\n      proxy_ssl_verify_depth 4;\n"
+        f"      proxy_ssl_trusted_certificate {CA_BUNDLE};\n"
+    )
+
+
 def _endpoint_server(endpoint: Endpoint, key: str) -> str:
     scheme, host, port, path = endpoint_parts(endpoint.base_url)
     default = 443 if scheme == "https" else 80
@@ -89,13 +105,7 @@ def _endpoint_server(endpoint: Endpoint, key: str) -> str:
     if not HEADER_SAFE.fullmatch(key):
         raise CcxError(f"The {endpoint.alias} API key contains characters that are not allowed.")
     authorization = f'"Bearer {key}"' if key else '""'
-    tls = (
-        f"      proxy_ssl_server_name on;\n      proxy_ssl_name {host};\n"
-        f"      proxy_ssl_verify on;\n      proxy_ssl_verify_depth 4;\n"
-        f"      proxy_ssl_trusted_certificate {CA_BUNDLE};\n"
-        if scheme == "https"
-        else ""
-    )
+    tls = _verified_tls(scheme, host)
     routes = [("/v1/", f"{upstream}{path}/")]
     if endpoint.alias == "inference":
         # For every server and agent: a route that came and went with detection would change the
@@ -149,12 +159,83 @@ def _milvus_server(route: MilvusRoute) -> str:
     )
 
 
+def gitlab_requests(projects: Sequence[str]) -> list[str]:
+    """Patterns for METHOD:URI of every request that the gateway sends to GitLab.
+
+    They see the URI as the client wrote it, which is also what the gateway forwards. So anything
+    that could lead elsewhere, such as "..", must not match.
+    """
+
+    def either(separator: str) -> str:
+        # glab encodes the project as one part of the path.
+        names = [p.replace(".", "(?:[.]|%2[Ee])").replace("/", separator) for p in projects]
+        return f"(?:{'|'.join(names)})"
+
+    api, repository = f"/api/v4/projects/{either('%2[Ff]')}", f"/{either('/')}(?:[.]git)?"
+    mr = f"{api}/merge_requests"
+    return [
+        f"^GET:{api}(?:/merge_requests(?:/[A-Za-z0-9_/-]*)?)?(?:[?].*)?$",
+        f"^POST:{mr}/[0-9]+/(?:notes|discussions(?:/[0-9a-f]+/notes)?)$",
+        f"^GET:{repository}/info/refs[?]service=git-upload-pack$",
+        f"^POST:{repository}/git-upload-pack$",
+    ]
+
+
+def _gitlab_server(access: Access, token: str) -> str:
+    """A route with the token to a few requests about the repository's own projects."""
+    if not HEADER_SAFE.fullmatch(token) or not all(map(PROJECT.fullmatch, access.projects)):
+        raise CcxError(
+            "The GitLab token or a project path contains characters that are not allowed."
+        )
+    scheme, host, port, _ = endpoint_parts(access.url)
+    upstream = f"{scheme}://{f'[{host}]' if ':' in host else host}:{port}"
+    basic = base64.b64encode(f"oauth2:{token}".encode()).decode()
+    # With a variable, nginx looks up the name for each request. Otherwise it would not start while
+    # GitLab is unreachable, such as without a VPN. Docker's DNS does not know the name of the host.
+    variable = host != "host.docker.internal"
+    lookup = (
+        f"    resolver 127.0.0.11 valid=30s;\n    set $gitlab {upstream};\n" if variable else ""
+    )
+    # The client's own headers are dropped, so none can add an identity or change the method.
+    kept = "".join(
+        f"      proxy_set_header {name} $http_{name.lower().replace('-', '_')};\n"
+        for name in ("Accept", "Content-Type", "Content-Encoding", "Git-Protocol", "User-Agent")
+    )
+    locations = "".join(
+        f"    location {path} {{\n"
+        # Without a path here, nginx forwards the URI as it is.
+        f"      proxy_pass {'$gitlab' if variable else upstream};\n"
+        "      proxy_http_version 1.1;\n"
+        "      proxy_pass_request_headers off;\n"
+        f"      proxy_set_header Host {access.host};\n"
+        '      proxy_set_header Connection "";\n'
+        f'      proxy_set_header {header} "{value}";\n'
+        f"{kept}"
+        "      proxy_hide_header Set-Cookie;\n"
+        "      proxy_buffering off;\n      proxy_read_timeout 600s;\n"
+        f"{_verified_tls(scheme, host)}    }}\n"
+        for path, header, value in (
+            ("/api/", "PRIVATE-TOKEN", token),
+            ("/", "Authorization", f"Basic {basic}"),
+        )
+    )
+    patterns = "".join(f'    "~{p}" 1;\n' for p in gitlab_requests(access.projects))
+    return (
+        f'  map "$request_method:$request_uri" $gitlab_allowed {{\n    default 0;\n{patterns}  }}\n'
+        f"  server {{\n    listen {GATEWAY_PORTS[GITLAB_ALIAS]};\n{lookup}"
+        f'    if ($gitlab_allowed = 0) {{ return 403 "{GITLAB_REFUSAL}\\n"; }}\n'
+        f"{locations}  }}\n"
+    )
+
+
 def nginx_config(policy: Policy, settings: Settings, route: MilvusRoute | None) -> str:
     servers = [
         _endpoint_server(e, settings.get(f"{e.alias.upper()}_API_KEY")) for e in policy.endpoints
     ]
     if route is not None:
         servers.append(_milvus_server(route))
+    if policy.gitlab.projects:
+        servers.append(_gitlab_server(policy.gitlab, settings.get("GITLAB_TOKEN")))
     streams: list[str] = []
     for service in policy.tcp:
         if service.protocol == "http":

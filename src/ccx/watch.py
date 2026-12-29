@@ -18,10 +18,12 @@ from ccx import egm
 from ccx.errors import CcxError
 from ccx.io import read_json, write_json
 from ccx.project import Project
+from ccx.runtime.merge_request import SCRATCH
 
 IGNORED = {
     ".git",
     egm.SCRATCH,
+    SCRATCH,
     ".opencode",
     ".venv",
     "venv",

@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
+from urllib.parse import SplitResult, urlsplit
 
 from dotenv import dotenv_values
 from dotenv.parser import parse_stream
@@ -214,16 +215,25 @@ class Settings:
             if not re.fullmatch(r"\d+\.\d+\.\d+(?:[a-zA-Z0-9.+-]*)?", result.get(key)):
                 raise CcxError(f"{key} must be an exact package version.")
         result._validate_endpoint("INFERENCE")
+        result._validate_gitlab()
         result.validate_isolation()
 
     def _validate_endpoint(self, prefix: str) -> None:
         self.url(prefix)
-        # The gateway writes the key into an nginx header directive.
-        if not HEADER_SAFE.fullmatch(self.get(f"{prefix}_API_KEY")):
+        self._validate_secret(f"{prefix}_API_KEY")
+
+    def _validate_secret(self, key: str) -> None:
+        # The gateway writes it into an nginx header directive.
+        if not HEADER_SAFE.fullmatch(self.get(key)):
             raise CcxError(
-                f"{prefix}_API_KEY must not contain quotes, backslashes, $, ;, braces "
-                "or whitespace."
+                f"{key} must not contain quotes, backslashes, $, ;, braces or whitespace."
             )
+
+    def _validate_gitlab(self) -> None:
+        self._validate_secret("GITLAB_TOKEN")
+        url = self.gitlab_url()
+        if self.get("GITLAB_TOKEN") and not url:
+            raise CcxError("GITLAB_URL is required with a token; set your GitLab's HTTP(S) URL.")
 
     def validate_semantic(self) -> None:
         """Check what only projects with claude-context need: embeddings and Milvus."""
@@ -293,29 +303,46 @@ class Settings:
             raise CcxError(f"{key} must be numeric.") from exc
 
     def url(self, prefix: str) -> str:
-        from urllib.parse import urlsplit
+        key = f"{prefix}_API_BASE_URL"
+        if not self.get(key):
+            raise CcxError(f"{key} is required; set an HTTP(S) base URL.")
+        self._http_url(key)
+        return self.get(key).rstrip("/")
 
-        override = self.get(f"{prefix}_API_BASE_URL")
-        if not override:
-            raise CcxError(f"{prefix}_API_BASE_URL is required; set an HTTP(S) base URL.")
+    def gitlab_url(self) -> str:
+        """The GitLab instance as scheme://host[:port], or an empty text."""
+        if not self.get("GITLAB_URL"):
+            return ""
+        parsed = self._http_url("GITLAB_URL")
+        # The host goes into the gateway's config, and this pattern keeps it plain there.
+        if not re.fullmatch(r"[A-Za-z0-9.-]+(:\d+)?|\[[0-9A-Fa-f:.]+\](:\d+)?", parsed.netloc):
+            raise CcxError("Invalid GITLAB_URL; the host name contains unusual characters.")
+        if parsed.path.strip("/") or parsed.query or parsed.fragment:
+            raise CcxError(
+                "Invalid GITLAB_URL; use only the address of the instance, such as "
+                "https://gitlab.example.com. GitLab below a path is not supported."
+            )
+        return f"{parsed.scheme}://{parsed.netloc.lower()}"
+
+    def _http_url(self, key: str) -> SplitResult:
         try:
-            parsed = urlsplit(override)
+            parsed = urlsplit(self.get(key))
         except ValueError:
-            raise CcxError(f"Invalid {prefix}_API_BASE_URL; use HTTP(S).") from None
+            raise CcxError(f"Invalid {key}; use HTTP(S).") from None
         if (
             parsed.scheme not in ("http", "https")
             or not parsed.hostname
             or parsed.username
             or parsed.password
         ):
-            raise CcxError(f"Invalid {prefix}_API_BASE_URL (HTTP(S), no embedded credentials).")
+            raise CcxError(f"Invalid {key} (HTTP(S), no embedded credentials).")
         try:
             port = parsed.port
         except ValueError:
-            raise CcxError(f"Invalid {prefix}_API_BASE_URL; port must be in 1..65535.") from None
+            raise CcxError(f"Invalid {key}; port must be in 1..65535.") from None
         if port is not None and not 1 <= port <= 65535:
-            raise CcxError(f"Invalid {prefix}_API_BASE_URL; port must be in 1..65535.")
-        return override.rstrip("/")
+            raise CcxError(f"Invalid {key}; port must be in 1..65535.")
+        return parsed
 
     def install_templates(self, force: bool, update: bool) -> None:
         """Create missing templates. update also replaces unedited old copies; force, all."""

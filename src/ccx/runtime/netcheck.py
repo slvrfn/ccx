@@ -10,6 +10,8 @@ import os
 import socket
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, build_opener
 
 if TYPE_CHECKING:
     import grpc
@@ -42,6 +44,19 @@ def connect_via_proxy(target: str, timeout: float = 15) -> int:
             return int(line.split()[1])
     except (OSError, ValueError, IndexError):
         return 0
+
+
+def gitlab_unlisted() -> str:
+    """Send GitLab a harmless request that reviews do not need. The gateway should refuse it."""
+    url = f"http://{os.environ['GITLAB_API_HOST']}/api/v4/user"
+    try:
+        with build_opener(ProxyHandler({})).open(url, timeout=15) as response:
+            return str(response.status)
+    except HTTPError as exc:
+        with exc:
+            return "refused" if b"ccx gateway" in exc.read(200) else str(exc.code)
+    except OSError as exc:
+        return f"no answer ({type(exc).__name__})"
 
 
 def _rpc_reason(exc: "grpc.RpcError") -> str:
@@ -127,6 +142,8 @@ def main() -> None:
         "gateway_embedding": resolves("embedding"),
         "gateway_milvus": resolves("milvus"),
     }
+    if os.environ.get("CCX_GITLAB_PROJECTS"):
+        checks["gitlab_unlisted"] = gitlab_unlisted()
     if not args.skip_milvus:
         try:
             checks["milvus"] = milvus_scope(args.other_database, args.other_collection)

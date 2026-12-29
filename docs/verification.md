@@ -26,6 +26,7 @@ repository contents, from the agent container through the gateway. Use disposabl
 | `tests/test_semantic_integration.py` | `CCX_TEST_SEMANTIC=1`; set by `test-integrations.sh` |
 | `tests/test_opencode_permissions.py` | `CCX_RUN_DOCKER_TESTS=1`, and the pinned OpenCode image is on this computer. It runs real tool calls from a scripted model in an offline container. Run it after an upgrade of OpenCode or EGM |
 | The `test_real_*` tests in `tests/test_openchamber.py` | `CCX_RUN_DOCKER_TESTS=1`. They build the image (network needed), open a project with OpenChamber and a scripted model, and try to get around ccx's permission questions. Run them after an upgrade of OpenCode or OpenChamber |
+| `test_with_the_real_gateway` in `tests/test_gitlab.py` | `CCX_RUN_DOCKER_TESTS=1`. It builds the image (network needed) and reviews and comments with the real gateway, `glab`, and Git against a small fake GitLab. Run it after an upgrade of `glab` or nginx |
 | `tests/test_gitlab_ci.py` | `.gitlab-ci.yml` exists |
 | `test_squid_parses_rendered_config`, `test_nginx_parses_rendered_config` | `squid` or `nginx` is on `PATH`; `CCX_REQUIRE_PROXY_PARSERS=1` makes a missing parser fail instead of skip |
 
@@ -49,6 +50,7 @@ smoke test check a running stack.
 | A project cannot use another project's database | `test_verify_passes_other_project`, `test_verify_checks_each_way_into_another_project`, `test_verify_accepts_only_a_denial` | `other_query_reason` and `other_describe_reason` are `StatusCode.PERMISSION_DENIED` (another error, such as "not found", proves nothing and fails), and `other_collections` is empty (Milvus filters the list and does not reject the call); needs a second registered project |
 | The agent holds no real key | `test_generated_files_do_not_embed_keys`, `test_verify_detects_real_key_in_environment` | Scan of `/proc/*/environ` for keys of 8 or more characters |
 | Rendered credentials are private | `test_rendered_files_are_private` | none; smoke test checks file modes |
+| The gateway passes only what reviews need to GitLab | `test_allowlist`, `test_open_keeps_the_token_in_the_gateway` | `gitlab_unlisted` is `refused`; only with GitLab access |
 | Local and remote mode give the same agent configuration | `test_local_and_remote_agent_config_are_identical` | none |
 | The proxy logs only when enabled, with five fields | `test_log_directory_only_when_logging`, `test_log_format_has_five_fields`, `test_denied_counts` | none; smoke test checks the log |
 | The GUI is reachable only from this computer, with a login and under its own host name | `test_the_relay_is_the_only_published_port`, `test_status_and_verify` | `gui.published`, `gui.without_login` is 401, `gui.foreign_host` is 403 |
@@ -86,6 +88,9 @@ smoke test check a running stack.
   project without it has nothing of it. With `CCX_RUN_DOCKER_TESTS=1`, real containers show that a session
   in OpenChamber's automatic mode still asks, that roles still deny, and that login, terminal
   connection, restart, and `ccx close` work.
+- **Merge requests:** unit tests cover the settings, remotes, allowlist, and `ccx-mr` with real Git repositories,
+  including conflicts, renames, merged requests, moved commits, and quick actions. The scripted OpenCode
+  session shows that the reviewer cannot edit code and is asked before each comment.
 - **Guides:** commands and links in `docs/guides/` are tested, and the plugin guide is
   run without a real OpenCode session.
 
@@ -102,6 +107,8 @@ host before relying on a build:
   [OpenCode plugins](guides/opencode-plugins.md).
 - OpenChamber in a browser: log in, choose the project, send a message, answer a question, and use the
   terminal.
+- A review of a real merge request with your GitLab and model, including one comment. The tests use a fake
+  GitLab, and do not show how good the review of your model is.
 - `uv sync`, tests, and `git commit` inside the read-only agent container.
 - Your inference and embedding endpoints, and retrieval quality. Switch
   `EMBEDDING_API_BASE_URL` to a server with another model and check that `ccx open` asks;

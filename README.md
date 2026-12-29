@@ -109,9 +109,10 @@ Run these in your project's folder.
   `ccx platform down` stops it for all projects.
 - **What leaves your computer:** your messages and the code that the agent reads go to the company's
   models. With semantic search, pieces of your source code also go to the company's embedding model,
-  which makes them searchable.
+  which makes them searchable. With a GitLab token, comments that you approve go to your GitLab.
 - **What ccx stores:** its settings are in `~/.code-context-cli`. In your project it creates
-  `graphify-out/` for the code graph and adds it and `/.egm/` to `.gitignore`.
+  `graphify-out/` for the code graph and adds it and `/.egm/` to `.gitignore`, and `/.ccx-review/` if you
+  use GitLab.
 
 ## Good to know
 
@@ -143,6 +144,7 @@ Later, for bigger tasks:
 | --- | --- |
 | Design a change and have it reviewed before coding | [Design with EGM](docs/guides/design-with-egm.md) |
 | Have many agents work on one task and check each other | [Ultracode](docs/guides/ultracode.md) |
+| Review a GitLab merge request, with comments that you approve | [Merge requests](docs/guides/review-merge-requests.md) |
 | Add an OpenCode plugin | [OpenCode plugins](docs/guides/opencode-plugins.md) |
 
 For team leads and maintainers: [team setup](docs/guides/team-setup.md),

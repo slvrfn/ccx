@@ -20,6 +20,7 @@ inspection errors exit 1, and --check also fails on missing inputs or proven inc
 - [Managing OpenCode plugins](#managing-opencode-plugins)
 - [Shared OpenCode agents](#shared-opencode-agents)
 - [Design documents with EGM](#design-documents-with-egm)
+- [GitLab merge requests](#gitlab-merge-requests)
 - [Searching and inspecting context](#searching-and-inspecting-context)
 - [Refreshing context](#refreshing-context)
 - [Watching file changes](#watching-file-changes)
@@ -589,6 +590,9 @@ suggestions, prints them, and stores nothing.
 | Git commands that change state, `rm`, `dd`, `eval`, `find -delete` | Asks | Asks | Yes |
 | Git commands that can lose or publish work: `push`, `reset --hard`, `clean`, `rebase`, `restore`, `checkout .`, `commit --amend`, `branch -D`, and similar | Asks | Asks | Asks |
 | `clear_index`, Graphify mutation tools | Asks | Asks | Asks |
+| `glab mr list`, `view` and `diff`, `ccx-mr check` and `fetch` | Asks | Yes | Yes |
+| Other `glab` and `ccx-mr` commands | Asks | Asks | Asks |
+| Post a comment to GitLab with `ccx-mr comment` | Asks every time | Asks every time | Asks every time |
 | Edit OpenCode's own config, agents, and plugins in the repository | Asks every time | Asks every time | Asks every time |
 | `rm -rf` and similar, scripts piped into `sh` or `bash`, `webfetch`, `websearch` | No | No | No |
 
@@ -606,11 +610,12 @@ because OpenCode would save it for every file.
 | Role | Edits | Shell | Starts other agents | Agents |
 | --- | --- | --- | --- | --- |
 | `coordinator` | None | Read-only | Any | `orchestrator`, `design-orchestrator`, `ultracode` |
-| `reviewer` | None | Read-only | Read-only ones | `code-reviewer`, `plan`, `explore` |
+| `reviewer` | None | Read-only | Read-only ones | `code-reviewer`, `mr-goldfish`, `plan`, `explore` |
 | `tester` | Test files | By level | Read-only ones | `test-writer` |
 | `implementer` | By level | By level | Any | `build`, `general` |
 | `designer` | Markdown files, and `.egm/`. Asks before files that instruct agents | Read-only, and `mkdir` by level | Any; `egm` only its own reviewers | `egm` |
 | `command-runner` | None | By level | None | `command-runner` |
+| `mr-reviewer` | Drafts in `.ccx-review/` | Read-only, and by level `glab mr list`, `view` and `diff`, and `ccx-mr` | Read-only ones | `mr-reviewer` |
 
 - **Read-only shell:** `git status`, `diff`, `log`, `show`, `blame`, `ls-files`, `rev-parse`,
   `merge-base` and `branch --show-current`, and `ls`, `pwd`, `cat`, `head`, `tail`, `wc` and
@@ -825,11 +830,12 @@ See [OpenCode plugins](guides/opencode-plugins.md) for the full walkthrough.
 
 ## Shared OpenCode agents
 
-`ccx init` installs six OpenCode agent definitions in `agents/` under the
-application home: `orchestrator`, `design-orchestrator`, and `ultracode` (primary), `code-reviewer`,
-`test-writer`, and `command-runner` (subagents). `orchestrator` plans a change with you in chat and delegates it;
+`ccx init` installs eight OpenCode agent definitions in `agents/` under the
+application home: `orchestrator`, `design-orchestrator`, `ultracode`, and `mr-reviewer` (primary), `code-reviewer`,
+`test-writer`, `command-runner`, and `mr-goldfish` (subagents). `orchestrator` plans a change with you in chat and delegates it;
 `design-orchestrator` delegates a finished design document; `ultracode` runs many agents that check
-each other, and works best with [`--agent-scripts`](#scripts-that-start-agents). You can edit them or add your own `*.md` files there. What they may do comes from
+each other, and works best with [`--agent-scripts`](#scripts-that-start-agents); `mr-reviewer` reviews
+[GitLab merge requests](#gitlab-merge-requests), with `mr-goldfish` if you want. You can edit them or add your own `*.md` files there. What they may do comes from
 the project's level and their role; see [Agent permissions](#agent-permissions).
 
 You can add permission rules to these files. Because the files are yours, ccx does not ask about
@@ -934,6 +940,27 @@ the starting agent.
 - **Status:** ccx ships the files of upstream's OpenCode adapter without changes, but leaves out its
   rule that asks before everything. Upstream calls the adapter experimental.
 - **Other harnesses** do not get EGM from ccx.
+
+## GitLab merge requests
+
+The `mr-reviewer` agent reviews merge requests of the repository's GitLab projects. Follow
+[Review a GitLab merge request](guides/review-merge-requests.md) for the setup and a walkthrough.
+
+- **Access:** needs `GITLAB_URL` and `GITLAB_TOKEN`, and a Git remote on the host of `GITLAB_URL`. Every
+  matching remote counts, also a fork. ccx reads them at `ccx open`, so open the repository again after
+  a change. Without access, the agent refuses and says what is missing.
+- **In the container:** `glab`, and `ccx-mr`, which the agent uses:
+
+  | Command | What it does |
+  | --- | --- |
+  | `ccx-mr check` | Reports whether the token works, or what is missing |
+  | `ccx-mr fetch 42` | Fetches the merge request and its destination branch to `refs/ccx/mr/42/`, and prints the changes, a trial merge, and how the local files differ. Also accepts the URL |
+  | `ccx-mr comment 42 --file PATH --line N --body DRAFT` | Posts the text of a file in `.ccx-review/`. `--old-line` is for a removed line; without `--file`, it is a comment on the whole merge request |
+
+  With several GitLab projects, add `--project group/name` or use the URL.
+- **Comments:** `ccx-mr comment` refuses if the merge request has new commits since `fetch`, and if a line
+  is a GitLab quick action such as `/merge`.
+- **Limits of the gateway:** see [Network isolation](#network-isolation-and-egress-policy).
 
 ## Searching and inspecting context
 
@@ -1210,7 +1237,7 @@ address, public DNS, `host.docker.internal`, the metadata address, a private
 address, `etcd`, or `minio` is reachable; if `pypi.org:443` is blocked; if the
 project can list or query another registered project's collection; or if a real
 key appears in any agent process environment. It also fails on a Docker Engine
-older than 26. The cross-project check needs a second registered project. For a project with OpenChamber,
+older than 26, or if the GitLab route passes on a request that reviews do not need. The cross-project check needs a second registered project. For a project with OpenChamber,
 it also fails if its port is reachable from other computers, or if it answers without a login or under
 another host name.
 
@@ -1232,7 +1259,8 @@ tells you how to turn it on.
    the normal network `ccx-egress`. The agent reaches it as `egress-proxy:3128`.
 3. A service gateway `ccx-<slug>-gw` (nginx). It joins the internal network and
    the networks that reach its upstreams. The agent reaches it through the aliases
-   `inference`, `embedding`, `milvus`, and each `tcp_services` alias.
+   `inference`, `embedding`, `milvus`, `gitlab-api` (only with GitLab access), and each
+   `tcp_services` alias.
 4. The agent container. It joins the internal network only. It does not join
    `context-net` and does not get `host.docker.internal`. Public DNS names do not
    resolve inside it.
@@ -1240,12 +1268,17 @@ tells you how to turn it on.
    and `ccx-egress`. It passes requests from `127.0.0.1` on your computer to OpenChamber in the agent
    container, and holds no credentials.
 
-The agent container holds no real credential. The inference key, embedding key,
+The agent container holds no real credential. The inference key, embedding key, GitLab token,
 and the project's Milvus password are only in the gateway configuration under
 `$CCX_HOME/projects/<slug>/proxy/` (mode 0600), which the agent never mounts.
 The Milvus credential is additionally stored in
 `$CCX_HOME/projects/<slug>/credentials.json`; `CCX_ROTATE_ON_OPEN=off` (the
 default) reuses it on later opens, and `on` issues a new password each open.
+
+The GitLab route passes on only these requests, and only for the GitLab projects that the repository's
+remotes name: reading the project and its merge requests, posting comments to a merge request, and
+fetching with Git. It answers 403 to all others, such as merging, approving, pushing, and reading other
+projects. `ccx policy show .` lists the projects.
 
 The egress policy controls which HTTPS hosts the proxy allows. The baseline
 contains `pypi.org` and `files.pythonhosted.org`. ccx also allows the host of
@@ -1298,6 +1331,13 @@ environment values must not contain line breaks.
 The `EMBEDDING_*` settings matter only for projects that include `claude-context`. Both
 `*_API_BASE_URL` settings are used verbatim as the base URL with trailing slashes removed. Include the required API prefix such as `/v1`
 yourself, and do not put credentials in the URL.
+
+#### GitLab
+
+| Variable | Shipped default | Purpose |
+| --- | --- | --- |
+| `GITLAB_URL` | Empty | Address of the GitLab instance, such as `https://gitlab.example.com`. No path. HTTPS needs a certificate from a public authority |
+| `GITLAB_TOKEN` | Empty | Token for [merge request reviews](#gitlab-merge-requests). Requires `GITLAB_URL`. Use a project access token with the role Reporter and the scopes `api` and `read_repository`, or `read_api` and `read_repository` for reviews without comments |
 
 #### Model selection
 
@@ -1494,7 +1534,8 @@ the cache or replace CUDA requirements merely to make a failing install shorter.
 These are maintenance controls, not a promise that arbitrary versions work.
 The Dockerfile explicitly requires the pinned Claude Context, Graphify and OpenChamber
 versions; changing those values alone fails the build. Update the adapter,
-dependency locks, image guards, and tests together.
+dependency locks, image guards, and tests together. The image also contains `glab` 1.141.0. Its version and
+checksums are in the Dockerfile only.
 
 ### When changes take effect
 
@@ -1505,6 +1546,7 @@ Changing `.env` alone does not update either running process.
 | Changed setting | Recommended action |
 | --- | --- |
 | Inference endpoint, API key, or model | Stop watcher, exit OpenCode, reopen project |
+| GitLab URL or token, or the repository's remotes | Stop watcher, exit OpenCode, reopen project |
 | Embedding endpoint or model | Stop watcher and reopen; ccx offers a rebuild if the vectors changed |
 | Graph enablement, output directory, or extraction mode | Stop watcher and reopen; pass `--tools` to add or remove the graph |
 | Watcher interval | Stop/start watcher, or pass `--interval` at startup |
@@ -1687,6 +1729,7 @@ repository.
     graph.json                Queryable graph
     GRAPH_REPORT.md            Generated graph report
     ...                       Other Graphify output/cache/visualization files
+  .ccx-review/                Drafts of comments on merge requests; only with GitLab access
 ```
 
 The repository is mounted at `/workspace/<slug>` in container `ccx-<slug>`, and the
@@ -1719,6 +1762,7 @@ reach for a destructive rebuild unnecessarily.
 | Stop requested but watcher still running | Let the active indexing call finish; inspect status and watcher logs before reopening |
 | `This project does not include ...` | Run the `ccx open PATH --tools ...` command in the message if you want the tool |
 | OpenChamber does not start or answer | Run `ccx open PATH` again. For its log, run `docker exec ccx-SLUG cat /home/ccx/.ccx/openchamber.log` |
+| `mr-reviewer` refuses to review | Read the reason: `docker exec ccx-SLUG ccx-mr check` prints it again. Correct `.env` or the remotes and reopen |
 | Unmanaged graph directory refused | Choose a new dedicated output directory or move old generated artifacts aside; do not forge a marker |
 | Graph missing or stale | Run `ccx build-graph TARGET`; use `--full` when deliberately forcing extraction |
 | Import target already exists | Export a backup, stop watcher, then explicitly clear the index and graph |
