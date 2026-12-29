@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from ccx import egm
+from ccx import assignments, egm
 from ccx.agent_files import RENDERED
 from ccx.config import LEVELS, Settings, asset_root, safe_home_root
 from ccx.generated import OPENCODE_CONFIG_DIR
@@ -365,6 +365,38 @@ def test_a_model_is_always_available(
     write_json(session.project.path / "opencode.json", config)
     session.add("build", "model", shell("ls"))
     assert session.run()["model"]["model"] == expected
+
+
+@pytest.mark.parametrize("scripted", [False, True])
+def test_models_of_agents(
+    session: OpenCodeSession,
+    listed_models: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    scripted: bool,
+) -> None:
+    listed_models[:] = ["a", "b", "c", "d"]
+    monkeypatch.setenv("INFERENCE_MODEL", "a")
+    monkeypatch.setenv("CCX_AGENT_SCRIPTS", "true")
+    for agent, model in (("code-reviewer", "b"), ("command-runner", "c")):
+        assignments.set_model(session.settings.home, session.project.path, agent, model)
+    config = {"agent": {"code-reviewer": {"model": "ccx/d"}, "explore": {"model": "ccx/d"}}}
+    write_json(session.project.path / "opencode.json", config)
+    names = ("code-reviewer", "command-runner", "explore", "test-writer")
+    begin = by_script if scripted else start
+    calls = [begin(name, script(name, write("x.py"), shell("touch ran"))) for name in names]
+    session.add("orchestrator", "main", *calls, auto=True)
+    # As if the user had chosen another model with /models.
+    flags, message = session.runs[-1]
+    session.runs[-1] = f"{flags} --model ccx/d", message
+    result = session.run()
+    # The user's choice wins over the repository's. Without either, the session's model counts.
+    expected = dict(zip(names, ("b", "c", "d", "d"), strict=True)) | {"main": "d"}
+    assert {name: entry["model"] for name, entry in result.items()} == expected
+    # The entry with the model does not replace the agent's role or prompt.
+    wrote, ran = result["command-runner"]["results"]
+    assert MISSING in wrote and DENIED not in ran and (session.project.path / "ran").exists()
+    assert "report what happened" in result["command-runner"]["system"]
+    assert DENIED in result["code-reviewer"]["results"][1]
 
 
 def test_opencode_starts_without_shared_agents(session: OpenCodeSession) -> None:

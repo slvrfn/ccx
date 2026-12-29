@@ -1,7 +1,7 @@
-"""Which level a project has, and which role each of its OpenCode agents has.
+"""Which level a project has, and which role and model each of its OpenCode agents has.
 
-The user confirms both once per project. Until then, and for unattended opens, ccx uses the
-default level and suggested roles.
+The user confirms level and roles once per project. Until then, and for unattended opens, ccx uses
+the default level and suggested roles. Agents use the model of the session unless the user sets one.
 """
 
 import hashlib
@@ -15,9 +15,9 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
-from ccx import agent_files, conflicts, egm
+from ccx import agent_files, conflicts, egm, models
 from ccx.agent_files import Setup
-from ccx.config import LEVELS, inputs
+from ccx.config import LEVELS, Settings, inputs
 from ccx.errors import CcxError
 from ccx.io import read_json, write_json
 from ccx.overrides import (
@@ -46,6 +46,7 @@ from ccx.project import Project, ProjectStore
 
 LEVEL = "CCX_AGENT_PERMISSIONS"
 RECORD = "permissions.json"  # Per project.
+SESSION_MODEL = "the model of the session, unless its file or the repository names one"
 SHARED_RECORD = "agent-roles.json"  # For the user's own agents, in the ccx home.
 # OpenCode's internal agents, which use no tools unless a repository makes subagents of them.
 HIDDEN = {"title", "summary", "compaction"}
@@ -95,6 +96,7 @@ class Agent:
     custom: bool = False  # Neither ccx nor OpenCode knows what it is for.
     local: bool = False  # From the ccx home, but only for this project.
     original: str = ""  # Its name in the ccx home, if the repository has an agent with that name.
+    foreign: bool = False  # The repository defines it, and does not only change some settings.
 
     @property
     def known_as(self) -> str:
@@ -104,6 +106,12 @@ class Agent:
     def shared(self) -> bool:
         """Whether its role applies to all projects."""
         return self.mine and not self.changed and not self.local
+
+    @property
+    def model_key(self) -> str:
+        """What its model is stored under. The user's agent keeps it with another name, and an agent
+        of the repository with the same name has its own. PLAIN_NAME allows no colon."""
+        return f"repository:{self.name}" if self.foreign else self.known_as
 
     @property
     def digest(self) -> str:
@@ -154,6 +162,7 @@ def inventory(home: Path, project: Project, setup: Setup) -> tuple[list[Agent], 
             changed,
             changed or (names[name] not in AGENT_ROLES if layer.mine else base.custom),
             original=names[name] if names.get(name, name) != name else "",
+            foreign=base.foreign or (not layer.mine and (layer.prompt or name not in found)),
         )
     for name in local & found.keys():
         if found[name].mine and not found[name].changed:
@@ -223,6 +232,8 @@ class Choices:
     roles: Mapping[str, tuple[str, str]] = field(default_factory=dict)
     tests: tuple[str, ...] = ()
     conventions: tuple[str, ...] = ()  # Seen when the user last confirmed the tests.
+    models: Mapping[str, str] = field(default_factory=dict)  # By Agent.model_key.
+    unlisted: tuple[str, ...] = ()  # Those of models that the last loaded list did not have.
 
 
 def _roles(data: Any) -> dict[str, tuple[str, str]]:
@@ -250,9 +261,25 @@ def load_choices(state: Path) -> Choices:
         conventions = tuple(str(item) for item in data.get("conventions") or ())
     except (CcxError, TypeError):
         tests, conventions = (), ()
-    level = data.get("level")
+    level, chosen, unlisted = data.get("level"), data.get("models"), data.get("unlisted")
     return Choices(
-        level if level in LEVELS else None, _roles(data.get("agents")), tests, conventions
+        level if level in LEVELS else None,
+        _roles(data.get("agents")),
+        tests,
+        conventions,
+        {name: model for name, model in chosen.items() if _valid_model(model)}
+        if isinstance(chosen, dict)
+        else {},
+        tuple(filter(_valid_model, unlisted)) if isinstance(unlisted, list) else (),
+    )
+
+
+def _valid_model(model: Any) -> bool:
+    """Whether OpenCode reads it as one model. It replaces {env:NAME}, and "#" starts a variant."""
+    return (
+        isinstance(model, str)
+        and models.MODEL_ID.fullmatch(model) is not None
+        and not re.search(r"[{}#]", model)
     )
 
 
@@ -268,6 +295,8 @@ def save_choices(state: Path, choices: Choices) -> None:
             "agents": _dump(choices.roles),
             "tests": list(choices.tests),
             "conventions": list(choices.conventions),
+            "models": dict(choices.models),
+            "unlisted": list(choices.unlisted),
         },
     )
 
@@ -303,6 +332,10 @@ def _limited(home: Path) -> bool:
 # --- Opening a project ---
 
 
+class UndefinedRole(CcxError):
+    """An agent has a role that roles.yaml no longer has."""
+
+
 @dataclass(frozen=True)
 class Proposal:
     """The level, roles and test files for a project. The user may change any of them."""
@@ -320,6 +353,7 @@ class Proposal:
     ask_level: bool = False
     tests_confirmed: bool = False
     new_tests: tuple[str, ...] = ()  # Patterns of conventions that appeared since then.
+    models: Mapping[str, str] = field(default_factory=dict)  # As in Choices.
 
     @property
     def ask_tests(self) -> bool:
@@ -330,9 +364,12 @@ class Proposal:
     def pending(self) -> bool:
         return bool(self.ask_level or self.ask_tests or self.new)
 
+    def model(self, agent: Agent) -> str:
+        return self.models.get(agent.model_key, "")
+
     def team(self) -> Team:
         members = [
-            Member(agent.name, self.roles[role], agent.mode, agent.rules)
+            Member(agent.name, self.roles[role], agent.mode, agent.rules, self.model(agent))
             for agent, role in self.agents.items()
         ]
         return Team(tuple(members), self.common, self.tests)
@@ -388,7 +425,7 @@ def propose(
         earlier = entry or (remembered.get(agent.known_as) if agent.mine else None)
         assigned[agent] = earlier[0] if earlier else suggest(agent)
         if assigned[agent] not in roles:
-            raise CcxError(
+            raise UndefinedRole(
                 f"The role {assigned[agent]!r} of agent {agent.name} is not defined. Add it to "
                 f"{home / 'roles.yaml'}, or run ccx agents set {agent.name} ROLE."
             )
@@ -418,6 +455,7 @@ def propose(
         ask_level=source not in ("--permissions", "this project", "environment"),
         tests_confirmed=bool(choices.tests),
         new_tests=found,
+        models=choices.models,
     )
 
 
@@ -434,6 +472,40 @@ def remember(home: Path, state: Path, proposal: Proposal, confirmed: bool) -> No
             choices = replace(choices, tests=proposal.tests, conventions=tuple(seen))
     if choices != load_choices(state):
         save_choices(state, choices)
+
+
+def available(
+    state: Path, team: Team, catalog: models.Catalog, default: str = ""
+) -> tuple[Team, models.Catalog, list[str]]:
+    """The team and models that OpenCode can use, and notes for the user.
+
+    A subagent with a model that OpenCode does not offer would fail, so it is left out. Without a
+    list, ccx uses the same models as before, default included: another choice would change the
+    managed settings, recreate the containers and end a running session.
+    """
+    choices = load_choices(state)
+    if catalog.loaded:
+        gone = {model for model in choices.models.values() if model not in catalog.ids}
+        if (unlisted := tuple(sorted(gone))) != choices.unlisted:
+            save_choices(state, replace(choices, unlisted=unlisted))
+    else:
+        gone = set(choices.unlisted) - set(catalog.ids)
+    missing = {name: model for name, model in team.models.items() if model in gone}
+    members = (replace(m, model="") if m.name in missing else m for m in team.members)
+    team = replace(team, members=tuple(members))
+    notes = [
+        f"Note: the model {quote(model)} of agent {name} is not available now, so this session "
+        f"does not use it. ccx keeps your choice. To change it, run ccx agents model {name}."
+        for name, model in missing.items()
+    ]
+    if not catalog.loaded:
+        kept = [*team.models.values(), *([default] if _valid_model(default) else [])]
+        extra = [model for model in dict.fromkeys(kept) if model not in catalog.ids]
+        catalog = replace(catalog, models=(*catalog.models, *map(models.Model, extra)))
+        uses = [f"{name} uses {plain(model)}" for name, model in team.models.items()]
+        if uses:
+            notes.append(f"Note: ccx did not check the models of agents: {', '.join(uses)}.")
+    return team, catalog, notes
 
 
 def notice(proposal: Proposal) -> str:
@@ -470,6 +542,7 @@ def listing(home: Path, path: Path) -> dict[str, Any]:
                 "mode": agent.mode,
                 "source": agent.source,
                 "confirmed": agent not in proposal.new,
+                "model": proposal.model(agent) or None,
             }
             for agent, role in proposal.agents.items()
         ],
@@ -478,21 +551,135 @@ def listing(home: Path, path: Path) -> dict[str, Any]:
     }
 
 
-def set_role(home: Path, path: Path, name: str, role: str) -> str:
-    project = Project.from_path(path)
-    roles = load_roles(home)
-    if role not in roles:
-        raise CcxError(f"Unknown role {role!r}. Available: {', '.join(roles)}.")
+def undecided_message(name: str) -> str:
+    return (
+        f"You and the repository both have an agent named {quote(name)}, so nothing was changed. "
+        "First choose which to use: run ccx open in a terminal, or give it --repo-config and "
+        "--agent-conflicts."
+    )
+
+
+def _find(home: Path, project: Project, name: str) -> Agent:
+    if both := conflicts.undecided(home, project).get(name):
+        raise CcxError(undecided_message(both))
     agents, _ = inventory(home, project, conflicts.next_setup(home, project))
     agent = next((agent for agent in agents if agent.name == name), None)
     if agent is None:
         names = ", ".join(agent.name for agent in agents)
         raise CcxError(f"No agent named {quote(name)}. Available: {names}.")
-    with editing(home, project, "agent roles") as state:
-        save_choices(state, _save_roles(home, load_choices(state), {agent: role}))
+    return agent
+
+
+@dataclass(frozen=True)
+class Desk:
+    """What the user can choose from in ccx agents."""
+
+    project: Project
+    proposal: Proposal
+    undecided: Mapping[str, str]  # See conflicts.undecided.
+    models: tuple[str, ...]
+    problem: str  # Why there are no models.
+
+
+def desk(home: Path, path: Path) -> Desk:
+    project = Project.from_path(path)
+    state = ProjectStore(home).location(project)
+    proposal = propose(home, project, state, setup=conflicts.next_setup(home, project))
+    listed: list[str] = []
+    problem = ""
+    try:
+        listed = [model for model in _listed_models(home) if _valid_model(model)]
+    except CcxError as exc:
+        problem = str(exc)
+    if not listed:
+        problem = problem or "The inference endpoint lists no chat models."
+    return Desk(project, proposal, conflicts.undecided(home, project), tuple(listed), problem)
+
+
+def assign(
+    home: Path, project: Project, roles: Mapping[str, str], chosen: Mapping[str, str | None]
+) -> None:
+    """Save roles and models by agent. A model of None is that of the session."""
+    agents = {name: _find(home, project, name) for name in (*roles, *chosen)}
+    with editing(home, project, "agents") as state:
+        choices = load_choices(state)
+        kept = dict(choices.models)
+        unlisted = tuple(model for model in choices.unlisted if model not in chosen.values())
+        for name, model in chosen.items():
+            kept.pop(agents[name].model_key, None)
+            if model is not None:
+                kept[agents[name].model_key] = model
+        answers = {agents[name]: role for name, role in roles.items()}
+        choices = _save_roles(home, choices, answers)
+        save_choices(state, replace(choices, models=kept, unlisted=unlisted))
+
+
+def set_role(home: Path, path: Path, name: str, role: str) -> str:
+    project = Project.from_path(path)
+    roles = load_roles(home)
+    if role not in roles:
+        raise CcxError(f"Unknown role {role!r}. Available: {', '.join(roles)}.")
+    agent = _find(home, project, name)
+    assign(home, project, {name: role}, {})
     scope = "all projects" if agent.shared else project.slug
     limits = roles[role].describe(agent.mode, _limited(home))
     return f"{name} is a {role} in {scope}: {limits}. {NEXT}"
+
+
+def _listed_models(home: Path) -> list[str]:
+    """What OpenCode would offer at the next open. Asks the inference endpoint."""
+    settings = Settings.load(home)
+    default = settings.get("INFERENCE_MODEL")
+    return list(
+        dict.fromkeys([*([default] if default else []), *models.fetch_models(settings).ids])
+    )
+
+
+def plain(name: str) -> str:
+    """A name from the server for the terminal: escaped, but complete, so that it can be copied."""
+    return json.dumps(name)[1:-1]
+
+
+def _rows(names: Sequence[str]) -> str:
+    return "\n".join(f"  {plain(name)}" for name in names) or "  none"
+
+
+def show_model(home: Path, path: Path, name: str) -> str:
+    project = Project.from_path(path)
+    agent = _find(home, project, name)
+    model = load_choices(ProjectStore(home).location(project)).models.get(agent.model_key)
+    current = plain(model) if model else SESSION_MODEL
+    try:
+        listed = f"Models:\n{_rows(_listed_models(home))}"
+    except CcxError as exc:
+        listed = str(exc)
+    return f"In {project.slug}, {name} uses {current}.\n{listed}"
+
+
+def set_model(home: Path, path: Path, name: str, model: str | None) -> str:
+    """Give an agent its own model in this project, or with None that of the session again."""
+    project = Project.from_path(path)
+    _find(home, project, name)  # Before the question to the endpoint.
+    if model is not None:
+        model = _checked_model(home, model)
+    assign(home, project, {}, {name: model})
+    current = plain(model) if model else SESSION_MODEL
+    return f"In {project.slug}, {name} uses {current}. {NEXT}"
+
+
+def _checked_model(home: Path, model: str) -> str:
+    """The name without OpenCode's provider. Fails without a list: ccx open would not use the model."""
+    try:
+        listed = _listed_models(home)
+    except CcxError as exc:
+        raise CcxError(f"{exc} ccx cannot check the model, so nothing was changed.") from None
+    # A server may itself list a name that starts with "ccx/".
+    name = model if model in listed else model.removeprefix("ccx/")
+    if not _valid_model(name):
+        raise CcxError(f"Invalid model {quote(model)}. Use a name from ccx agents model AGENT.")
+    if name not in listed:
+        raise CcxError(f"Unknown model {quote(model)}. Available:\n{_rows(listed)}")
+    return name
 
 
 def set_tests(home: Path, path: Path, patterns: Sequence[str]) -> str:

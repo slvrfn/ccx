@@ -182,8 +182,9 @@ def managed_config(
     """OpenCode's managed settings, mounted at /etc/opencode.
 
     OpenCode loads them after the repository's own config, so a repository cannot undo them. They
-    hold what the level denies and the limits of each agent's role. With enforce, they also hold
-    the level's questions. That is not the default, because OpenCode then offers no "Allow always".
+    hold what the level denies, the limits of each agent's role, and the models that the user chose
+    for agents. With enforce, they also hold the level's questions. That is not the default, because
+    OpenCode then offers no "Allow always".
     trusted is as for permission_rules. pinned are MCP servers that a repository cannot replace.
     model replaces the default model of a repository, if that one is not available, and start its
     default agent, if the user prefers ccx's. gui is whether the project uses OpenChamber.
@@ -191,6 +192,7 @@ def managed_config(
     level = settings.values.get("CCX_AGENT_PERMISSIONS", "")
     # Anything but an explicit "full" stays limited.
     limited = settings.values.get("CCX_AGENT_DELEGATION") != "full"
+    rules, models = team.rules(level, limited), team.models
     # OpenCode's agent() in scripts. It checks the same rules and depth as the subagent tool.
     scripts = settings.values.get("CCX_AGENT_SCRIPTS", "").lower() == "true"
     statements = policies(legacy_rules(permission_rules(level, team.readers, trusted)))
@@ -207,8 +209,12 @@ def managed_config(
             *protected_policies(level),
         ],
         "agents": {
-            name: {"permissions": native(rules)}
-            for name, rules in team.rules(level, limited).items()
+            # OpenCode merges these with the agent's other settings.
+            name: {
+                **({"permissions": native(rules[name])} if name in rules else {}),
+                **({"model": f"ccx/{models[name]}"} if name in models else {}),
+            }
+            for name in dict.fromkeys([*rules, *models])
         },
         **({"mcp": dict(pinned)} if pinned else {}),
         **({"model": f"ccx/{model}"} if model else {}),

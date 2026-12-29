@@ -192,6 +192,7 @@ the agent that started it, and "Allow always" is saved for the project, not the 
 | Level | `permission` in `agent/opencode.json` | Only what ccx asks about, after a question at `ccx open` |
 | The level's denials | Managed policies, `tool.use` | No |
 | Limits of a role | Managed `agents.<name>.permissions`, which load last | No |
+| The user's model for an agent | Managed `agents.<name>.model` | No |
 | Edits to OpenCode's config, agents, commands, and plugins | Managed policies, `experimental.tool.auto`: always asks and is never saved | No |
 | The level's questions, with `enforce` | Managed policies, `experimental.tool.auto` | No |
 | Delegation limits | Managed `experimental`, `automations`, and `plugins` | No |
@@ -240,7 +241,13 @@ config works in the container. It only reads, and prints notes in `ccx open`:
   repository's model is certainly not available, ccx repeats `INFERENCE_MODEL` in the managed
   settings. OpenCode would silently take the first listed model instead.
 - **Models of agents and commands** are only reported. A command or subagent with a model that is not
-  available fails; a primary agent falls back.
+  available fails; a primary agent falls back. There is no note if the user chose another model for the
+  agent with `ccx agents model`.
+- **Models that the user chose** are in the project's `permissions.json`, under `Agent.model_key`:
+  `repository:NAME` if the repository defines or replaces the agent, and otherwise its original name. `Team`
+  carries them to the managed settings. OpenCode merges that entry with the agent's other settings field by
+  field. ccx leaves out a model that the endpoint does not list, and remembers it as `unlisted`. A subagent
+  without a model gets the one of the session that starts it.
 - **"Not available"** means: a `ccx/` model that is not listed, a provider that ccx switches off, a
   `baseURL` that the egress policy blocks, or any other provider while no overlay allows a host.
 
@@ -536,7 +543,10 @@ whitespace, quotes, backslashes, `$`, `;`, or braces at load time.
 `src/ccx/models.py` requests `<INFERENCE_API_BASE_URL>/models` on the host, after the
 policy is loaded and before any container change. The list goes into `opencode.json`.
 Only the default model goes into `runtime.env`, so a changed list does not recreate the
-stack. `INFERENCE_MODEL` overrides the default model. ccx does not guess a default from
+stack, with one exception: the managed settings name the models of agents, and replace a repository's default model
+that is not available. If one of these models leaves the list or comes back, the stack is recreated.
+Without a list (`Catalog.loaded` is false), `assignments.available` and `compatibility.kept_model` repeat the
+decisions of the last open, so that an outage does not end a running session. `INFERENCE_MODEL` overrides the default model. ccx does not guess a default from
 several models.
 
 Only chat models go into the list. No server reports a model's type directly, so `_is_chat`

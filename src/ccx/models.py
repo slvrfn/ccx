@@ -74,6 +74,7 @@ class Catalog:
 
     models: tuple[Model, ...] = ()
     bifrost: bool = False  # the endpoint is a Bifrost gateway
+    loaded: bool = True  # False if the endpoint gave no list, so that others can be available
 
     @property
     def ids(self) -> tuple[str, ...]:
@@ -245,8 +246,8 @@ def resolve_models(settings: Settings) -> tuple[Settings, Catalog]:
     except CcxError as exc:
         if not override:
             raise CcxError(f"{exc} Check INFERENCE_API_BASE_URL or set INFERENCE_MODEL.") from None
-        print(f"Warning: {exc} Only INFERENCE_MODEL={override} is available.", file=sys.stderr)
-        return settings, Catalog((Model(override),))
+        print(f"Warning: {exc} ccx uses INFERENCE_MODEL={override}.", file=sys.stderr)
+        return settings, Catalog((Model(override),), loaded=False)
     models = catalog.ids
     if override and override not in models:
         catalog = replace(catalog, models=(Model(override), *catalog.models))

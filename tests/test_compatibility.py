@@ -106,6 +106,15 @@ def test_models_of_agents_and_commands(project: Project) -> None:
     ]
 
 
+def test_models_that_the_user_replaced_have_no_notes(project: Project) -> None:
+    header = "---\nmodel: openai/x\n---\nText"
+    write(project.path, ".opencode/agents/team/a.md", header)
+    write(project.path, ".opencode/agents/b.md", header.replace("---\nT", "name: c\n---\nT"))
+    config = {"agent": {"d": {"model": "openai/x"}, "e": {"model": "openai/x"}}}
+    (note,) = check(project, config, replaced=["team/a", "c", "d"])
+    assert note.startswith("opencode.json (agent e)")
+
+
 def test_servers_and_plugins(project: Project) -> None:
     config = {
         "mcp": {

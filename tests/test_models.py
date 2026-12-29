@@ -352,5 +352,5 @@ def test_resolve_without_list(
     with pytest.raises(CcxError, match="or set INFERENCE_MODEL"):
         resolve_models(settings)
     settings.values["INFERENCE_MODEL"] = "mine"
-    assert resolve_models(settings) == (settings, Catalog((Model("mine"),)))
-    assert "Only INFERENCE_MODEL=mine is available" in capsys.readouterr().err
+    assert resolve_models(settings) == (settings, Catalog((Model("mine"),), loaded=False))
+    assert "ccx uses INFERENCE_MODEL=mine." in capsys.readouterr().err

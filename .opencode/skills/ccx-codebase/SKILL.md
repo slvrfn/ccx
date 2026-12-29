@@ -23,7 +23,7 @@ description: Load when you need to understand the ccx codebase: its source layou
 - `plugins.py` — imported OpenCode plugin snapshots, digests, and rendering.
 - `inspection.py` — `config show` report. `dependencies.py` — `deps status` report and build pin guard.
 - `updates.py` — records which ccx build generated a project (`generated.json`) and lists what an older one left out of date.
-- `permissions.py` — permission levels (one table) and agent roles, turned into OpenCode rules. `assignments.py` — which agents a project has, their roles, its level and test files; what `ccx open` asks and remembers.
+- `permissions.py` — permission levels (one table) and agent roles, turned into OpenCode rules. `assignments.py` — which agents a project has, their roles and models, its level and test files; what `ccx open` asks and remembers.
 - `overrides.py` — reads the repository's OpenCode config, finds rules that loosen ccx's questions and MCP servers that can pass as ccx's (`poses_as`) or switch one off, and turns rules into managed policies. Follows OpenCode's own matching; recheck all three on an OpenCode upgrade.
 - `compatibility.py` — notes about repository OpenCode config that cannot work in the container (models, MCP servers, npm plugins, variables, parent folders). Reads only; `replaced_model` decides whether ccx's default model goes into the managed settings.
 - `conflicts.py` — agents, default agent, and folders of the repository that conflict with ccx's; the user's choice (`repo-config.json`) and the `Setup` that follows from it.

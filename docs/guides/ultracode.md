@@ -32,6 +32,14 @@ Your permission level and the agents' roles apply to every agent that a script s
 ## Limits
 
 - **Cost:** a bug hunt with five angles and three rounds starts 15 agents, plus those that check the findings. Name a narrow scope first.
+- **Models:** all agents use the model of your session. `explore` and `command-runner` often do well with a smaller one, which costs less. Choose the models from a list, before you open the project:
+
+  ```sh
+  ccx agents
+  ```
+
+  "Models of agents" in the [reference](../reference.md) has the details.
+
 - **Load:** the agent is told to run 6 agents at a time. OpenCode does not enforce that. If your endpoint has a low rate limit, ask for fewer.
 - **Waiting:** you cannot continue the conversation while a script runs. If you interrupt it, its agents stop and its intermediate results are lost.
 - **Not included:** there are no saved workflows, no resuming of an interrupted script, and no keyword. You choose the agent instead.

@@ -4,18 +4,19 @@ import json
 import re
 import shlex
 import sys
-from collections.abc import Callable
-from dataclasses import replace
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
 from functools import wraps
 from pathlib import Path
 from typing import Any, Literal
 
 import click
+from click.core import ParameterSource
 
 from ccx import __version__, agent_files, assignments, dependencies, openchamber, plugins, watch
 from ccx import policy as policies
 from ccx.agents import agent_names, get_agent
-from ccx.assignments import Proposal
+from ccx.assignments import Desk, Proposal
 from ccx.config import LEVELS, Settings, resolve_home
 from ccx.conflicts import (
     AGENT_CONFLICTS,
@@ -68,7 +69,7 @@ def cli(ctx: click.Context, home: Path | None) -> None:
     \b
     Start: ccx init; ccx open .
     Configure: ccx config show .; ccx env check
-    Extend: ccx plugin add ./review.js; ccx agents list
+    Extend: ccx plugin add ./review.js; ccx agents
     Troubleshoot: ccx deps status; ccx verify .
     Maintain: ccx watch . --stop; ccx close .
     """
@@ -167,9 +168,23 @@ def plugin_remove(home: Path, name: str, project: Path) -> None:
     click.echo(plugins.modify(home, project, name=name))
 
 
-@cli.group("agents")
-def agent_roles() -> None:
-    """Show and set what each OpenCode agent of a project may do."""
+@cli.group("agents", invoke_without_command=True)
+@project_option
+@click.pass_context
+def agent_roles(ctx: click.Context, project: Path) -> None:
+    """Choose a model and a role for each OpenCode agent of a project.
+
+    Without a command, ccx lists the agents and the available models, and asks. A role decides what
+    an agent may do. The commands do the same without questions.
+    """
+    if ctx.invoked_subcommand is not None:
+        if ctx.get_parameter_source("project") is not ParameterSource.DEFAULT:
+            raise click.UsageError("Put --project after the command.")
+    elif has_terminal():
+        ask_agents(ctx.obj, assignments.desk(ctx.obj, project))
+    else:
+        click.echo(ctx.get_help(), err=True)
+        ctx.exit(2)
 
 
 @agent_roles.command("list")
@@ -177,7 +192,7 @@ def agent_roles() -> None:
 @click.option("--json", "machine", is_flag=True)
 @click.pass_obj
 def agents_list(home: Path, project: Path, machine: bool) -> None:
-    """List the permission level, the agents with their roles, and the test files."""
+    """List the permission level, the agents with their roles and own models, and the test files."""
     data = assignments.listing(home, project)
     if machine:
         emit(data)
@@ -186,7 +201,8 @@ def agents_list(home: Path, project: Path, machine: bool) -> None:
     for row in data["agents"]:
         unconfirmed = "" if row["confirmed"] else "  (suggested; ccx open asks)"
         mode, source = (quote(row[key])[1:-1] for key in ("mode", "source"))
-        click.echo(f"{row['name']}  {row['role']}  {mode}  {source}{unconfirmed}")
+        model = f"  model {assignments.plain(row['model'])}" if row["model"] else ""
+        click.echo(f"{row['name']}  {row['role']}  {mode}  {source}{model}{unconfirmed}")
     click.echo(f"Test files: {'  '.join(data['tests'])}\nRoles:")
     for name, limits in data["roles"].items():
         click.echo(f"  {name}: {limits}")
@@ -201,6 +217,26 @@ def agents_list(home: Path, project: Path, machine: bool) -> None:
 def agents_set(home: Path, name: str, role: str, project: Path) -> None:
     """Give the agent NAME a built-in ROLE, or one from roles.yaml."""
     click.echo(assignments.set_role(home, project, name, role))
+
+
+@agent_roles.command("model")
+@click.argument("name")
+@click.argument("model", required=False)
+@click.option("--reset", is_flag=True, help="Use the model of the session again.")
+@project_option
+@click.pass_obj
+def agents_model(home: Path, name: str, model: str | None, reset: bool, project: Path) -> None:
+    """Give the agent NAME its own MODEL in this project.
+
+    Without MODEL, show the agent's model and those of the inference endpoint. An agent without its
+    own model uses the one that you choose for the session.
+    """
+    if model is not None and reset:
+        raise click.UsageError("Use either MODEL or --reset.")
+    if model is None and not reset:
+        click.echo(assignments.show_model(home, project, name))
+    else:
+        click.echo(assignments.set_model(home, project, name, model))
 
 
 @agent_roles.command("customize")
@@ -408,6 +444,159 @@ def change_permissions(proposal: Proposal) -> Proposal:
         )
         proposal = replace(proposal, tests=text)
     return proposal
+
+
+def row_of(
+    names: Sequence[str], first: int, words: Sequence[str] = ()
+) -> Callable[[str], int | str]:
+    """Reads a row of a list, by number or name. Returns its index, or one of the words."""
+
+    def parse(text: str) -> int | str:
+        text = text.strip()
+        if text in words:
+            return text
+        if text.isascii() and text.isdigit() and 0 <= int(text) - first < len(names):
+            return int(text) - first
+        if text in names:
+            return names.index(text)
+        raise click.UsageError("Enter a number or a name from the list.")
+
+    return parse
+
+
+@dataclass(frozen=True)
+class Assigned:
+    role: str
+    model: str  # Empty for that of the session.
+    confirmed: bool  # Otherwise ccx only suggests the role.
+
+
+def ask_agents(home: Path, desk: Desk) -> None:
+    """Let the user change agents until they save or cancel. Only then ccx writes anything."""
+    proposal = desk.proposal
+    agents = {agent.name: agent for agent in proposal.agents}
+    before = {
+        agent.name: Assigned(role, proposal.model(agent), agent not in proposal.new)
+        for agent, role in proposal.agents.items()
+    }
+    now = dict(before)
+    if desk.problem:
+        click.echo(f"{desk.problem} So you can change roles now, but not choose a model.")
+    else:
+        click.echo(f"Models: {'  '.join(map(assignments.plain, desk.models))}")
+    click.echo(
+        'An agent with the model "session" uses the one that you choose in OpenCode, unless its\n'
+        "file or the repository names one.\n"
+    )
+    try:
+        while True:
+            show_agents(desk, before, now)
+            answer = click.prompt(
+                "Agent to change, or save / cancel",
+                value_proc=row_of(list(agents), 1, ("save", "cancel")),
+            )
+            if answer == "cancel":
+                click.echo("Nothing was changed.")
+                return
+            if answer != "save":
+                name = list(agents)[int(answer)]
+                if name in desk.undecided:
+                    click.echo(f"\n{assignments.undecided_message(desk.undecided[name])}\n")
+                else:
+                    model = ask_model(desk, name, now[name].model)
+                    now[name] = ask_role(desk, agents[name], replace(now[name], model=model))
+                continue
+            roles = {
+                key: row.role
+                for key, row in now.items()
+                if (row.role, row.confirmed) != (before[key].role, before[key].confirmed)
+            }
+            models = {key: row.model for key, row in now.items() if row.model != before[key].model}
+            if not roles and not models:
+                click.echo("Nothing was changed.")
+                return
+            try:
+                chosen = {key: model or None for key, model in models.items()}
+                assignments.assign(home, desk.project, roles, chosen)
+            except CcxError as exc:
+                click.echo(f"\nNot saved: {exc}\n")  # The user can fix it and save again.
+                continue
+            break
+    except click.Abort:
+        click.echo("\nNothing was changed.")
+        return
+    click.echo("Saved:")
+    for key, model in models.items():
+        uses = assignments.plain(model) if model else assignments.SESSION_MODEL
+        click.echo(f"  {key} uses {uses}, in this project")
+    for key, role in roles.items():
+        click.echo(f"  {key} has the role {role}, in {scope(agents[key])}")
+    click.echo(plugins.NEXT)
+
+
+def show_agents(desk: Desk, before: dict[str, Assigned], now: dict[str, Assigned]) -> None:
+    rows = [("", "Agent", "Role", "Model", "")]
+    for number, (name, agent) in enumerate(now.items(), 1):
+        note = "" if agent.confirmed else "  suggested"
+        if name in desk.undecided:
+            note = "  undecided"
+        elif agent != before[name]:
+            note = f"  *{note[1:]}"
+        model = assignments.plain(agent.model) or "session"
+        rows.append((str(number), name, agent.role, model, note))
+    widths = [max(len(row[column]) for row in rows) for column in range(4)]
+    click.echo(f"{desk.project.slug}  level {desk.proposal.level}\n")
+    for row in rows:
+        cells = (cell.ljust(width) for cell, width in zip(row, widths, strict=False))
+        click.echo(f"{'  '.join(cells)}{row[4]}".rstrip())
+    click.echo()
+    if now != before:
+        click.echo("* changed, but not saved yet")
+    if any(not agent.confirmed for name, agent in now.items() if name not in desk.undecided):
+        click.echo("suggested: ccx suggests this role, and you have not confirmed it yet")
+    if desk.undecided:
+        click.echo("undecided: you and the repository both have an agent with this name")
+
+
+def ask_model(desk: Desk, name: str, current: str) -> str:
+    """The name of a model, or an empty string for that of the session."""
+    options = ["session", *desk.models]
+    gone = bool(current) and current not in desk.models
+    if gone:
+        options.append(current)
+    if len(options) == 1:
+        return ""
+    click.echo(f"\nModel of {name}")
+    at = options.index(current, 1) if current else 0
+    state = "checked" if desk.problem else "available"
+    for number, option in enumerate(options):
+        note = "" if number != at else f" (now, not {state})" if gone else " (now)"
+        click.echo(f"  {number}  {assignments.plain(option)}{note}")
+    row = click.prompt("Choose", value_proc=row_of(options, 0), default=str(at))
+    return options[int(row)] if row else ""
+
+
+def ask_role(desk: Desk, agent: assignments.Agent, current: Assigned) -> Assigned:
+    names = list(desk.proposal.roles)
+    click.echo(f"\nRole of {agent.name}, in {scope(agent)}")
+    for number, role in enumerate(desk.proposal.roles.values(), 1):
+        note = " (now)" if current.confirmed else " (suggested)"
+        limits = role.describe(agent.mode, desk.proposal.limited)
+        click.echo(f"  {number}  {role.name}{note if role.name == current.role else ''}: {limits}")
+    if current.confirmed:
+        default = str(names.index(current.role) + 1)
+        row = click.prompt("Choose", value_proc=row_of(names, 1), default=default)
+    else:  # Pressing Enter must not grant anything.
+        click.echo("A number or name confirms the role. Enter leaves it open.")
+        parse = row_of(names, 1, ("",))
+        row = click.prompt("Choose", value_proc=parse, default="", show_default=False)
+    click.echo()
+    return current if row == "" else replace(current, role=names[int(row)], confirmed=True)
+
+
+def scope(agent: assignments.Agent) -> str:
+    """Where a new role of the agent applies."""
+    return "all projects" if agent.shared else "this project"
 
 
 def parse_patterns(text: str) -> tuple[str, ...]:

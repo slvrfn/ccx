@@ -705,6 +705,26 @@ def test_context_size_unattended_only_notifies(
     assert _size_commands(app) == [["check", "org/m"]]
 
 
+@pytest.mark.parametrize("default", ["org/m", ""])
+def test_context_sizes_of_agent_models(
+    settings: Settings,
+    runner: FakeRunner,
+    project: Project,
+    capsys: pytest.CaptureFixture[str],
+    default: str,
+) -> None:
+    app = _size_app(settings, runner, "missing")
+    settings.values["INFERENCE_MODEL"] = default
+    others = ["org/m", "small", "small"]
+    app.check_context_size(project, None, ask=True, others=others)
+    assert _size_commands(app) == [["check", "org/m"], ["check", "small"]]  # Each model once.
+    warnings = capsys.readouterr().err.splitlines()
+    assert ("OpenCode asks at startup" in warnings[0]) is bool(default)
+    assert "small: the server reports no" in warnings[1] and "ccx open asks" in warnings[1]
+    app.check_context_size(project, lambda size: len(size.model), ask=True, others=others)
+    assert ["set", "small", "5"] in _size_commands(app)
+
+
 def test_context_size_check_never_blocks_opening(
     settings: Settings, runner: FakeRunner, project: Project
 ) -> None:

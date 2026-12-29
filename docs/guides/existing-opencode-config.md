@@ -41,7 +41,7 @@ Neither ccx nor the container can read a linked folder outside the repository. T
 | An entry for one of your shared agents without a prompt, such as `agent.code-reviewer.model` | It changes your agent in this project. |
 | `permission` | Stricter rules apply. For looser ones, `ccx open` asks: `enforce` or `allow`. What ccx denies stays denied. |
 | `model` | Kept if the container can use it. Otherwise ccx sets `INFERENCE_MODEL`. Without that, OpenCode picks another model. |
-| `model` of an agent or command | Kept. If the container cannot use it, the command or subagent fails, and `ccx open` says so. |
+| `model` of an agent or command | Kept, unless you chose another model for the agent with `ccx agents model`. If the container cannot use it, the command or subagent fails, and `ccx open` says so. |
 | `enabled_providers`, `disabled_providers` | Fixed for the provider `ccx`, which always stays available. |
 | MCP server with the name of a context tool, such as `graphify` | `ccx open` asks. `enforce` keeps ccx's server, also if the repository switches it off. |
 | Other MCP servers | They start if their program is in the container and their hosts are in the egress policy. |

@@ -17,6 +17,8 @@ from urllib.parse import urlsplit
 
 import yaml
 
+from ccx.errors import CcxError
+from ccx.io import read_json
 from ccx.models import Catalog
 from ccx.overrides import (
     AGENT_FOLDERS,
@@ -173,14 +175,38 @@ def replaced_model(root: Path, catalog: Catalog, policy: Policy | None) -> bool:
     return not _available(default[1], catalog, policy or Policy(), hosts)
 
 
+def kept_model(root: Path, state: Path) -> str:
+    """The repository's default model if it is one of ccx's and the last open did not replace it."""
+    default = _default_model(_documents(root))
+    try:
+        last = read_json(state / "agent" / "managed" / "opencode.json")
+    except CcxError:
+        return ""  # The first open.
+    if default is None or default[1][0] != "ccx" or not isinstance(last, dict) or "model" in last:
+        return ""
+    return default[1][1]
+
+
 def default_agent(root: Path) -> str | None:
     """The agent that the repository starts with."""
     found = [document.data.get("default_agent") for document in _documents(root)]
     return next((name for name in reversed(found) if isinstance(name, str) and name), None)
 
 
+def _agent_name(document: Document) -> str:
+    """The name of the agent that a Markdown file defines."""
+    name = document.data.get("name")
+    path = PurePosixPath(document.source).with_suffix("")  # .opencode/agents/NAME
+    return name if isinstance(name, str) else "/".join(path.parts[2:])
+
+
 def _model_notes(
-    root: Path, documents: list[Document], catalog: Catalog, policy: Policy, fallback: str
+    root: Path,
+    documents: list[Document],
+    catalog: Catalog,
+    policy: Policy,
+    fallback: str,
+    replaced: Collection[str],
 ) -> Iterator[str]:
     hosts = _provider_hosts(documents)
 
@@ -197,8 +223,13 @@ def _model_notes(
         (f"{d.source} (agent {quote(name)[1:-1]})", entry.get("model"))
         for d in documents
         for name, entry in _entries(d.data, "agent", "mode", "agents")
+        if name not in replaced
     ]
-    agents += [(d.source, d.data.get("model")) for d in _headers(root, AGENT_FOLDERS)]
+    agents += [
+        (d.source, d.data.get("model"))
+        for d in _headers(root, AGENT_FOLDERS)
+        if _agent_name(d) not in replaced
+    ]
     for source, value in agents:
         if name := missing(value):
             yield f"{source}: model {name} is not available; it fails as a subagent"
@@ -311,12 +342,14 @@ def notes(
     fallback: str,
     known: Collection[str] = (),
     tools: Collection[str] = (),
+    replaced: Collection[str] = (),
 ) -> list[str]:
     """One line for each problem. fallback is ccx's default model, known the names of the
-    container's variables, and tools the context tools that the repository may switch off."""
+    container's variables, tools the context tools that the repository may switch off, and replaced
+    the agents for which the user chose another model."""
     documents = _documents(project.path)
     return [
-        *_model_notes(project.path, documents, catalog, policy, fallback),
+        *_model_notes(project.path, documents, catalog, policy, fallback, replaced),
         *_server_notes(documents, policy, tools),
         *_plugin_notes(documents, policy),
         *_variable_notes(documents, known),
@@ -331,11 +364,12 @@ def report(
     fallback: str,
     state: Path,
     tools: Collection[str],
+    replaced: Collection[str] = (),
 ) -> None:
     """Print the notes. They never stop ccx open."""
     environment = (state / "runtime.env").read_text().splitlines()
     known = {line.partition("=")[0] for line in environment}
-    lines = notes(project, policy, catalog, fallback, known, tools)
+    lines = notes(project, policy, catalog, fallback, known, tools, replaced)
     if not lines:
         return
     print("Note: parts of this repository's OpenCode config do not work with ccx:", file=sys.stderr)

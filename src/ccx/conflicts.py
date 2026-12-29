@@ -128,8 +128,19 @@ def record(choice: Choice, found: Conflicts) -> dict[str, str]:
     return {"use": choice.use, "agents": choice.agents, "conflicts": found.digest}
 
 
+def _current(home: Path, project: Project) -> tuple[Conflicts, Choice | None]:
+    found = find(home, project, inputs(home)[0]["CCX_START_AGENT"])
+    return found, remembered(ProjectStore(home).location(project), found)
+
+
 def next_setup(home: Path, project: Project) -> Setup:
     """What the next interactive session uses, unless the user chooses something else."""
-    found = find(home, project, inputs(home)[0]["CCX_START_AGENT"])
-    choice = remembered(ProjectStore(home).location(project), found) or Choice()
-    return found.setup(choice, True)
+    found, choice = _current(home, project)
+    return found.setup(choice or Choice(), True)
+
+
+def undecided(home: Path, project: Project) -> dict[str, str]:
+    """Names that can mean the user's agent or the repository's until the user chooses, each with
+    the name that both have."""
+    found, choice = _current(home, project)
+    return {} if choice else {name: old for old, new in found.renames for name in (old, new)}

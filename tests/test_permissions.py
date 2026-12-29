@@ -3,6 +3,7 @@
 import hashlib
 import json
 import random
+import re
 import subprocess
 import time
 from collections.abc import Callable
@@ -10,7 +11,7 @@ from dataclasses import replace
 from itertools import product
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import click
 import pytest
@@ -25,6 +26,7 @@ from ccx.config import LEVELS, Settings, asset_root
 from ccx.errors import CcxError
 from ccx.generated import managed_config, opencode_config
 from ccx.io import read_json, write_json
+from ccx.models import Catalog
 from ccx.overrides import RANK, Rule, decide, find, legacy_rules, matches
 from ccx.permissions import (
     BUILTIN_TEAM,
@@ -37,6 +39,7 @@ from ccx.permissions import (
     load_roles,
     permission_rules,
 )
+from ccx.plugins import NEXT
 from ccx.project import Project
 from ccx.service import Application
 from ccx.watch import is_running
@@ -226,14 +229,20 @@ def test_roles(settings: Settings, project: Project, level: str, enforce: bool) 
         assert outcome("test-writer", "edit", path) == effect
     assert outcome("test-writer", "shell", "pytest") == work
     assert outcome("general", "edit", "app.py") == work
+    for path in ("tests/a.py", "app.py"):
+        assert outcome("command-runner", "edit", path) == "deny"
+    assert outcome("command-runner", "shell", "pytest") == work
     for agent, targets in {
-        **dict.fromkeys(coordinators, {"general": work, "test-writer": work, "explore": "allow"}),
+        **dict.fromkeys(
+            coordinators, {"general": work, "command-runner": work, "explore": "allow"}
+        ),
         "build": {"general": work, "explore": "allow"},
         "plan": {"general": "deny", "explore": "allow"},
         "general": {"general": "deny", "test-writer": "deny", "code-reviewer": "allow"},
         "test-writer": {"explore": "deny"},
         "code-reviewer": {"explore": "deny"},
         "explore": {"explore": "deny"},
+        "command-runner": {"explore": "deny", "general": "deny"},
     }.items():
         for target, effect in targets.items():
             assert outcome(agent, "subagent", target) == effect, (agent, target)
@@ -456,6 +465,7 @@ def test_built_in_and_shared_agents(home: Path, project: Project) -> None:
     agents = found(home, project, setup=Setup(True))  # Before the first open: the shipped files.
     shipped = {path.stem for path in (asset_root() / "agents").glob("*.md")}
     assert {"orchestrator", "ultracode", "code-reviewer", "test-writer"} < shipped
+    assert suggest(agents["command-runner"]) == "command-runner"
     assert shipped < set(agents)
     assert agents["orchestrator"].mode == "primary" and agents["test-writer"].mode == "subagent"
     assert not any(agent.custom for agent in agents.values())
@@ -954,6 +964,39 @@ def test_missing_role_is_an_error(app: Application, project: Project) -> None:
         open_project(reopened(app), project)
 
 
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"repo_config": "both", "agent_conflicts": "ccx"},
+        {"repo_config": "both", "agent_conflicts": "repository"},
+        {"repo_config": "both", "agent_conflicts": "skip"},
+        {"repo_config": "repository"},
+        {},
+    ],
+)
+def test_missing_role_and_new_conflict(
+    app: Application, project: Project, options: dict[str, Any]
+) -> None:
+    home, state = app.settings.home, app.store.location(project)
+    write(home, "roles.yaml", "docs: {edit: ['docs/*']}")
+    write(project.path, ".opencode/agents/code-reviewer.md", "---\nmode: subagent\n---\nx")
+    open_project(app, project, repo_config="both", agent_conflicts="ccx")
+    assignments.set_role(home, project.path, "code-reviewer", "docs")
+    (home / "roles.yaml").unlink()
+    write(project.path, ".opencode/agents/test-writer.md", "---\nmode: subagent\n---\nx")
+    before = (state / assignments.RECORD).read_bytes()
+    with pytest.raises(CcxError, match="'docs' of agent code-reviewer is not defined") as error:
+        open_project(reopened(app), project, **options)
+    assert (state / assignments.RECORD).read_bytes() == before
+    assert ("remembered your choice" in str(error.value)) == bool(options)
+    if not options:  # Nobody has chosen.
+        with pytest.raises(CcxError, match="First choose which to use"):
+            assignments.set_role(home, project.path, "code-reviewer", "reviewer")
+        return
+    assignments.set_role(home, project.path, "code-reviewer", "reviewer")
+    assert "code-reviewer" in open_project(reopened(app), project)["agents"]
+
+
 def test_other_agents_have_no_level(app: Application, project: Project) -> None:
     ask = Mock()
     app.open(
@@ -1068,6 +1111,497 @@ def test_commands(home: Path, project: Project) -> None:
     ):
         code, output = run(home, "agents", *args, *where)
         assert code == 1 and problem in output
+
+
+# --- Models of agents ---
+
+
+def test_model_commands(home: Path, project: Project, listed_models: list[str]) -> None:
+    listed_models[:] = ["big", "org/small"]
+    where = ["--project", str(project.path)]
+
+    def model(*args: str) -> tuple[int, str]:
+        return run(home, "agents", "model", *args, *where)
+
+    def rows() -> dict[str, str]:
+        data = json.loads(run(home, "agents", "list", "--json", *where)[1])
+        return {row["name"]: row["model"] for row in data["agents"] if row["model"]}
+
+    code, output = model("explore")
+    assert code == 0 and "the model of the session" in output and "  org/small\n" in output
+    assert model("explore", "org/small")[0] == model("test-writer", "ccx/big")[0] == 0
+    assert rows() == {"explore": "org/small", "test-writer": "big"}
+    assert "explore uses org/small" in model("explore")[1]
+    assert "built-in  model org/small" in run(home, "agents", "list", *where)[1]
+    run(home, "agents", "set", "explore", "tester", *where)  # Keeps the models.
+    code, output = model("explore", "--reset")
+    assert code == 0 and "the model of the session" in output
+    assert rows() == {"test-writer": "big"}
+    for args, problem in (
+        (["explore", "other"], "Available:\n  big\n  org/small"),
+        (["nobody", "big"], "No agent named"),
+        (["egm-structural", "big"], "No agent named"),  # OpenCode would create it.
+    ):
+        code, output = model(*args)
+        assert code == 1 and problem in output
+    assert model("explore", "big", "--reset")[0] == 2
+    assert rows() == {"test-writer": "big"}
+
+
+def test_model_when_the_endpoint_is_down(
+    home: Path, project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    where = ["--project", str(project.path)]
+    state = home / "projects" / project.slug
+    assert run(home, "agents", "model", "explore", "listed-model", *where)[0] == 0
+    stored = {"explore": "listed-model"}
+    monkeypatch.setattr("ccx.models.fetch_models", Mock(side_effect=CcxError("No connection.")))
+    for name in ("general", "explore"):  # A model that cannot be checked is not saved.
+        code, output = run(home, "agents", "model", name, "a", *where)
+        assert code == 1 and "No connection." in output and "nothing was changed" in output
+        assert assignments.load_choices(state).models == stored
+    code, output = run(home, "agents", "model", "explore", *where)
+    assert code == 0 and "explore uses listed-model." in output and "No connection." in output
+    assert run(home, "agents", "model", "explore", "--reset", *where)[0] == 0
+    assert not assignments.load_choices(state).models
+
+
+def opened(app: Application, project: Project) -> tuple[dict[str, Any], dict[str, Any], str]:
+    """The managed settings, the offered models, and the hash that decides on new containers."""
+    managed = open_project(reopened(app), project)
+    state = app.store.location(project)
+    offered = read_json(state / "agent/opencode.json")["provider"]["ccx"]["models"]
+    return managed, offered, read_json(state / "stack.json")["hash"]
+
+
+@pytest.fixture
+def outage(monkeypatch: pytest.MonkeyPatch) -> Callable[[], Any]:
+    """A context in which the model list cannot be loaded. INFERENCE_MODEL is a."""
+    monkeypatch.setenv("INFERENCE_MODEL", "a")
+    failure = Mock(side_effect=CcxError("No connection."))
+    return lambda: patch("ccx.models.fetch_models", failure)
+
+
+def test_an_outage_keeps_the_models(
+    app: Application,
+    project: Project,
+    listed_models: list[str],
+    outage: Callable[[], Any],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    listed_models[:] = ["a", "b"]
+    assignments.set_model(app.settings.home, project.path, "explore", "b")
+    before = opened(app, project)[2]
+    capsys.readouterr()
+    with outage():
+        for _ in range(2):
+            managed, offered, during = opened(app, project)
+            assert managed["agents"]["explore"]["model"] == "ccx/b"
+            assert offered.keys() == {"a", "b"} and during == before  # A session can go on.
+    output = capsys.readouterr().err
+    assert "did not check" in output and "explore uses b" in output
+    assert opened(app, project)[2] == before
+
+
+def test_the_first_open_in_an_outage_uses_the_models(
+    app: Application, project: Project, listed_models: list[str], outage: Callable[[], Any]
+) -> None:
+    listed_models[:] = ["a", "b"]
+    assignments.set_model(app.settings.home, project.path, "explore", "b")
+    with outage():
+        managed, offered, _ = opened(app, project)
+    assert managed["agents"]["explore"]["model"] == "ccx/b" and "b" in offered
+
+
+def test_an_outage_does_not_bring_back_a_removed_model(
+    app: Application, project: Project, listed_models: list[str], outage: Callable[[], Any]
+) -> None:
+    listed_models[:] = ["a", "b"]
+    assignments.set_model(app.settings.home, project.path, "explore", "b")
+    listed_models[:] = ["a"]
+    managed, _, before = opened(app, project)
+    assert "model" not in managed["agents"]["explore"]
+    with outage():
+        managed, offered, during = opened(app, project)
+    assert "model" not in managed["agents"]["explore"] and "b" not in offered
+    assert during == before
+    listed_models[:] = ["a", "b"]  # It is back, and the user chooses it again.
+    assignments.set_model(app.settings.home, project.path, "explore", "b")
+    with outage():
+        assert opened(app, project)[0]["agents"]["explore"]["model"] == "ccx/b"
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_an_outage_keeps_the_default_model_of_a_repository(
+    app: Application,
+    project: Project,
+    listed_models: list[str],
+    outage: Callable[[], Any],
+    available: bool,
+) -> None:
+    listed_models[:] = ["a", "b"] if available else ["a"]
+    write(project.path, "opencode.json", {"model": "ccx/b"})
+    managed, _, before = opened(app, project)
+    assert managed.get("model") == (None if available else "ccx/a")
+    with outage():
+        for _ in range(2):
+            managed, offered, during = opened(app, project)
+            assert during == before and ("b" in offered) == available
+            assert managed.get("model") == (None if available else "ccx/a")
+    assert opened(app, project)[2] == before
+
+
+def test_an_outage_ignores_an_invalid_default_model(
+    app: Application, project: Project, listed_models: list[str], outage: Callable[[], Any]
+) -> None:
+    listed_models[:] = ["a"]
+    opened(app, project)
+    write(project.path, "opencode.json", {"model": "ccx/{env:HOME}"})
+    with outage():
+        managed, offered, _ = opened(app, project)
+    assert offered.keys() == {"a"} and "model" not in managed
+
+
+def test_models_are_for_one_project(
+    app: Application, project: Project, tmp_path: Path, listed_models: list[str]
+) -> None:
+    listed_models[:] = ["a", "b"]
+    home = app.settings.home
+    assignments.set_model(home, project.path, "code-reviewer", "b")
+    assignments.set_model(home, project.path, "build", "b")
+    files = open_project(app, project)
+    # "build" has a role without limits for its edits, but both entries belong together.
+    assert files["agents"]["build"]["model"] == files["agents"]["code-reviewer"]["model"] == "ccx/b"
+    assert files["agents"]["code-reviewer"]["permissions"]
+    assert "model" not in files["agents"]["test-writer"]
+    (tmp_path / "other").mkdir()
+    other = open_project(reopened(app), Project.from_path(tmp_path / "other"))
+    assert not any("model" in agent for agent in other["agents"].values())
+
+
+def test_an_agent_without_limits_can_have_a_model(settings: Settings) -> None:
+    team = Team((Member("x", ROLES["implementer"], model="a"), Member("y", ROLES["implementer"])))
+    full = with_level(settings, "open", CCX_AGENT_DELEGATION="full")
+    assert managed_config(full, team=team)["agents"] == {"x": {"model": "ccx/a"}}
+
+
+def test_a_model_that_is_gone_is_left_out(
+    app: Application,
+    project: Project,
+    listed_models: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    listed_models[:] = ["a", "b"]
+    for agent, model in (("explore", "a"), ("general", "b")):
+        assignments.set_model(app.settings.home, project.path, agent, model)
+    listed_models[:] = ["a"]
+    files = open_project(app, project)
+    assert files["agents"]["explore"]["model"] == "ccx/a"
+    assert "model" not in files["agents"]["general"]
+    assert 'the model "b" of agent general is not available' in capsys.readouterr().err
+    listed_models[:] = ["a", "b"]  # The choice is kept.
+    assert open_project(reopened(app), project)["agents"]["general"]["model"] == "ccx/b"
+
+
+SUBAGENT = "---\nmode: subagent\n---\nx"
+
+
+def models_of(app: Application, project: Project, name: str, **options: Any) -> list[str | None]:
+    """The models of the agent with the original name and of the renamed one."""
+    agents = open_project(reopened(app), project, **options)["agents"]
+    return [agents.get(name, {}).get("model") for name in (name, f"ccx-{name}")]
+
+
+# ccx ships the first one. The second one is also built into OpenCode.
+@pytest.mark.parametrize("name", ["code-reviewer", "general"])
+@pytest.mark.parametrize("calls", ["ccx", "repository"])
+def test_agents_with_the_same_name_have_their_own_models(
+    app: Application, project: Project, listed_models: list[str], calls: str, name: str
+) -> None:
+    home, listed_models[:], renamed = app.settings.home, ["a", "b", "c"], f"ccx-{name}"
+    if name == "general":
+        write(home, "agents/general.md", SUBAGENT)
+
+    def choose(name: str, model: str | None) -> None:
+        assignments.set_model(home, project.path, name, model)
+
+    choose(name, "b")
+    assert models_of(app, project, name) == ["ccx/b", None]
+    theirs = write(project.path, f".opencode/agents/{name}.md", SUBAGENT)
+    options: dict[str, Any] = {"repo_config": "both", "agent_conflicts": calls}
+    assert models_of(app, project, name, **options) == [None, "ccx/b"]  # It follows the agent.
+    choose(name, "a")
+    assert models_of(app, project, name) == ["ccx/a", "ccx/b"]
+    choose(renamed, "c")
+    assert models_of(app, project, name) == ["ccx/a", "ccx/c"]
+    listing = assignments.listing(home, project.path)["agents"]
+    chosen = {row["name"]: row["model"] for row in listing if row["model"]}
+    assert chosen == {name: "a", renamed: "c"}
+    assert f"{renamed} uses c." in assignments.show_model(home, project.path, renamed)
+    choose(name, None)
+    assert models_of(app, project, name) == [None, "ccx/c"]
+    choose(name, "a")
+    choose(renamed, None)
+    assert models_of(app, project, name) == ["ccx/a", None]
+    choose(renamed, "c")
+    theirs.unlink()
+    assert models_of(app, project, name) == ["ccx/c", None]
+
+
+@pytest.mark.parametrize("name", ["code-reviewer", "general"])
+def test_a_model_does_not_reach_the_agent_of_the_repository(
+    app: Application, project: Project, listed_models: list[str], name: str
+) -> None:
+    listed_models[:] = ["a", "b"]
+    write(app.settings.home, "agents/general.md", SUBAGENT)
+    assignments.set_model(app.settings.home, project.path, name, "b")
+    theirs = write(project.path, f".opencode/agents/{name}.md", SUBAGENT)
+    options: dict[str, Any] = {"repo_config": "both", "agent_conflicts": "skip"}
+    assert models_of(app, project, name, **options) == [None, None]
+    theirs.unlink()
+    assert models_of(app, project, name) == ["ccx/b", None]
+
+
+@pytest.mark.parametrize("name", ["general", "explore", "build", "plan", "egm"])
+def test_a_model_does_not_reach_a_replaced_built_in_agent(
+    app: Application, project: Project, listed_models: list[str], name: str
+) -> None:
+    listed_models[:] = ["a", "b"]
+    assignments.set_model(app.settings.home, project.path, name, "b")
+    theirs = write(project.path, f".opencode/agents/{name}.md", SUBAGENT)
+    assert models_of(app, project, name) == [None, None]
+    assignments.set_model(app.settings.home, project.path, name, "a")
+    assert models_of(app, project, name) == ["ccx/a", None]
+    theirs.unlink()
+    assert models_of(app, project, name) == ["ccx/b", None]
+
+
+def test_undecided_conflicts_stop_the_commands(
+    app: Application, project: Project, listed_models: list[str]
+) -> None:
+    home, listed_models[:] = app.settings.home, ["a", "b"]
+    where = ["--project", str(project.path)]
+    records = (
+        home / "projects" / project.slug / assignments.RECORD,
+        home / assignments.SHARED_RECORD,
+    )
+    assert run(home, "agents", "model", "code-reviewer", "b", *where)[0] == 0
+    assert run(home, "agents", "set", "code-reviewer", "tester", *where)[0] == 0
+    before = [record.read_bytes() for record in records]
+    write(project.path, ".opencode/agents/code-reviewer.md", SUBAGENT)
+
+    def all_refused() -> bool:
+        for name in ("code-reviewer", "ccx-code-reviewer"):
+            for args in (
+                ["set", name, "reviewer"],
+                *(["model", name, *x] for x in (["a"], ["--reset"], [])),
+            ):
+                code, output = run(home, "agents", *args, *where)
+                assert code == 1 and "nothing was changed" in output, args
+                assert "ccx open" in output and "--agent-conflicts" in output
+        return True
+
+    assert all_refused() and [record.read_bytes() for record in records] == before
+    assert run(home, "agents", "model", "explore", "a", *where)[0] == 0
+    assert run(home, "agents", "set", "explore", "reviewer", *where)[0] == 0
+
+    open_project(reopened(app), project, repo_config="both", agent_conflicts="ccx")
+    code, output = run(home, "agents", "model", "ccx-code-reviewer", *where)
+    assert code == 0 and "ccx-code-reviewer uses b." in output
+    for name in ("code-reviewer", "ccx-code-reviewer"):
+        assert run(home, "agents", "set", name, "reviewer", *where)[0] == 0
+        assert run(home, "agents", "model", name, "a", *where)[0] == 0
+
+    write(project.path, ".opencode/agents/test-writer.md", SUBAGENT)  # Not the same conflicts.
+    assert all_refused()
+
+
+def wizard(home: Path, project: Project, *lines: str) -> str:
+    """The output of ccx agents for these answers. Without save or cancel, the input ends early."""
+    args = ["--home", str(home), "agents", "--project", str(project.path)]
+    with patch("ccx.cli.has_terminal", return_value=True):
+        result = CliRunner().invoke(cli, args, input="".join(f"{line}\n" for line in lines))
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+def files_of(home: Path) -> dict[Path, bytes]:
+    return {path: path.read_bytes() for path in home.rglob("*.json")}
+
+
+def test_wizard(app: Application, project: Project, listed_models: list[str]) -> None:
+    home, listed_models[:] = app.settings.home, ["a", "org/b", "c"]
+    state = home / "projects" / project.slug
+    number = 1 + [row["name"] for row in assignments.listing(home, project.path)["agents"]].index(
+        "general"
+    )
+    explore = ["explore", "org/b", ""]
+    general = [str(number), "1", "reviewer"]
+    output = wizard(home, project, *explore, *general, "code-reviewer", "", "tester", "save")
+    assert "Models: a  org/b  c" in output
+    assert "Role of general, in this project" in output
+    assert "Role of code-reviewer, in all projects" in output
+    saved = output.partition("Saved:")[2]
+    assert "explore uses org/b, in this project" in saved and "explore has" not in saved
+    assert (
+        "general uses a, in this project" in saved
+        and "general has the role reviewer, in this" in saved
+    )
+    assert "code-reviewer has the role tester, in all projects" in saved and NEXT in saved
+    choices = assignments.load_choices(state)
+    assert choices.models == {"explore": "org/b", "general": "a"}
+    assert {name: role for name, (role, _) in choices.roles.items()} == {"general": "reviewer"}
+    assert read_json(home / assignments.SHARED_RECORD)["code-reviewer"]["role"] == "tester"
+    agents = open_project(app, project)["agents"]
+    assert agents["explore"]["model"] == "ccx/org/b" and agents["general"]["model"] == "ccx/a"
+    output = wizard(
+        home, project, "explore", "c", "", "explore", "session", "", "general", "", "", "save"
+    )
+    assert "2  org/b (now)" in output
+    assert assignments.load_choices(state).models == {"general": "a"}
+
+
+def test_wizard_writes_nothing_before_save(
+    home: Path, project: Project, listed_models: list[str]
+) -> None:
+    listed_models[:] = ["a", "b"]
+    assignments.set_model(home, project.path, "explore", "a")
+    before, change = files_of(home), ["explore", "b", "tester"]
+    for end in (["cancel"], [], ["general"], ["explore", "a", "reviewer", "save"], ["1", "", ""]):
+        output = wizard(home, project, *change, *end)
+        assert "* changed, but not saved yet" in output and "Nothing was changed." in output
+        assert files_of(home) == before
+    assert "* changed" not in wizard(home, project, "explore", "", "", "save")
+    output = wizard(
+        home, project, "0", "99", "-1", "x", "explore", "9", "\u00b2", "b", "0", "2", "cancel"
+    )
+    assert output.count("Error: Enter a number or a name") == 7
+    assert files_of(home) == before
+
+
+def test_wizard_model_names(home: Path, project: Project, listed_models: list[str]) -> None:
+    # Two names that OpenCode cannot use, one like the entry for no model, and one to escape.
+    listed_models[:] = ["x\x1b[2J", "bad#x", "session", "mod\u00e8le"]
+    answers = ["explore", "1", "", "general", "mod\u00e8le", "", "save"]
+    output = wizard(home, project, *answers)
+    assert "Models: session  mod\\u00e8le\n" in output and "bad#x" not in output
+    models = assignments.load_choices(home / "projects" / project.slug).models
+    assert models == {"explore": "session", "general": "mod\u00e8le"}
+
+
+def test_wizard_without_a_model_list(
+    home: Path, project: Project, listed_models: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listed_models[:] = ["a"]
+    assignments.set_model(home, project.path, "explore", "a")
+    state = home / "projects" / project.slug
+    monkeypatch.setattr("ccx.models.fetch_models", Mock(side_effect=CcxError("No connection.")))
+    output = wizard(home, project, "explore", "", "tester", "general", "tester", "save")
+    assert "No connection. So you can change roles now" in output
+    assert "1  a (now, not checked)" in output and "Model of general" not in output
+    choices = assignments.load_choices(state)
+    assert choices.models == {"explore": "a"} and choices.roles.keys() == {"explore", "general"}
+    wizard(home, project, "explore", "session", "", "save")
+    assert not assignments.load_choices(state).models
+    monkeypatch.setattr("ccx.models.fetch_models", lambda settings: Catalog())
+    assert "lists no chat models. So you" in wizard(home, project, "cancel")
+
+
+def test_wizard_with_a_model_that_is_gone(
+    home: Path, project: Project, listed_models: list[str]
+) -> None:
+    listed_models[:] = ["a", "b"]
+    assignments.set_model(home, project.path, "explore", "b")
+    del listed_models[1]
+    output = wizard(home, project, "explore", "", "tester", "save")
+    assert "2  b (now, not available)" in output
+    assert assignments.load_choices(home / "projects" / project.slug).models == {"explore": "b"}
+
+
+def test_wizard_with_an_undecided_conflict(
+    home: Path, project: Project, listed_models: list[str]
+) -> None:
+    listed_models[:] = ["a"]
+    write(project.path, ".opencode/agents/code-reviewer.md", SUBAGENT)
+    output = wizard(home, project, "code-reviewer", "explore", "a", "", "save")
+    assert re.search(r"code-reviewer +reviewer +session +undecided", output)
+    assert "First choose which to use" in output and "Model of code-reviewer" not in output
+    choices = assignments.load_choices(home / "projects" / project.slug)
+    assert choices.models == {"explore": "a"} and not choices.roles
+
+
+@pytest.mark.parametrize("answer", ["number", "name", "other", ""])
+def test_wizard_confirms_a_suggested_role_only_if_typed(
+    app: Application,
+    project: Project,
+    listed_models: list[str],
+    capsys: pytest.CaptureFixture[str],
+    answer: str,
+) -> None:
+    listed_models[:] = ["a"]
+    home = app.settings.home
+    write(project.path, ".opencode/agents/db.md", SUBAGENT)
+    data = assignments.listing(home, project.path)
+    suggested = next(row["role"] for row in data["agents"] if row["name"] == "db")
+    number = str(1 + list(data["roles"]).index(suggested))
+    typed = {"number": number, "name": suggested, "other": "tester", "": ""}[answer]
+    output = wizard(home, project, "db", "a", typed, "save")
+    assert re.search(rf"db +{suggested} +session +suggested", output)
+    assert f"{suggested} (suggested)" in output and "Enter leaves it open" in output
+    role = "tester" if answer == "other" else suggested
+    assert (f"db has the role {role}, in this project" in output) == bool(answer)
+    files = open_project(reopened(app), project)
+    assert files["agents"]["db"]["model"] == "ccx/a"
+    assert ("db as" in capsys.readouterr().err) == (not answer)
+    # A confirmed one is like every other agent.
+    output = wizard(home, project, "db", "", "", "save")
+    assert ("suggested" in output) == (not answer) and "Nothing was changed." in output
+
+
+def test_wizard_keeps_the_answers_if_it_cannot_save(
+    home: Path, project: Project, listed_models: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listed_models[:] = ["a"]
+    running = Mock(side_effect=[True, False])
+    monkeypatch.setattr("ccx.plugins.is_running", running)
+    output = wizard(home, project, "explore", "a", "", "save", "save")
+    assert "Not saved: Stop the watcher" in output and "explore uses a" in output
+    assert assignments.load_choices(home / "projects" / project.slug).models == {"explore": "a"}
+
+
+def test_wizard_needs_a_terminal(home: Path, project: Project) -> None:
+    code, output = run(home, "agents", "--project", str(project.path))
+    assert code == 2 and "Usage:" in output and "customize" in output
+    code, output = run(home, "agents", "--project", str(project.path), "list")
+    assert code == 2 and "Put --project after the command." in output
+
+
+def test_a_custom_role_can_be_called_runner(home: Path, project: Project) -> None:
+    write(home, "roles.yaml", "runner: {shell: level, edit: ['out/*']}")
+    where = ["--project", str(project.path)]
+    assert run(home, "agents", "set", "explore", "runner", *where)[0] == 0
+    code, output = run(home, "agents", "list", *where)
+    assert code == 0 and "out/*" in output
+
+
+def test_a_model_stays_if_the_repository_changes_the_agent(
+    app: Application, project: Project, listed_models: list[str]
+) -> None:
+    listed_models[:] = ["a", "b"]
+    for name in ("code-reviewer", "general", "egm"):
+        assignments.set_model(app.settings.home, project.path, name, "b")
+    changes = {"steps": 5, "description": "x", "model": "ccx/a"}  # Still the same agents.
+    config = {"agent": dict.fromkeys(("code-reviewer", "general", "egm"), changes)}
+    write(project.path, "opencode.json", config)
+    agents = open_project(app, project)["agents"]
+    assert all(agents[name]["model"] == "ccx/b" for name in config["agent"])
+
+
+@pytest.mark.parametrize("models", [None, [], "x", {"general": 1, "explore": "{env:X}"}])
+def test_damaged_models_are_ignored(home: Path, models: Any) -> None:
+    write_json(home / assignments.RECORD, {"level": "open", "models": models})
+    choices = assignments.load_choices(home)
+    assert choices.level == "open" and not choices.models
 
 
 def test_list_escapes_file_names(home: Path, project: Project) -> None:

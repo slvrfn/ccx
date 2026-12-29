@@ -234,6 +234,7 @@ ROLES = {
         Role("tester", edit="tests", shell="level", start="read-only"),
         Role("implementer", edit=True, shell="level", start="any"),
         Role("designer", edit=egm.FILES, start="any"),
+        Role("command-runner", shell="level"),
     )
 }
 # Agents that ccx ships, and OpenCode's built-in ones.
@@ -245,6 +246,7 @@ AGENT_ROLES = {
     egm.AGENT: "designer",
     "code-reviewer": "reviewer",
     "test-writer": "tester",
+    "command-runner": "command-runner",
     "build": "implementer",
     "general": "implementer",
     "plan": "reviewer",
@@ -313,12 +315,13 @@ def _role(path: Path, name: Any, limits: Any) -> Role:
 
 @dataclass(frozen=True)
 class Member:
-    """An agent with its role, and the rules that it brings itself."""
+    """An agent with its role, the rules that it brings itself, and the user's model for it."""
 
     name: str
     role: Role
     mode: str = "primary"
     rules: tuple[Rule, ...] = ()
+    model: str = ""  # Without one, a subagent uses the model of the session that starts it.
 
 
 @dataclass(frozen=True)
@@ -333,6 +336,10 @@ class Team:
     def readers(self) -> tuple[str, ...]:
         """Agents that cannot change anything. OpenCode never starts a primary agent."""
         return tuple(m.name for m in self.members if m.role.read_only and m.mode != "primary")
+
+    @property
+    def models(self) -> dict[str, str]:
+        return {member.name: member.model for member in self.members if member.model}
 
     def rules(self, level: str, limited: bool = True) -> dict[str, list[Rule]]:
         """What each agent's role adds to the level's rules."""

@@ -4,7 +4,7 @@ import json
 import sys
 import traceback
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -220,13 +220,28 @@ class Application:
         chosen: dict[str, str] = {}
         setup, start = Setup(), self.settings.get("CCX_START_AGENT")
         config: Choice | None = None
+        answered = False  # Whether the user could choose config in this run.
         # Another terminal may have a session with these agents. Keep them and their rules.
         shared_agents = shared_agents or self._shared_agents(project).is_symlink()
         if agent is None or isinstance(agent, OpenCode):
             found = conflicts.find(self.settings.home, project, start)
             config = self.check_conflicts(state, found, repo_config, agent_conflicts, on_conflicts)
             setup = found.setup(config, shared_agents)
-            proposal = self.check_permissions(project, state, permissions, setup, on_permissions)
+            answered = bool(on_conflicts is not None or repo_config or agent_conflicts)
+            try:
+                proposal = self.check_permissions(
+                    project, state, permissions, setup, on_permissions
+                )
+            except assignments.UndefinedRole as exc:
+                # ccx agents set, which the message names, needs the answer about a conflict.
+                if not (answered and found.lines):
+                    raise
+                self.store.directory(project)
+                with FileLock(state / "operation.lock", timeout=30):
+                    self._remember_config(state, config, found)
+                raise CcxError(
+                    f"{exc} ccx remembered your choice about the repository's OpenCode config."
+                ) from None
             chosen[assignments.LEVEL] = proposal.level
             if agent_scripts is not None:
                 chosen["CCX_AGENT_SCRIPTS"] = str(agent_scripts).lower()
@@ -266,9 +281,8 @@ class Application:
                 assignments.remember(self.settings.home, state, proposal, confirmed)
             if choice:
                 write_json(state / overrides.RECORD, choice)
-            if config is not None:
-                if on_conflicts is not None or repo_config or agent_conflicts:
-                    self._remember_config(state, config, found)
+            if config is not None and answered:
+                self._remember_config(state, config, found)
             unlink_shared_agents(self.settings, project, state)
             # An invalid overlay stops here, before any container changes.
             policy = policies.load(self.settings, project.slug, project.semantic_enabled)
@@ -283,6 +297,12 @@ class Application:
                     "GRAPHIFY_SEMANTIC_EXTRACTION needs one model, and the inference endpoint "
                     "lists several. Set INFERENCE_MODEL."
                 )
+            default = ""
+            if proposal is not None and setup.repository:
+                default = compatibility.kept_model(project.path, state)
+            team, catalog, notes = assignments.available(state, team, catalog, default)
+            for note in notes:
+                print(note, file=sys.stderr)
             write_project_files(
                 self.settings,
                 project,
@@ -305,6 +325,7 @@ class Application:
                     self.settings.get("INFERENCE_MODEL"),
                     state,
                     [tool for tool in TOOL_CHOICES[project.tools] if tool not in posing],
+                    team.models,
                 )
             for note in agent_files.write(self.settings.home, project, setup):
                 print(note, file=sys.stderr)
@@ -347,6 +368,7 @@ class Application:
                     on_output_limit,
                     ask=catalog.bifrost,
                     was_running=was_running,
+                    others=team.models.values(),
                 )
             self.refresh_on_open(project, on_embedding_change, was_running=was_running)
         return project
@@ -639,14 +661,28 @@ class Application:
         *,
         ask: bool,
         was_running: bool = False,
+        others: Iterable[str] = (),
     ) -> None:
-        """Compare the default model's stored context size with the server.
+        """Compare the stored context sizes of the default model and others with the server.
 
         With ask, also ask for limits that neither side knows. OpenCode runs the same check at
-        startup and for every other selected model.
+        startup and for every other selected model, but not for the models of agents. others are
+        those.
         """
-        model = self.settings.get("INFERENCE_MODEL")
-        result = self._limits(project, model) if model else None
+        default = self.settings.get("INFERENCE_MODEL")
+        for model in dict.fromkeys([*([default] if default else []), *others]):
+            self._check_model_size(project, model, decide, decide_output, ask, was_running)
+
+    def _check_model_size(
+        self,
+        project: Project,
+        model: str,
+        decide: Callable[[ContextSize], int | None] | None,
+        decide_output: Callable[[OutputLimit], int | None] | None,
+        ask: bool,
+        was_running: bool,
+    ) -> None:
+        result = self._limits(project, model)
         if result is None:
             return
         state, size = result["state"], ContextSize(model, result["stored"], result["server"])
@@ -664,7 +700,9 @@ class Application:
                     if state == "mismatch"
                     else "the server reports no context size, and none is stored"
                 )
-                print(f"Warning: {model}: {detail}. OpenCode asks at startup.", file=sys.stderr)
+                default = model == self.settings.get("INFERENCE_MODEL")
+                later = "OpenCode asks at startup" if default else "ccx open asks in a terminal"
+                print(f"Warning: {model}: {detail}. {later}.", file=sys.stderr)
                 return
             chosen = self._decided(project, decide(size), was_running)
             args = [str(chosen)] + ([str(size.server)] if size.server else [])

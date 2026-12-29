@@ -181,8 +181,10 @@ requirements, especially for watcher startup and destructive operations.
 | `ccx plugin list` | List CCX-managed OpenCode plugins | `--project`, `--json` |
 | `ccx plugin add FILE` | Import a reviewed standalone `.js` plugin for the next open | `--project`, `--replace` |
 | `ccx plugin remove NAME` | Remove an imported plugin | `--project` |
-| `ccx agents list` | Show the permission level, each agent's role, and the test files | `--project`, `--json` |
+| `ccx agents` | Choose a model and a role for each OpenCode agent from lists | `--project` |
+| `ccx agents list` | Show the permission level, each agent's role and own model, and the test files | `--project`, `--json` |
 | `ccx agents set NAME ROLE` | Give an OpenCode agent a role | `--project` |
+| `ccx agents model NAME [MODEL]` | Give an OpenCode agent its own model in a project, or show the available models | `--reset`, `--project` |
 | `ccx agents customize NAME` | Give a project its own copy of a shared agent | `--project` |
 | `ccx agents tests PATTERN...` | Set the files that testers may edit | `--project` |
 | `ccx platform up` | Start shared services and wait for health checks | `--ui` |
@@ -604,6 +606,7 @@ because OpenCode would save it for every file.
 | `tester` | Test files | By level | Read-only ones | `test-writer` |
 | `implementer` | By level | By level | Any | `build`, `general` |
 | `designer` | `docs/designs/`, `.egm/` | Read-only | Any; `egm` only its own reviewers | `egm` |
+| `command-runner` | None | By level | None | `command-runner` |
 
 - **Read-only shell:** `git status`, `diff`, `log`, `show`, `blame`, `ls-files`, `rev-parse`,
   `merge-base` and `branch --show-current`, and `ls`, `pwd`, `cat`, `head`, `tail`, `wc` and
@@ -616,6 +619,7 @@ because OpenCode would save it for every file.
 - **Plan:** OpenCode's `plan` agent can still write its own plans, outside the repository.
 
 ```bash
+ccx agents                                # Choose models and roles from lists
 ccx agents list                           # Level, agents, roles, and test files
 ccx agents set db-expert reviewer         # Give an agent another role
 ccx agents tests "tests/*" "*.spec.ts"    # Choose the files that testers may edit
@@ -626,8 +630,15 @@ pattern, `*` also matches subfolders. The role of an agent in your ccx home appl
 projects. The role of a repository's agent, or of one that the repository changes, applies only to
 that project.
 
+ccx suggests a role for an agent that it does not know. `ccx agents` marks it as `suggested`. To confirm it,
+choose the agent and enter the number or name of the role; Enter alone leaves it open.
+
+If you and the repository both have an agent with the same name, these commands
+change nothing for it until you
+[choose which to use](#conflicts-with-the-repositorys-opencode-config).
+
 Define your own roles in `~/.code-context-cli/roles.yaml`. A key that you leave out gets the
-strictest value:
+strictest value. The names of the roles above are taken:
 
 ```yaml
 docs-writer:
@@ -640,6 +651,45 @@ OpenCode starts with the `orchestrator` agent, which plans and delegates but doe
 `CCX_START_AGENT=build` to start with OpenCode's standard agent. If a repository
 has its own `default_agent`, ccx [asks which to use](#conflicts-with-the-repositorys-opencode-config).
 
+#### Models of agents
+
+Every agent uses the model that you choose for the session, with `INFERENCE_MODEL` or `/models`, unless
+its file names another. This includes the agents that `orchestrator` starts. To give agents their own
+models, run `ccx agents` in the repository. It shows the available models and all agents:
+
+1. Choose an agent, by number or name.
+2. Choose its model and its role. Enter keeps the current one.
+3. Repeat this for other agents, then enter `save`. Before that, nothing is written. `cancel` or Ctrl+C
+   changes nothing.
+
+For scripts, or for a single change, there are commands without questions:
+
+```bash
+ccx agents model code-reviewer               # Show its model, and those of the endpoint
+ccx agents model code-reviewer MODEL         # Use another one, with its name from that list
+ccx agents model code-reviewer --reset       # Use the model of the session again
+```
+
+A typical choice is a strong model for `general` and `code-reviewer`, and a small, fast one for `explore`
+and `command-runner`, which only runs builds, tests and linters.
+
+- **Scope:** the choice applies to one project, also for your shared agents, from the next `ccx open`.
+  Exit the agent and stop the watcher first.
+- **Precedence:** it replaces a `model` in the agent's file and in the repository's OpenCode config. In the
+  chat, you can still choose another model for an agent that you talk to, and ask for one for a subagent.
+- **Agents with the same name:** your choice follows your own agent, also if ccx renames it because the
+  repository [has one with that name](#conflicts-with-the-repositorys-opencode-config). The repository's
+  agent has its own choice, and starts without one. This also holds if a repository replaces a built-in
+  agent such as `general`. If it only changes some settings of the agent, your choice stays.
+- **The endpoint must list the model.** Without a model list, you cannot choose a model, only go back to that
+  of the session.
+- **If the endpoint no longer lists the model,** `ccx open` prints a note and does not use your choice in that
+  session, so that the agent does not fail. ccx keeps the choice for when the model is back. Both changes recreate
+  the containers, which ends a session in another terminal.
+- **If the list cannot be loaded at `ccx open`,** for example in an outage, and `INFERENCE_MODEL` is set, ccx uses
+  your choices without checking them, and says so. A running session goes on.
+- **Not for EGM's reviewers.** They use the model of the session with `egm`, which can have its own.
+
 #### What these rules do not do
 
 They keep a helpful agent on track. They are not a security boundary; the container and the egress
@@ -647,7 +697,7 @@ policy provide the isolation.
 
 - Shell rules compare text, so an unusual spelling avoids them. OpenCode does not check `export`,
   so a variable such as `GIT_EXTERNAL_DIFF` can make an allowed command run another program. A
-  tester or implementer can also write any file through the shell.
+  tester, command-runner or implementer can also write any file through the shell.
 - Roles limit edits, shell commands, and starting agents, but not the tools of other MCP servers.
 - A plugin in the repository can answer OpenCode's questions, unless you choose `enforce` below.
   It cannot allow what is denied.
@@ -762,9 +812,9 @@ See [OpenCode plugins](guides/opencode-plugins.md) for the full walkthrough.
 
 ## Shared OpenCode agents
 
-`ccx init` installs five OpenCode agent definitions in `agents/` under the
+`ccx init` installs six OpenCode agent definitions in `agents/` under the
 application home: `orchestrator`, `design-orchestrator`, and `ultracode` (primary), `code-reviewer`,
-and `test-writer` (subagents). `orchestrator` plans a change with you in chat and delegates it;
+`test-writer`, and `command-runner` (subagents). `orchestrator` plans a change with you in chat and delegates it;
 `design-orchestrator` delegates a finished design document; `ultracode` runs many agents that check
 each other, and works best with [`--agent-scripts`](#scripts-that-start-agents). You can edit them or add your own `*.md` files there. What they may do comes from
 the project's level and their role; see [Agent permissions](#agent-permissions).
@@ -1272,7 +1322,7 @@ that does not report image support gets text only.
 
 ccx stores the context size of each model that you use, separately for each project, and
 compares it with the size that the inference server reports. It checks the default model
-at `ccx open`, and OpenCode checks the selected model at startup and when you switch models.
+and [those of agents](#models-of-agents) at `ccx open`, and OpenCode checks the selected model at startup and when you switch models.
 
 | Server reports | Stored | Result |
 | --- | --- | --- |
@@ -1577,7 +1627,7 @@ most often inspect. Replace the home path if using `CCX_HOME` or `--home`.
     credentials.json           Project Milvus user and password; mode 0600
     stack.json                 Content hash for container stack reuse
     generated.json             Which ccx build generated the project
-    permissions.json           Permission level, agent roles, and test files you confirmed
+    permissions.json           Permission level, agent roles, agent models, and test files
     repo-config.json           Your choice between the repository's OpenCode config and ccx's
     repo-permissions.json      Your choice about the repository's looser rules and its MCP servers
     index-dropped.json         Only while the deletion of an index is not finished
