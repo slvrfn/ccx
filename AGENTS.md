@@ -58,7 +58,7 @@ The default pytest suite does not require Docker or model services.
   `agents.py`, `agent_files.py`, `generated.py`, `policy.py`, `render.py`, `provision.py`,
   `plugins.py`, `inspection.py`, `dependencies.py`, `updates.py`, `overrides.py`,
   `compatibility.py`, `conflicts.py`, `permissions.py`, `assignments.py`, `egm.py`,
-  `openchamber.py`, `__main__.py`, and `assets/` with Docker/Compose, proxy, gateway, policy, and agent templates,
+  `openchamber.py`, `tui.py`, `__main__.py`, and `assets/` with Docker/Compose, proxy, gateway, policy, and agent templates,
   dependency locks, OpenChamber's lock and relay, and the EGM bundle), `scripts/`, `docs/`.
 - Tests check documentation: `tests/test_guides.py` runs the `ccx` commands and
   resolves the links in `docs/guides/`.

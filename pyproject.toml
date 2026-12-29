@@ -17,6 +17,7 @@ dependencies = [
   "grpcio>=1.84.0",
   "mcp>=1.26,<2",
   "openai>=3.36.0",
+  "prompt_toolkit>=3.0.52,<4",
   "pymilvus>=2.5.18",
   "python-dotenv>=1.0,<2",
   "PyYAML>=6,<7",

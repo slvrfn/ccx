@@ -619,7 +619,7 @@ def test_cli_never_prompts_unattended(
 ) -> None:
     result, decisions, _ = _open_with_change(settings, project, args, terminal=terminal)
     assert decisions == ["none"]
-    assert "Choose" not in result.output
+    assert "(rebuild, skip, cancel)" not in result.output
 
 
 @pytest.mark.parametrize("args,terminal", [([], True), (["--no-interactive"], False)])
@@ -630,7 +630,7 @@ def test_cli_reindex_on_change_does_not_ask(
         settings, project, [*args, "--reindex-on-change"], terminal=terminal
     )
     assert decisions == ["rebuild"]
-    assert "Choose" not in result.output
+    assert "(rebuild, skip, cancel)" not in result.output
 
 
 @pytest.mark.parametrize("answer,starts", [("rebuild", True), ("skip", False)])

@@ -8,12 +8,21 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from functools import wraps
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, cast
 
 import click
 from click.core import ParameterSource
 
-from ccx import __version__, agent_files, assignments, dependencies, openchamber, plugins, watch
+from ccx import (
+    __version__,
+    agent_files,
+    assignments,
+    dependencies,
+    openchamber,
+    plugins,
+    tui,
+    watch,
+)
 from ccx import policy as policies
 from ccx.agents import agent_names, get_agent
 from ccx.assignments import Desk, Proposal
@@ -40,6 +49,7 @@ from ccx.service import (
     Removal,
     RemovalDecision,
 )
+from ccx.tui import Option
 from ccx.updates import Updates
 
 
@@ -324,20 +334,24 @@ def has_terminal() -> bool:
     return sys.stdin.isatty()
 
 
+CANCEL = Option("cancel", "Stop without a change")
+
+
 def ask_tools() -> str | None:
     click.echo(
-        "Which context tools should this project include?\n"
-        "  both            Semantic search and a code graph\n"
-        "  claude-context  Semantic search. Needs an embedding endpoint, and starts Milvus\n"
-        "  graphify        A graph of the code's structure and dependencies\n"
-        "  none            Neither, only the isolated environment\n"
-        "  cancel          Stop without a change\n"
-        "The isolation and permissions are the same for all of them. To change this later, use "
-        "ccx open --tools."
+        "Which context tools should this project include? The isolation and permissions are the\n"
+        "same for all of them. To change this later, use ccx open --tools."
     )
+    options = [
+        Option("both", "Semantic search and a code graph"),
+        Option("claude-context", "Semantic search. Needs an embedding endpoint, and starts Milvus"),
+        Option("graphify", "A graph of the code's structure and dependencies"),
+        Option("none", "Neither, only the isolated environment"),
+        CANCEL,
+    ]
     try:
         # No default: the choice decides what is installed and started.
-        answer: str = click.prompt("Choose", type=click.Choice([*TOOL_CHOICES, "cancel"]))
+        answer = tui.choose("Context tools", options)
     except click.Abort:
         click.echo()
         return None
@@ -346,47 +360,43 @@ def ask_tools() -> str | None:
 
 def ask_remove_tools(removal: Removal) -> RemovalDecision:
     rows = "\n".join(f"  {tool}: {data}" for tool, data in removal.data.items())
-    click.echo(
-        f"This open removes tools from the project. They leave data behind:\n{rows}\n"
-        "  keep    Keep the data, in case you add the tool again\n"
-        "  delete  Delete the data. This cannot be undone; a later open can index again\n"
-        "  cancel  Stop without a change"
-    )
+    click.echo(f"This open removes tools from the project. They leave data behind:\n{rows}")
+    options = [
+        Option("keep", "Keep the data, in case you add the tool again"),
+        Option("delete", "Delete the data. This cannot be undone; a later open can index again"),
+        CANCEL,
+    ]
     try:
         # No default: pressing Enter must not delete anything.
-        answer: RemovalDecision = click.prompt(
-            "Choose", type=click.Choice(["keep", "delete", "cancel"])
-        )
+        return cast(RemovalDecision, tui.choose("Data of removed tools", options))
     except click.Abort:
         click.echo()
         return "cancel"
-    return answer
 
 
 def ask_embedding_change(reason: str) -> EmbeddingDecision:
-    click.echo(
-        f"{reason}\n"
-        "Existing vectors cannot be searched with the new embeddings.\n"
-        "  rebuild  Rebuild the semantic index now (re-embeds the repository)\n"
-        "  skip     Continue without semantic search; the index is unchanged\n"
-        "  cancel   Stop, so you can restore the previous embedding settings"
-    )
+    click.echo(f"{reason}\nExisting vectors cannot be searched with the new embeddings.")
+    options = [
+        Option("rebuild", "Rebuild the semantic index now (re-embeds the repository)"),
+        Option("skip", "Continue without semantic search; the index is unchanged"),
+        Option("cancel", "Stop, so you can restore the previous embedding settings"),
+    ]
     try:
         # No default: pressing Enter must not start a rebuild.
-        answer: EmbeddingDecision = click.prompt(
-            "Choose", type=click.Choice(["rebuild", "skip", "cancel"])
-        )
+        return cast(EmbeddingDecision, tui.choose("Semantic index", options))
     except click.Abort:
         click.echo()
         return "cancel"
-    return answer
 
 
 def ask_update(changes: Updates) -> bool:
     click.echo(changes.describe())
     try:
         # No default: an update cannot be undone from here.
-        return click.confirm("Update now?", default=None)
+        if not tui.available():
+            return click.confirm("Update now?", default=None)
+        options = [Option("update", "Update now"), CANCEL]
+        return tui.choose("Update", options) == "update"
     except click.Abort:
         click.echo()
         return False
@@ -398,19 +408,22 @@ def announce_update(changes: Updates) -> bool:
 
 
 def ask_permissions(proposal: Proposal) -> Proposal | None:
+    options = [
+        Option("accept", "Use and remember this"),
+        Option("change", "Choose something else"),
+        CANCEL,
+    ]
     try:
         while True:
-            click.echo(
-                f"OpenCode permissions for this project:\n\n{proposal.describe()}\n\n"
-                "  accept  Use and remember this\n"
-                "  change  Choose something else\n"
-                "  cancel  Stop without a change"
-            )
+            click.echo(f"OpenCode permissions for this project:\n\n{proposal.describe()}\n")
             # No default: pressing Enter must not grant anything.
-            answer = click.prompt("Choose", type=click.Choice(["accept", "change", "cancel"]))
+            answer = tui.choose("Permissions", options)
             if answer != "change":
                 return proposal if answer == "accept" else None
-            proposal = change_permissions(proposal)
+            try:
+                proposal = change_permissions(proposal)
+            except tui.Back:
+                click.echo("Nothing was changed.\n")
     except click.Abort:
         click.echo()
         return None
@@ -418,31 +431,23 @@ def ask_permissions(proposal: Proposal) -> Proposal | None:
 
 def change_permissions(proposal: Proposal) -> Proposal:
     if proposal.ask_level:
-        for name in LEVELS:
-            click.echo(f"  {name}: {assignments.LEVEL_SUMMARY[name]}")
-        level = click.prompt("Level", type=click.Choice(LEVELS), default=proposal.level)
-        proposal = replace(proposal, level=level)
+        levels = [Option(name, assignments.LEVEL_SUMMARY[name]) for name in LEVELS]
+        proposal = replace(proposal, level=tui.choose("Level", levels, proposal.level))
     if proposal.new:
-        for role in proposal.roles.values():
-            click.echo(f"  {role.name}: {role.describe()}")
         chosen = dict(proposal.agents)
         for agent in proposal.new:
-            chosen[agent] = click.prompt(
-                f"Role of {agent.name}",
-                type=click.Choice(list(proposal.roles)),
-                default=chosen[agent],
-            )
+            roles = [
+                Option(role.name, role.describe(agent.mode, proposal.limited))
+                for role in proposal.roles.values()
+            ]
+            chosen[agent] = tui.choose(f"Role of {agent.name}", roles, chosen[agent])
         proposal = replace(proposal, agents=chosen)
     if proposal.ask_tests:
-        text = click.prompt(
-            "Test files, separated by spaces",
-            default=" ".join(
-                shlex.quote(test) if re.search(r"[\s'\"]", test) else test
-                for test in proposal.tests
-            ),
-            value_proc=parse_patterns,
+        shown = " ".join(
+            shlex.quote(test) if re.search(r"[\s'\"]", test) else test for test in proposal.tests
         )
-        proposal = replace(proposal, tests=text)
+        tests = tui.text("Test files, separated by spaces", parse_patterns, shown)
+        proposal = replace(proposal, tests=tests)
     return proposal
 
 
@@ -471,91 +476,181 @@ class Assigned:
     confirmed: bool  # Otherwise ccx only suggests the role.
 
 
+class Draft:
+    """The roles and models of a project's agents, with changes that are not saved yet."""
+
+    def __init__(self, desk: Desk) -> None:
+        proposal = desk.proposal
+        self.desk = desk
+        self.agents = {agent.name: agent for agent in proposal.agents}
+        self.before = {
+            agent.name: Assigned(role, proposal.model(agent), agent not in proposal.new)
+            for agent, role in proposal.agents.items()
+        }
+        self.now = dict(self.before)
+
+    @property
+    def roles(self) -> dict[str, str]:
+        """The new roles, and suggested ones that the user confirmed."""
+        return {
+            name: row.role
+            for name, row in self.now.items()
+            if (row.role, row.confirmed) != (self.before[name].role, self.before[name].confirmed)
+        }
+
+    @property
+    def models(self) -> dict[str, str]:
+        return {
+            name: row.model
+            for name, row in self.now.items()
+            if row.model != self.before[name].model
+        }
+
+    def rows(self) -> list[tuple[str, str, str, str]]:
+        rows = []
+        for name, agent in self.now.items():
+            note = "" if agent.confirmed else "suggested"
+            if name in self.desk.undecided:
+                note = "undecided"
+            elif agent != self.before[name]:
+                note = f"*{note and f' {note}'}"
+            rows.append((name, agent.role, assignments.plain(agent.model) or "session", note))
+        return rows
+
+    def legend(self) -> list[str]:
+        undecided = self.desk.undecided
+        lines = []
+        if self.now != self.before:
+            lines.append("* changed, but not saved yet")
+        if any(not row.confirmed for name, row in self.now.items() if name not in undecided):
+            lines.append("suggested: ccx suggests this role, and you have not confirmed it yet")
+        if undecided:
+            lines.append("undecided: you and the repository both have an agent with this name")
+        return lines
+
+    def ask(self, name: str, model: bool, role: bool) -> None:
+        """Change one agent. An answer that the user gave stays if they leave the next question."""
+        if model:
+            self.now[name] = replace(
+                self.now[name], model=ask_model(self.desk, name, self.now[name].model)
+            )
+        if role:
+            self.now[name] = ask_role(self.desk, self.agents[name], self.now[name])
+
+
+AGENT_COLUMNS = ("Agent", "Role", "Model", "")
+AGENT_KEYS = {"m": "model", "r": "role", tui.ENTER: "both", "s": "save"}
+
+
 def ask_agents(home: Path, desk: Desk) -> None:
     """Let the user change agents until they save or cancel. Only then ccx writes anything."""
-    proposal = desk.proposal
-    agents = {agent.name: agent for agent in proposal.agents}
-    before = {
-        agent.name: Assigned(role, proposal.model(agent), agent not in proposal.new)
-        for agent, role in proposal.agents.items()
-    }
-    now = dict(before)
+    draft = Draft(desk)
     if desk.problem:
         click.echo(f"{desk.problem} So you can change roles now, but not choose a model.")
-    else:
+    elif not tui.available():
         click.echo(f"Models: {'  '.join(map(assignments.plain, desk.models))}")
     click.echo(
         'An agent with the model "session" uses the one that you choose in OpenCode, unless its\n'
         "file or the repository names one.\n"
     )
+    edit = edit_table if tui.available() else edit_typed
+    problem = ""
     try:
-        while True:
-            show_agents(desk, before, now)
-            answer = click.prompt(
-                "Agent to change, or save / cancel",
-                value_proc=row_of(list(agents), 1, ("save", "cancel")),
-            )
-            if answer == "cancel":
-                click.echo("Nothing was changed.")
-                return
-            if answer != "save":
-                name = list(agents)[int(answer)]
-                if name in desk.undecided:
-                    click.echo(f"\n{assignments.undecided_message(desk.undecided[name])}\n")
-                else:
-                    model = ask_model(desk, name, now[name].model)
-                    now[name] = ask_role(desk, agents[name], replace(now[name], model=model))
-                continue
-            roles = {
-                key: row.role
-                for key, row in now.items()
-                if (row.role, row.confirmed) != (before[key].role, before[key].confirmed)
-            }
-            models = {key: row.model for key, row in now.items() if row.model != before[key].model}
-            if not roles and not models:
-                click.echo("Nothing was changed.")
-                return
+        while edit(draft, problem):
+            if not draft.roles and not draft.models:
+                break
             try:
-                chosen = {key: model or None for key, model in models.items()}
-                assignments.assign(home, desk.project, roles, chosen)
+                chosen = {name: model or None for name, model in draft.models.items()}
+                assignments.assign(home, desk.project, draft.roles, chosen)
             except CcxError as exc:
-                click.echo(f"\nNot saved: {exc}\n")  # The user can fix it and save again.
+                problem = f"Not saved: {exc}"  # The user can fix it and save again.
                 continue
-            break
+            show_saved(draft)
+            return
     except click.Abort:
-        click.echo("\nNothing was changed.")
-        return
+        click.echo()
+    click.echo("Nothing was changed.")
+
+
+def edit_table(draft: Draft, problem: str) -> bool:
+    """Whether to save. Raises Abort for Ctrl+C."""
+    click.echo(f"{draft.desk.project.slug}  level {draft.desk.proposal.level}\n")
+    names, at = list(draft.agents), 0
+    while True:
+        status = "\n".join(
+            [*([problem] if problem else []), *draft.legend()]
+        )  # The end is cut first.
+        try:
+            key, at = tui.table(AGENT_COLUMNS, draft.rows(), AGENT_KEYS, at, status)
+        except tui.Back:
+            if draft.now == draft.before or discard():
+                return False
+            continue
+        problem = ""
+        if key == "s":
+            return True
+        name = names[at]
+        if name in draft.desk.undecided:
+            problem = assignments.undecided_message(draft.desk.undecided[name])
+        elif key == "m" and draft.desk.problem and not draft.now[name].model:
+            problem = f"{draft.desk.problem} So you cannot choose a model now."
+        else:
+            try:
+                draft.ask(name, model=key != "r", role=key != "m")
+            except tui.Back:
+                pass  # Only out of the question, not of the table.
+
+
+def discard() -> bool:
+    options = [
+        Option("continue", "Go back to the agents"),
+        Option("discard", "Leave without saving"),
+    ]
+    try:
+        return tui.choose("Unsaved changes", options, "continue", keep=False) == "discard"
+    except tui.Back:
+        return False
+
+
+def edit_typed(draft: Draft, problem: str) -> bool:
+    """Whether to save. The same as edit_table for a terminal that cannot show it."""
+    if problem:
+        click.echo(f"\n{problem}\n")
+    names = list(draft.agents)
+    parse = row_of(names, 1, ("save", "cancel"))
+    while True:
+        show_agents(draft)
+        answer = click.prompt("Agent to change, or save / cancel", value_proc=parse)
+        if answer in ("save", "cancel"):
+            return bool(answer == "save")
+        name = names[int(answer)]
+        if name in draft.desk.undecided:
+            click.echo(f"\n{assignments.undecided_message(draft.desk.undecided[name])}\n")
+        else:
+            draft.ask(name, model=True, role=True)
+
+
+def show_saved(draft: Draft) -> None:
     click.echo("Saved:")
-    for key, model in models.items():
+    for name, model in draft.models.items():
         uses = assignments.plain(model) if model else assignments.SESSION_MODEL
-        click.echo(f"  {key} uses {uses}, in this project")
-    for key, role in roles.items():
-        click.echo(f"  {key} has the role {role}, in {scope(agents[key])}")
+        click.echo(f"  {name} uses {uses}, in this project")
+    for name, role in draft.roles.items():
+        click.echo(f"  {name} has the role {role}, in {scope(draft.agents[name])}")
     click.echo(plugins.NEXT)
 
 
-def show_agents(desk: Desk, before: dict[str, Assigned], now: dict[str, Assigned]) -> None:
-    rows = [("", "Agent", "Role", "Model", "")]
-    for number, (name, agent) in enumerate(now.items(), 1):
-        note = "" if agent.confirmed else "  suggested"
-        if name in desk.undecided:
-            note = "  undecided"
-        elif agent != before[name]:
-            note = f"  *{note[1:]}"
-        model = assignments.plain(agent.model) or "session"
-        rows.append((str(number), name, agent.role, model, note))
-    widths = [max(len(row[column]) for row in rows) for column in range(4)]
-    click.echo(f"{desk.project.slug}  level {desk.proposal.level}\n")
+def show_agents(draft: Draft) -> None:
+    rows = [("", *AGENT_COLUMNS)]
+    rows += [(str(number), *row) for number, row in enumerate(draft.rows(), 1)]
+    widths = [max(len(row[column]) for row in rows) for column in range(5)]
+    click.echo(f"{draft.desk.project.slug}  level {draft.desk.proposal.level}\n")
     for row in rows:
-        cells = (cell.ljust(width) for cell, width in zip(row, widths, strict=False))
-        click.echo(f"{'  '.join(cells)}{row[4]}".rstrip())
+        cells = (cell.ljust(width) for cell, width in zip(row, widths, strict=True))
+        click.echo("  ".join(cells).rstrip())
     click.echo()
-    if now != before:
-        click.echo("* changed, but not saved yet")
-    if any(not agent.confirmed for name, agent in now.items() if name not in desk.undecided):
-        click.echo("suggested: ccx suggests this role, and you have not confirmed it yet")
-    if desk.undecided:
-        click.echo("undecided: you and the repository both have an agent with this name")
+    for line in draft.legend():
+        click.echo(line)
 
 
 def ask_model(desk: Desk, name: str, current: str) -> str:
@@ -566,9 +661,15 @@ def ask_model(desk: Desk, name: str, current: str) -> str:
         options.append(current)
     if len(options) == 1:
         return ""
-    click.echo(f"\nModel of {name}")
     at = options.index(current, 1) if current else 0
     state = "checked" if desk.problem else "available"
+    if tui.available():
+        # By row, because a model can also be called "session".
+        rows = [Option(str(row), label=assignments.plain(name)) for row, name in enumerate(options)]
+        rows[at] = replace(rows[at], note=f"now, not {state}" if gone else "now")
+        chosen = int(tui.choose(f"Model of {name}", rows, str(at), filterable=True, keep=False))
+        return options[chosen] if chosen else ""
+    click.echo(f"\nModel of {name}")
     for number, option in enumerate(options):
         note = "" if number != at else f" (now, not {state})" if gone else " (now)"
         click.echo(f"  {number}  {assignments.plain(option)}{note}")
@@ -578,6 +679,22 @@ def ask_model(desk: Desk, name: str, current: str) -> str:
 
 def ask_role(desk: Desk, agent: assignments.Agent, current: Assigned) -> Assigned:
     names = list(desk.proposal.roles)
+    if tui.available():
+        state = "now" if current.confirmed else "suggested"
+        options = [
+            Option(
+                role.name,
+                role.describe(agent.mode, desk.proposal.limited),
+                state if role.name == current.role else "",
+            )
+            for role in desk.proposal.roles.values()
+        ]
+        # Pressing Enter must not grant anything, so a suggested role is not selected.
+        default = current.role if current.confirmed else None
+        role_name = tui.choose(
+            f"Role of {agent.name}, in {scope(agent)}", options, default, keep=False
+        )
+        return replace(current, role=role_name, confirmed=True)
     click.echo(f"\nRole of {agent.name}, in {scope(agent)}")
     for number, role in enumerate(desk.proposal.roles.values(), 1):
         note = " (now)" if current.confirmed else " (suggested)"
@@ -613,24 +730,27 @@ def ask_conflicts(found: Conflicts, choice: Choice | None) -> Choice | None:
     """choice is what the options decided. The rest is a question."""
     theirs = quote(found.other_start)[1:-1] if found.other_start else ""
     starts = f", and OpenCode starts with {theirs}" if theirs else ""
+    # No default for either question: neither side is the obvious one.
     try:
         if choice is None:
-            click.echo(
-                f"{found.describe()}\n"
-                "  both        Use the repository's config and your shared agents\n"
-                "  ccx         Ignore the repository's OpenCode config for this project: settings,\n"
-                "              agents, commands, skills, plugins and MCP servers\n"
-                "  repository  Use the repository's config without your shared agents"
-                f"{starts}\n"
-                "  cancel      Stop without a change"
-            )
-            # No default for either question: neither side is the obvious one.
-            use: RepoConfig | Literal["cancel"] = click.prompt(
-                "Choose", type=click.Choice([*REPO_CONFIG, "cancel"])
-            )
+            click.echo(found.describe())
+            options = [
+                Option("both", "Use the repository's config and your shared agents"),
+                Option(
+                    "ccx",
+                    "Ignore the repository's OpenCode config for this project: settings, agents, "
+                    "commands, skills, plugins and MCP servers",
+                ),
+                Option(
+                    "repository",
+                    f"Use the repository's config without your shared agents{starts}",
+                ),
+                CANCEL,
+            ]
+            use = tui.choose("OpenCode config", options)
             if use == "cancel":
                 return None
-            choice = Choice(use)
+            choice = Choice(cast(RepoConfig, use))
         if choice.use != "both" or not found.about_agents:
             return choice
         if found.renames:
@@ -641,61 +761,71 @@ def ask_conflicts(found: Conflicts, choice: Choice | None) -> Choice | None:
             new = ", ".join(name for _, name in found.renames)
             click.echo(
                 f"\nYour {old} can stay available as {new}.\n"
-                "Which should ccx's agents and workflows use?\n"
-                f"  ccx         Keep both. ccx's agents call {new}{mine}\n"
-                f"  repository  Keep both. ccx's agents call the repository's {old}{starts}\n"
-                f"  skip        Do not add {new}. Only the repository's {old} is available{starts}"
+                "Which should ccx's agents and workflows use?"
             )
-            options = list(AGENT_CONFLICTS)
+            options = [
+                Option("ccx", f"Keep both. ccx's agents call {new}{mine}"),
+                Option(
+                    "repository", f"Keep both. ccx's agents call the repository's {old}{starts}"
+                ),
+                Option(
+                    "skip", f"Do not add {new}. Only the repository's {old} is available{starts}"
+                ),
+            ]
+            label = "Agents with the same name"
         else:
-            click.echo(
-                "\nWhich agent should OpenCode start with? The others stay available.\n"
-                f"  ccx         {found.start}\n"
-                f"  repository  {theirs}"
-            )
-            options = ["ccx", "repository"]
-        return replace(choice, agents=click.prompt("Choose", type=click.Choice(options)))
+            click.echo("\nWhich agent should OpenCode start with? The others stay available.")
+            options = [Option("ccx", found.start), Option("repository", theirs)]
+            label = "First agent"
+        return replace(choice, agents=cast(AgentConflicts, tui.choose(label, options)))
     except click.Abort:
         click.echo()
         return None
 
 
 def ask_repo_permissions(found: Overrides) -> RepoPermissions:
-    click.echo(
-        f"{found.describe()}\n"
-        "  enforce  Keep ccx's questions and its own MCP servers; stricter repository rules\n"
-        "           still apply.\n"
-        '           OpenCode offers no "Allow always" for commands that ccx asks about\n'
-        "  allow    Use the repository's rules and servers. Whatever ccx denies stays denied\n"
-        "  cancel   Stop without a change"
-    )
+    click.echo(found.describe())
+    options = [
+        Option(
+            "enforce",
+            "Keep ccx's questions and its own MCP servers; stricter repository rules still apply. "
+            'OpenCode offers no "Allow always" for commands that ccx asks about',
+        ),
+        Option(
+            "allow",
+            "Use the repository's rules and servers. Whatever ccx denies stays denied",
+        ),
+        CANCEL,
+    ]
     try:
         # No default: pressing Enter must not loosen the rules.
-        answer: RepoPermissions = click.prompt(
-            "Choose", type=click.Choice(["enforce", "allow", "cancel"])
-        )
+        return cast(RepoPermissions, tui.choose("Repository rules", options))
     except click.Abort:
         click.echo()
         return "cancel"
-    return answer
+
+
+def whole_number(limits: click.IntRange) -> Callable[[str], int]:
+    return lambda text: int(limits(text))
 
 
 def ask_context_size(size: ContextSize) -> int | None:
     try:
         if size.stored is None or size.server is None:
             click.echo(f"The inference server reports no context size for {size.model}.")
-            return int(
-                click.prompt("Context size in tokens", type=click.IntRange(1, 1_000_000_000))
-            )
+            limits = click.IntRange(1, 1_000_000_000)
+            return tui.text("Context size in tokens", whole_number(limits))
         click.echo(
             f"{size.model}: the stored context size is {size.stored} tokens, but the inference "
-            f"server reports {size.server}.\n"
-            f"  server  Use {size.server}\n"
-            f"  stored  Keep {size.stored}"
-            + (" (long requests may fail)" if size.stored > size.server else "")
-            + "\n  cancel  Stop without a change"
+            f"server reports {size.server}."
         )
-        answer = click.prompt("Choose", type=click.Choice(["server", "stored", "cancel"]))
+        risk = " (long requests may fail)" if size.stored > size.server else ""
+        options = [
+            Option("server", f"Use {size.server}"),
+            Option("stored", f"Keep {size.stored}{risk}"),
+            CANCEL,
+        ]
+        answer = tui.choose("Context size", options)
     except click.Abort:
         click.echo()
         return None
@@ -707,9 +837,9 @@ def ask_output_limit(limit: OutputLimit) -> int | None:
         f"The inference server reports no output limit for {limit.model}. "
         f"It must be below the context size of {limit.context} tokens."
     )
+    limits = whole_number(click.IntRange(1, limit.context - 1))
     try:
-        limits = click.IntRange(1, limit.context - 1)
-        return int(click.prompt("Output limit in tokens", type=limits, default=limit.default))
+        return tui.text("Output limit in tokens", limits, str(limit.default))
     except click.Abort:
         click.echo()
         return None

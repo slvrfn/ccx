@@ -437,6 +437,10 @@ ccx open . --rebuild --no-interactive
   `ccx close` command to run later. The watcher stops when the update finishes.
 - **Watching across exit:** to keep watching after the session, combine `--watch` with
   `--keep-alive`, or use `--no-interactive`.
+- **Questions:** choose with the up and down keys and Enter. Where an answer has consequences, nothing
+  is selected at first, so Enter alone does nothing. Esc cancels, or goes back if you are changing the
+  suggested permissions; Ctrl+C always cancels. If the output is not a terminal, or `TERM` is `dumb`,
+  you type the answers instead. That also helps with a screen reader: `TERM=dumb ccx open .`
 - **Projects from an older ccx:** if a different ccx build generated the project, ccx
   lists what is out of date before it changes anything: versions, new or changed
   settings, and the templates that all projects share. It then asks whether to update.
@@ -631,7 +635,7 @@ projects. The role of a repository's agent, or of one that the repository change
 that project.
 
 ccx suggests a role for an agent that it does not know. `ccx agents` marks it as `suggested`. To confirm it,
-choose the agent and enter the number or name of the role; Enter alone leaves it open.
+press `r` on the agent and choose the role. Nothing is selected at first; Esc leaves it open.
 
 If you and the repository both have an agent with the same name, these commands
 change nothing for it until you
@@ -655,12 +659,20 @@ has its own `default_agent`, ccx [asks which to use](#conflicts-with-the-reposit
 
 Every agent uses the model that you choose for the session, with `INFERENCE_MODEL` or `/models`, unless
 its file names another. This includes the agents that `orchestrator` starts. To give agents their own
-models, run `ccx agents` in the repository. It shows the available models and all agents:
+models, run `ccx agents` in the repository. It shows a table of all agents:
 
-1. Choose an agent, by number or name.
-2. Choose its model and its role. Enter keeps the current one.
-3. Repeat this for other agents, then enter `save`. Before that, nothing is written. `cancel` or Ctrl+C
-   changes nothing.
+| Key | What it does |
+| --- | --- |
+| Up, down | Choose an agent |
+| `m` | Choose its model. Type a part of the name to filter the list |
+| `r` | Choose its role |
+| Enter | Choose both, first the model |
+| `s` | Save. Before that, nothing is written |
+| Esc | Go back from a list, or leave the table. ccx asks before it discards changes |
+| Ctrl+C | Leave at once without saving |
+
+Without a full terminal (see "Questions" under `ccx open`), you type the number or name of an agent, then
+its model and role, and `save` or `cancel` at the end.
 
 For scripts, or for a single change, there are commands without questions:
 

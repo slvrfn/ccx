@@ -77,6 +77,12 @@ def listed_models(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return models
 
 
+@pytest.fixture(autouse=True)
+def typed_questions(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Tests type their answers, also with pytest -s in a real terminal. test_tui.py uses menus.
+    monkeypatch.setattr("ccx.tui.available", lambda: False)
+
+
 class StubAgent:
     """A third-party adapter, as docs/agents.md describes. OpenCode is the only built-in."""
 

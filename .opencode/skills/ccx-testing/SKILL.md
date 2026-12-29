@@ -37,6 +37,7 @@ Guidance for testing `ccx` (`code-context-cli`).
 - `test_openchamber.py` — the GUI: choice, image, policy, ports, relay, lifetime. Its `test_real_*` tests use real containers and a scripted model (`CCX_RUN_DOCKER_TESTS=1`; needs network for the image build).
 - `test_policy.py`, `test_service_network.py` — egress policy, rendering, provisioning, `verify`, `close`. Squid/nginx parse tests skip without the binaries.
 - `test_agents.py`, `test_plugins.py`, `test_dependencies.py`, `test_check_pins.py`, `test_config_project.py` — adapters, plugins, reports, pins, settings.
+- `test_tui.py` — menus, fields and the `ccx agents` table with real key presses. In all other tests, a fixture in `conftest.py` makes ccx ask typed questions.
 - `test_guides.py` — commands and links in `docs/guides/`; update it when guides change.
 - `test_runtime.py`, `test_mcp_dispatch.py`, `test_transfer_runtime.py`, `test_watch_transfer.py` — container runtime, MCP threading, transfer, watcher.
 - `test_gitlab_ci.py` — checks asset paths in `.gitlab-ci.yml`; skips when that file is absent.

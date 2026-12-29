@@ -12,7 +12,7 @@ From the project's folder, with Docker running:
 ccx open .
 ```
 
-The first time, ccx asks a few questions. It remembers your answers. You may not see all of them.
+The first time, ccx asks a few questions. Choose an answer with the up and down keys and press Enter. Esc cancels. ccx remembers your answers. You may not see all of the questions.
 
 | Question | What it means | If you are unsure |
 |---|---|---|

@@ -15,7 +15,7 @@ Guidance for working with ccx's CLI layer (`cli.py`) and orchestration layer (`s
 | `config show [TARGET]` | Settings, sources, and paths (read-only) | `--json` |
 | `deps status` | Local pins and templates vs installed release (read-only) | `--json`, `--check` |
 | `plugin list` / `add FILE` / `remove NAME` | CCX-managed OpenCode plugins | `--project`, `--json`, `--replace` |
-| `agents` | Asks for models and roles (`ask_agents`) and saves them with `assignments.assign`, as `set` and `model` do; without a terminal, prints the help | `--project` |
+| `agents` | A table for models and roles (`ask_agents`; `Draft` holds unsaved changes) and saves them with `assignments.assign`, as `set` and `model` do; without a terminal, prints the help | `--project` |
 | `agents list` / `set NAME ROLE` / `model NAME [MODEL]` / `tests PATTERN...` / `customize NAME` | Permission level, agent roles and models, test files, and own agent versions of a project. `model` asks the inference endpoint | `--project`, `--json`, `--reset` |
 | `platform up [--ui]` | Start shared Milvus/etcd/MinIO (+Attu) | `--ui` |
 | `platform down [--yes]` | Stop shared platform (retains volumes) | `--yes` |
@@ -73,6 +73,7 @@ Hidden: `_watch-run TARGET --interval SECONDS --token TOKEN` (internal watcher l
 ## Review checklist for CLI/service changes
 
 - [ ] New command registered in `cli.py` and added to the list in `test_cli_help_all_required_commands`; commands that need the container also to the `Host` tests.
+- [ ] Questions of `open` and `agents` use `tui.choose` or `tui.text`, and work both as a menu and typed. Leave out the default if Enter must not decide. Esc raises `tui.Back`, a kind of `click.Abort`.
 - [ ] Destructive ops use `click.confirm` unless `--yes`.
 - [ ] `project.require(SEMANTIC)` or `project.require(GRAPH)` called before an operation that needs a tool, and `require_running` before container-dependent ones.
 - [ ] Operation lock wraps refresh; failures recorded in `last-refresh.json`.

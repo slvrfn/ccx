@@ -9,6 +9,7 @@ description: Load when you need to understand the ccx codebase: its source layou
 ## Source layout (`src/ccx/`)
 
 - `cli.py` — Click command parsing and presentation. Commands delegate to `Application`.
+- `tui.py` — how questions look: `choose` (menu), `table`, and `text` (field), with prompt_toolkit, or typed if `available()` is false. Knows nothing about ccx; imports prompt_toolkit only when it asks.
 - `service.py` — `Application` orchestrates project lifecycle: `open`, `refresh`, `status`, `end_session`, `close`, `verify`, `denied`.
 - `config.py` — `Settings` with precedence: environment > `.env` > shipped defaults. Validation for booleans, numbers, ports, uv paths, version strings.
 - `project.py` — `Project` (path-derived slug, container/network names, Milvus name, collection hash) and `ProjectStore` (persisted project identity, collision detection). `TOOL_CHOICES`: the context tools that a project includes.
