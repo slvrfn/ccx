@@ -15,10 +15,10 @@ from prompt_toolkit.data_structures import Size
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output.vt100 import Vt100_Output
 
-from ccx.app.service import ContextSize, OutputLimit, Removal
+from ccx.app.model_limits import ContextSize, OutputLimit
+from ccx.app.service import Removal
 from ccx.app.updates import Updates
-from ccx.cli import commands as cli
-from ccx.cli import tui
+from ccx.cli import agent_editor, questions, tui
 from ccx.cli.tui import Back, Option
 from ccx.config import LEVELS
 from ccx.errors import CcxError
@@ -205,7 +205,7 @@ def test_blank_help(monkeypatch: pytest.MonkeyPatch, menu: bool) -> None:
     monkeypatch.setattr("click.prompt", Mock(return_value="ccx"))
     found = Conflicts(("x",), (), "orchestrator", " ")
     with keys(*([DOWN + ENTER] if menu else [])):
-        assert cli.ask_conflicts(found, Choice()) == Choice("both", "ccx")
+        assert questions.ask_conflicts(found, Choice()) == Choice("both", "ccx")
 
 
 def test_table() -> None:
@@ -250,7 +250,7 @@ def test_a_message_fits_in_a_short_terminal(
     status = "\n".join([problem, *(f"{mark}: what this means in the table" for mark in "abc")])
     agents = [(f"agent-{number}", "reviewer", "session") for number in range(14)]
     with keys(ENTER, columns=columns, rows=rows):
-        tui.table(("Agent", "Role", "Model"), agents, cli.AGENT_KEYS, 9, status)
+        tui.table(("Agent", "Role", "Model"), agents, agent_editor.AGENT_KEYS, 9, status)
     text = " ".join(" ".join(last_screen).split())
     assert len(last_screen) <= rows and "too small" not in text
     assert problem in text and "> agent-9" in text and text.endswith("esc cancel")
@@ -292,14 +292,17 @@ REMOVAL = Removal(Mock(), {"graphify": "the graph"})
 @pytest.mark.parametrize(
     ("ask", "answers"),
     [
-        (cli.ask_tools, ["both", "claude-context", "graphify", "none", None]),
-        (lambda: cli.ask_remove_tools(REMOVAL), ["keep", "delete", "cancel"]),
-        (lambda: cli.ask_embedding_change("Changed."), ["rebuild", "skip", "cancel"]),
-        (lambda: cli.ask_update(Updates("Old.")), [True, False]),
-        (lambda: cli.ask_repo_permissions(Mock(spec=Overrides)), ["enforce", "allow", "cancel"]),
-        (lambda: cli.ask_context_size(ContextSize("m", 200, 100)), [100, 200, None]),
+        (questions.ask_tools, ["both", "claude-context", "graphify", "none", None]),
+        (lambda: questions.ask_remove_tools(REMOVAL), ["keep", "delete", "cancel"]),
+        (lambda: questions.ask_embedding_change("Changed."), ["rebuild", "skip", "cancel"]),
+        (lambda: questions.ask_update(Updates("Old.")), [True, False]),
         (
-            lambda: cli.ask_conflicts(CONFLICTS, Choice()),
+            lambda: questions.ask_repo_permissions(Mock(spec=Overrides)),
+            ["enforce", "allow", "cancel"],
+        ),
+        (lambda: questions.ask_context_size(ContextSize("m", 200, 100)), [100, 200, None]),
+        (
+            lambda: questions.ask_conflicts(CONFLICTS, Choice()),
             [Choice("both", name) for name in ("ccx", "repository", "skip")],
         ),
     ],
@@ -315,17 +318,17 @@ def test_open_questions(ask: Callable[[], Any], answers: Sequence[Any]) -> None:
 
 def test_conflicts_and_numbers() -> None:
     with keys(DOWN + ENTER, UP + ENTER):
-        assert cli.ask_conflicts(CONFLICTS, None) == Choice("both", "skip")
+        assert questions.ask_conflicts(CONFLICTS, None) == Choice("both", "skip")
     with keys(DOWN * 4 + ENTER):
-        assert cli.ask_conflicts(CONFLICTS, None) is None
+        assert questions.ask_conflicts(CONFLICTS, None) is None
     with keys("0" + ENTER + CLEAR + "5000" + ENTER):
-        assert cli.ask_context_size(ContextSize("m", None, None)) == 5000
+        assert questions.ask_context_size(ContextSize("m", None, None)) == 5000
     with keys(ENTER):
-        assert cli.ask_output_limit(OutputLimit("m", 1000, 500)) == 500
+        assert questions.ask_output_limit(OutputLimit("m", 1000, 500)) == 500
     with keys(CLEAR + "1000" + ENTER + BACKSPACE + ENTER):
-        assert cli.ask_output_limit(OutputLimit("m", 1000, 500)) == 100
+        assert questions.ask_output_limit(OutputLimit("m", 1000, 500)) == 100
     with keys(ESC):
-        assert cli.ask_output_limit(OutputLimit("m", 1000, 500)) is None
+        assert questions.ask_output_limit(OutputLimit("m", 1000, 500)) is None
 
 
 def test_permissions(settings: Any, project: Project) -> None:
@@ -336,16 +339,16 @@ def test_permissions(settings: Any, project: Project) -> None:
     proposal = assignments.propose(home, project, home / "none", attended=True)
     change, accept = DOWN * 2 + ENTER, DOWN + ENTER
     with keys(accept):
-        assert cli.ask_permissions(proposal) == proposal
+        assert questions.ask_permissions(proposal) == proposal
     with keys(change, UP + ENTER, ENTER, accept):
-        changed = cli.ask_permissions(proposal)
+        changed = questions.ask_permissions(proposal)
     assert changed is not None and changed.level == LEVELS[LEVELS.index(proposal.level) - 1]
     assert changed.agents == proposal.agents
     # Esc undoes only this change.
     with keys(change, UP + ENTER, ESC, accept):
-        assert cli.ask_permissions(proposal) == proposal
+        assert questions.ask_permissions(proposal) == proposal
     with keys(change, UP + ENTER, CTRL_C):
-        assert cli.ask_permissions(proposal) is None
+        assert questions.ask_permissions(proposal) is None
 
 
 # --- ccx agents ---
@@ -362,7 +365,7 @@ def agents(
         """Every group of keys answers one question. The table is one each time that it appears."""
         capsys.readouterr()
         with keys(*pressed) as screen:
-            cli.ask_agents(settings.home, assignments.desk(settings.home, project.path))
+            agent_editor.ask_agents(settings.home, assignments.desk(settings.home, project.path))
         return capsys.readouterr().out + screen.getvalue()
 
     return run

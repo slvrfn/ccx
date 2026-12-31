@@ -28,6 +28,7 @@ from click.testing import CliRunner
 
 from ccx.app.dependencies import check_build
 from ccx.app.service import Application
+from ccx.app.verification import verify_gui
 from ccx.cli.commands import cli
 from ccx.config import Settings, asset_root, shipped_defaults
 from ccx.containers import openchamber
@@ -382,7 +383,7 @@ def test_status_and_verify(
     password = app.store.location(project) / "openchamber/password"
     assert status["gui"]["password_file"] == str(password)
     assert password.read_text() not in json.dumps(status)
-    assert app.verify_gui(gui)[1] == []
+    assert verify_gui(app.docker, gui)[1] == []
     assert "gui" in app.verify(gui)["checks"]
     for key, value, message in (
         ("/api/config/settings", 200, "without a login"),
@@ -392,10 +393,10 @@ def test_status_and_verify(
     ):
         with pytest.MonkeyPatch.context() as patch:
             patch.setitem(answers, key, value)
-            (failure,) = app.verify_gui(gui)[1]
+            (failure,) = verify_gui(app.docker, gui)[1]
             assert message in failure
     published[:] = [f"0.0.0.0:{gui.ui_port}"]
-    assert "should be published on" in app.verify_gui(gui)[1][0]
+    assert "should be published on" in verify_gui(app.docker, gui)[1][0]
     terminal = replace(gui, ui="terminal")
     assert "gui" not in app.status(terminal) and "gui" not in app.verify(terminal)["checks"]
 

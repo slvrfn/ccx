@@ -10,9 +10,9 @@ description: Load when you need to understand the ccx codebase: its source layou
 
 Each package has a `CLAUDE.md` with its rules and tests. Read it before you change the package.
 
-- `cli/commands.py` — Click command parsing and presentation. Commands delegate to `Application`.
+- `cli/commands.py` — Click command parsing and presentation. Commands delegate to `Application`. `cli/questions.py` has the questions of `ccx open`, `cli/agent_editor.py` the table of `ccx agents`.
 - `cli/tui.py` — how questions look: `choose` (menu), `table`, and `text` (field), with prompt_toolkit, or typed if `available()` is false. Knows nothing about ccx; imports prompt_toolkit only when it asks.
-- `app/service.py` — `Application` orchestrates project lifecycle: `open`, `refresh`, `status`, `end_session`, `close`, `verify`, `denied`.
+- `app/service.py` — `Application` orchestrates project lifecycle: `open`, `refresh`, `status`, `end_session`, `close`, `verify`, `denied`. Beside it, `app/decisions.py` (permissions and repository config), `app/model_limits.py` and `app/verification.py` hold functions that it calls.
 - `config.py` — `Settings` with precedence: environment > `.env` > shipped defaults. Validation for booleans, numbers, ports, uv paths, version strings.
 - `project.py` — `Project` (path-derived slug, container/network names, Milvus name, collection hash) and `ProjectStore` (persisted project identity, collision detection). `TOOL_CHOICES`: the context tools that a project includes.
 - `process.py` — `Runner` protocol + `SubprocessRunner`. Boundary for launching external commands; never `shell=True`. (`context/watch.py` starts its own detached process.)

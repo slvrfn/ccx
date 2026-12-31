@@ -29,7 +29,7 @@ Code that runs inside the agent container. The host starts it with `docker exec`
 - `merge_request.py` must not import `ccx.config`, not even indirectly: that needs `dotenv`.
 - Add a new module to the list in `test_container_modules_do_not_import_host_packages` in `tests/test_tools.py`.
 - The top-level `.mjs` files stay next to `mcp_server.py`, which finds them by its own path. The path of
-  `context-sizes/` in the image is also in `app/service.py` and `opencode/generated.py`.
+  `context-sizes/` in the image is also in `app/model_limits.py` and `opencode/generated.py`.
 
 ## Rules
 

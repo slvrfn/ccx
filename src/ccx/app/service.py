@@ -4,15 +4,15 @@ import json
 import sys
 import traceback
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 from filelock import FileLock, Timeout
 
 from ccx.agents import Agent, OpenCode
-from ccx.app import updates
+from ccx.app import decisions, model_limits, updates, verification
 from ccx.app.dependencies import check_dockerfile
 from ccx.config import Settings
 from ccx.containers import openchamber
@@ -24,7 +24,7 @@ from ccx.context.transfer import Transfers
 from ccx.context.watch import is_running
 from ccx.context.watch import stop as stop_watcher
 from ccx.errors import CcxError
-from ccx.io import read_json, safe_child, write_json
+from ccx.io import safe_child, write_json
 from ccx.network import gitlab
 from ccx.network import policy as policies
 from ccx.network.models import resolve_models
@@ -39,7 +39,7 @@ from ccx.opencode.generated import (
     write_project_files,
 )
 from ccx.opencode.overrides import Overrides, RepoPermissions
-from ccx.opencode.permissions import BUILTIN_TEAM, permission_rules
+from ccx.opencode.permissions import BUILTIN_TEAM
 from ccx.process import Runner, SubprocessRunner
 from ccx.project import (
     GRAPH,
@@ -56,25 +56,6 @@ RemovalDecision = Literal["keep", "delete", "cancel"]
 CLEAR_COMMANDS = {SEMANTIC: "clear-index", GRAPH: "clear-graph"}
 # In the project's state while an index may be gone, but not yet what the HOME volume says about it.
 INDEX_DROPPED = "index-dropped.json"
-CONTEXT_SIZES = "/opt/ccx/ccx/runtime/context-sizes/sizes.mjs"
-
-
-@dataclass(frozen=True)
-class ContextSize:
-    """Comparison of a model's stored context size with the inference server."""
-
-    model: str
-    stored: int | None
-    server: int | None
-
-
-@dataclass(frozen=True)
-class OutputLimit:
-    """A model whose output limit is unknown. The limit must be below the context size."""
-
-    model: str
-    context: int
-    default: int
 
 
 @dataclass(frozen=True)
@@ -137,8 +118,8 @@ class Application:
         prepare_only: bool = False,
         agent: Agent | None = None,
         on_embedding_change: Callable[[str], EmbeddingDecision] | None = None,
-        on_context_size: Callable[[ContextSize], int | None] | None = None,
-        on_output_limit: Callable[[OutputLimit], int | None] | None = None,
+        on_context_size: Callable[[model_limits.ContextSize], int | None] | None = None,
+        on_output_limit: Callable[[model_limits.OutputLimit], int | None] | None = None,
         on_update: Callable[[updates.Updates], bool] | None = None,
         on_repo_permissions: Callable[[Overrides], RepoPermissions] | None = None,
         repo_permissions: RepoPermissions | None = None,
@@ -220,12 +201,14 @@ class Application:
         shared_agents = shared_agents or self._shared_agents(project).is_symlink()
         if agent is None or isinstance(agent, OpenCode):
             found = conflicts.find(self.settings.home, project, start)
-            config = self.check_conflicts(state, found, repo_config, agent_conflicts, on_conflicts)
+            config = decisions.check_conflicts(
+                state, found, repo_config, agent_conflicts, on_conflicts
+            )
             setup = found.setup(config, shared_agents)
             answered = bool(on_conflicts is not None or repo_config or agent_conflicts)
             try:
-                proposal = self.check_permissions(
-                    project, state, permissions, setup, on_permissions
+                proposal = decisions.check_permissions(
+                    self.settings, project, state, permissions, setup, on_permissions
                 )
             except assignments.UndefinedRole as exc:
                 # ccx agents set, which the message names, needs the answer about a conflict.
@@ -233,7 +216,7 @@ class Application:
                     raise
                 self.store.directory(project)
                 with FileLock(state / "operation.lock", timeout=30):
-                    self._remember_config(state, config, found)
+                    decisions.remember_config(state, config, found)
                 raise CcxError(
                     f"{exc} ccx remembered your choice about the repository's OpenCode config."
                 ) from None
@@ -242,8 +225,8 @@ class Application:
                 chosen["CCX_AGENT_SCRIPTS"] = str(agent_scripts).lower()
             self._use(self.settings, chosen)
             if setup.repository:
-                enforce, choice, posing = self.check_repo_permissions(
-                    project, state, proposal, repo_permissions, on_repo_permissions
+                enforce, choice, posing = decisions.check_repo_permissions(
+                    self.settings, project, state, proposal, repo_permissions, on_repo_permissions
                 )
             else:  # It also covers plugins and the container's home volume.
                 setting = repo_permissions or self.settings.get("CCX_REPO_PERMISSIONS")
@@ -277,7 +260,7 @@ class Application:
             if choice:
                 write_json(state / overrides.RECORD, choice)
             if config is not None and answered:
-                self._remember_config(state, config, found)
+                decisions.remember_config(state, config, found)
             unlink_shared_agents(self.settings, project, state)
             # An invalid overlay stops here, before any container changes.
             policy = policies.load(
@@ -362,7 +345,9 @@ class Application:
                 self._suggest_platform_down()
         if not prepare_only:
             if agent is None or isinstance(agent, OpenCode):
-                self.check_context_size(
+                model_limits.check_context_size(
+                    self.docker,
+                    self.settings,
                     project,
                     on_context_size,
                     on_output_limit,
@@ -526,218 +511,6 @@ class Application:
                 "ccx platform down.",
                 file=sys.stderr,
             )
-
-    def check_permissions(
-        self,
-        project: Project,
-        state: Path,
-        level: str | None,
-        setup: Setup,
-        confirm: Callable[[Proposal], Proposal | None] | None,
-    ) -> Proposal:
-        """The project's level, roles and test files, confirmed if anything about them is new."""
-        proposal = assignments.propose(
-            self.settings.home,
-            project,
-            state,
-            option=level,
-            setup=setup,
-            attended=confirm is not None,
-        )
-        if not proposal.pending:
-            return proposal
-        if confirm is None:
-            print(assignments.notice(proposal), file=sys.stderr)
-            return proposal
-        confirmed = confirm(proposal)
-        if confirmed is None:
-            raise CcxError("Cancelled; nothing was changed.")
-        return confirmed
-
-    def check_conflicts(
-        self,
-        state: Path,
-        found: Conflicts,
-        use: RepoConfig | None,
-        agents: AgentConflicts | None,
-        decide: Callable[[Conflicts, Choice | None], Choice | None] | None,
-    ) -> Choice:
-        """What the session uses of the repository's OpenCode config and of the user's agents."""
-        if agents and use not in (None, "both"):
-            raise CcxError("--agent-conflicts needs --repo-config both.")
-        if use or agents:
-            if agents or use != "both" or not found.about_agents:
-                return Choice(use or "both", agents or "skip")
-        elif choice := conflicts.remembered(state, found):
-            print(
-                f"Note: using {choice.describe()}, as you chose for this project. Change this "
-                "with ccx open --repo-config.",
-                file=sys.stderr,
-            )
-            return choice
-        elif not found.lines:
-            return Choice()
-        if decide is None:
-            print(
-                f"{found.describe()}\nNote: using both, but not your agents with the same name. To "
-                "choose, run ccx open in a terminal, or use --repo-config and --agent-conflicts.",
-                file=sys.stderr,
-            )
-            return Choice()
-        answer = decide(found, Choice("both") if use else None)
-        if answer is None:
-            raise CcxError("Cancelled; nothing was changed.")
-        return answer
-
-    def _remember_config(self, state: Path, choice: Choice, found: Conflicts) -> None:
-        path = state / conflicts.RECORD
-        if choice != Choice() or found.lines:
-            write_json(path, conflicts.record(choice, found))
-        else:
-            path.unlink(missing_ok=True)
-
-    def check_repo_permissions(
-        self,
-        project: Project,
-        state: Path,
-        proposal: Proposal,
-        answer: RepoPermissions | None,
-        decide: Callable[[Overrides], RepoPermissions] | None,
-    ) -> tuple[bool, dict[str, str] | None, tuple[str, ...]]:
-        """Whether to enforce ccx's questions as well, a new choice to remember, and the
-        repository's MCP servers that must not pass as ccx's."""
-        setting = self.settings.get("CCX_REPO_PERMISSIONS")
-        if answer is None and setting == "allow":
-            return False, None, ()
-        team = proposal.team()
-        found = overrides.find(
-            project.path,
-            agent_files.folders(self.settings.home, project),
-            permission_rules(proposal.level, team.readers, TOOL_CHOICES[project.tools]),
-            proposal.level,
-            team.rules(proposal.level, proposal.limited),
-            TOOL_CHOICES[project.tools],
-        )
-        if found is None:
-            return (answer or setting) == "enforce", None, ()
-        if answer is None and setting == "enforce":
-            return True, None, found.servers
-        if answer is None:
-            answer = self._remembered(state, found)
-            if answer is not None:
-                rules = "ccx's" if answer == "enforce" else "the repository's looser"
-                print(
-                    f"Note: using {rules} OpenCode permission rules, as you chose for this "
-                    "project. Change this with ccx open --repo-permissions.",
-                    file=sys.stderr,
-                )
-                return answer == "enforce", None, found.servers if answer == "enforce" else ()
-        if answer is None:
-            if decide is None:
-                raise CcxError(
-                    f"{found.describe()}\nTo continue, run ccx open with --repo-permissions "
-                    "enforce or allow."
-                )
-            answer = decide(found)
-        if answer == "cancel":
-            raise CcxError("Cancelled; nothing was changed.")
-        choice = {"choice": answer, "overrides": found.digest}
-        return answer == "enforce", choice, found.servers if answer == "enforce" else ()
-
-    def _remembered(self, state: Path, found: Overrides) -> RepoPermissions | None:
-        try:
-            data = read_json(state / overrides.RECORD)
-            if data["overrides"] == found.digest and data["choice"] in ("enforce", "allow"):
-                return cast(RepoPermissions, data["choice"])
-        except (CcxError, KeyError, TypeError):
-            pass
-        return None
-
-    def check_context_size(
-        self,
-        project: Project,
-        decide: Callable[[ContextSize], int | None] | None,
-        decide_output: Callable[[OutputLimit], int | None] | None = None,
-        *,
-        ask: bool,
-        was_running: bool = False,
-        others: Iterable[str] = (),
-    ) -> None:
-        """Compare the stored context sizes of the default model and others with the server.
-
-        With ask, also ask for limits that neither side knows. OpenCode runs the same check at
-        startup and for every other selected model, but not for the models of agents. others are
-        those.
-        """
-        default = self.settings.get("INFERENCE_MODEL")
-        for model in dict.fromkeys([*([default] if default else []), *others]):
-            self._check_model_size(project, model, decide, decide_output, ask, was_running)
-
-    def _check_model_size(
-        self,
-        project: Project,
-        model: str,
-        decide: Callable[[ContextSize], int | None] | None,
-        decide_output: Callable[[OutputLimit], int | None] | None,
-        ask: bool,
-        was_running: bool,
-    ) -> None:
-        result = self._limits(project, model)
-        if result is None:
-            return
-        state, size = result["state"], ContextSize(model, result["stored"], result["server"])
-        if state == "kept":
-            print(
-                f"Note: {model} uses the stored context size of {size.stored} tokens; "
-                f"the server reports {size.server}.",
-                file=sys.stderr,
-            )
-        if state == "mismatch" or (state == "missing" and ask):
-            if decide is None:
-                detail = (
-                    f"the stored context size is {size.stored} tokens, but the server reports "
-                    f"{size.server}"
-                    if state == "mismatch"
-                    else "the server reports no context size, and none is stored"
-                )
-                default = model == self.settings.get("INFERENCE_MODEL")
-                later = "OpenCode asks at startup" if default else "ccx open asks in a terminal"
-                print(f"Warning: {model}: {detail}. {later}.", file=sys.stderr)
-                return
-            chosen = self._decided(project, decide(size), was_running)
-            args = [str(chosen)] + ([str(size.server)] if size.server else [])
-            if not self._save_limit(project, ["set", model, *args]):
-                return
-            if ask and decide_output:  # The default output limit depends on the new size.
-                result = self._limits(project, model) or {}
-        if ask and decide_output and result.get("askOutput"):
-            limit = OutputLimit(model, result["stored"], result["outputDefault"])
-            chosen = self._decided(project, decide_output(limit), was_running)
-            self._save_limit(project, ["set-output", model, str(chosen)])
-
-    def _save_limit(self, project: Project, args: list[str]) -> bool:
-        try:
-            self.docker.exec(project, ["node", CONTEXT_SIZES, *args])
-        except CcxError as exc:
-            print(f"Warning: the limit of {args[1]} was not saved: {exc}", file=sys.stderr)
-            return False  # Never block opening; OpenCode asks again.
-        return True
-
-    def _limits(self, project: Project, model: str) -> dict[str, Any] | None:
-        """Result of the check in context-sizes/sizes.mjs, or None if it failed."""
-        try:
-            output = self.docker.exec(project, ["node", CONTEXT_SIZES, "check", model]).stdout
-            result = json.loads(output)
-            return result if {"state", "stored", "server"} <= result.keys() else None
-        except (CcxError, ValueError, AttributeError):
-            return None  # Never block opening; OpenCode checks again.
-
-    def _decided(self, project: Project, chosen: int | None, was_running: bool) -> int:
-        if chosen is None:
-            if not was_running:  # Otherwise another session may be using the containers.
-                self.docker.remove(project)
-            raise CcxError("Cancelled; no further model limits were changed.")
-        return chosen
 
     def embedding_change(self, project: Project) -> str | None:
         """Why the index does not match the live embedding endpoint, or None."""
@@ -905,107 +678,4 @@ class Application:
     def verify(self, project: Project) -> dict[str, Any]:
         """Run the network and credential checks from docs/verification.md."""
         self.require_running(project)
-        failures: list[str] = []
-        version = self.docker.server_version()
-        try:
-            if int(version.split(".")[0]) < 26:
-                failures.append(f"Docker Engine {version} is older than 26.")
-        except ValueError:
-            failures.append(f"Unknown Docker Engine version {version!r}.")
-        args = ["python", "-m", "ccx.runtime.netcheck"]
-        if not project.semantic_enabled:
-            args.append("--skip-milvus")
-        for other in self.store.all() if project.semantic_enabled else ():
-            if other.slug != project.slug and other.semantic_enabled:
-                args += [
-                    "--other-database",
-                    other.milvus_name,
-                    "--other-collection",
-                    other.collection,
-                ]
-                break
-        checks: dict[str, Any] = json.loads(self.docker.exec(project, args).stdout)
-        expected_false = [
-            "public_dns",
-            "host_docker_internal_dns",
-            "direct_public_ip",
-            "direct_metadata",
-            "direct_private",
-            "etcd",
-            "minio",
-        ]
-        if not project.semantic_enabled:
-            expected_false += ["gateway_embedding", "gateway_milvus"]
-        for key in expected_false:
-            if checks.get(key) is not False:
-                failures.append(f"{key} should fail but succeeded.")
-        for key in (
-            "proxy_unlisted",
-            "proxy_bare_ip",
-            "proxy_metadata",
-            "proxy_private",
-            "proxy_host_gateway",
-            "proxy_listed_other_port",
-        ):
-            if checks.get(key) == 200:
-                failures.append(f"{key} should be denied by the egress proxy.")
-        if checks.get("proxy_listed") != 200:
-            failures.append("pypi.org:443 should be allowed by the egress proxy.")
-        milvus = checks.get("milvus", {})
-        if "error" in milvus:
-            failures.append(f"Milvus check failed: {milvus['error']}")
-        else:
-            extra = set(milvus.get("own_collections", [])) - {project.collection}
-            if extra:
-                failures.append(f"Project credentials see other collections: {sorted(extra)}")
-            # Milvus does not reject the list call: it returns only the collections that the user
-            # may see. A result without the names counts as a failure.
-            if milvus.get("other_list_status") == 0 and milvus.get("other_collections", True):
-                failures.append("Milvus lists the collections of another project.")
-            # Only a denial proves the isolation. Milvus checks permissions before it looks for the
-            # collection, so "not found" means that this project was allowed to look.
-            for call in ("query", "describe") if "other_list_status" in milvus else ():
-                key = f"other_{call}_status"
-                reason = milvus.get(f"other_{call}_reason") or "no reason"
-                if milvus.get(key) == 0:
-                    failures.append(f"Milvus {key} should be a permission error.")
-                elif reason != "StatusCode.PERMISSION_DENIED":
-                    failures.append(f"Milvus {key} should be a permission error, not: {reason}")
-        environ = self.docker.exec(
-            project, ["sh", "-c", "cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'"]
-        ).stdout
-        if checks.get("gitlab_unlisted", "refused") != "refused":
-            failures.append("The gateway should refuse GitLab requests that reviews do not need.")
-        for key in (
-            "INFERENCE_API_KEY",
-            "EMBEDDING_API_KEY",
-            "MILVUS_ROOT_PASSWORD",
-            "GITLAB_TOKEN",
-        ):
-            value = self.settings.get(key)
-            if len(value) >= 8 and value in environ:
-                failures.append(f"The agent container environment holds {key}.")
-        if project.gui:
-            checks["gui"], problems = self.verify_gui(project)
-            failures += problems
-        return {"checks": checks, "failures": failures, "ok": not failures}
-
-    def verify_gui(self, project: Project) -> tuple[dict[str, Any], list[str]]:
-        """Check that only this computer reaches the GUI, and only with the password."""
-        published = self.docker.published(project.relay)
-        expected = f"127.0.0.1:{project.ui_port}"
-        checks = {
-            "published": published,
-            "without_login": openchamber.request(project, "/api/config/settings"),
-            "foreign_host": openchamber.request(project, "/health", "ccx.invalid"),
-        }
-        failures: list[str] = []
-        if published != [expected]:
-            failures.append(f"The GUI should be published on {expected} only, not: {published}")
-        if checks["without_login"] in (0, 502, 504):  # The last two are from the relay.
-            failures.append("The GUI does not run, so its login was not checked. Run ccx open.")
-        elif checks["without_login"] != 401:
-            failures.append("The GUI should refuse requests without a login.")
-        if checks["foreign_host"] != 403:
-            failures.append("The GUI should refuse requests for another host name.")
-        return checks, failures
+        return verification.verify(self.docker, self.store, self.settings, project)

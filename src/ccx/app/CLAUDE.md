@@ -5,11 +5,21 @@ verify. How Docker, OpenCode, the network or the context tools work belongs in t
 
 ## Modules
 
-- `service.py`: `Application`, the only place that combines several adapters.
+- `service.py`: `Application`, which opens, refreshes and closes projects. Work that needs the operation lock
+  or combines the adapters belongs here.
+- `decisions.py`: whether an option, a remembered choice or an answer decides about permissions and the
+  repository's OpenCode config. Only `remember_config` writes, and its caller holds
+  `operation.lock`.
+- `model_limits.py`: compares context and output limits with the inference server, after the containers run.
+- `verification.py`: the checks of `ccx verify`. `docs/verification.md` lists them.
 - `updates.py`: finds what an older ccx generated. Only `record` writes, and `generated.json` holds shipped
   defaults only, never the user's values.
 - `inspection.py`: the report of `ccx config show`. `display` hides every value that it does not know.
 - `dependencies.py`: the report of `ccx deps status`, and the checks of the user's Dockerfile before a build.
+
+`decisions.py`, `model_limits.py` and `verification.py` are functions that get what they need as arguments, and
+do not import `service.py`. Pass `Application.settings`, not `Docker.settings`: only the first has the resolved
+model.
 
 The two reports must not create `Docker`, contact a service or write to the home.
 

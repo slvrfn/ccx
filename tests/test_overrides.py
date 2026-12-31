@@ -10,7 +10,8 @@ import pytest
 from click.testing import CliRunner
 
 from ccx.app.service import Application
-from ccx.cli.commands import ask_repo_permissions, cli
+from ccx.cli.commands import cli
+from ccx.cli.questions import ask_repo_permissions
 from ccx.config import LEVELS, Settings
 from ccx.errors import CcxError
 from ccx.io import read_json

@@ -15,7 +15,8 @@ from click.testing import CliRunner
 from filelock import FileLock
 
 from ccx.app.service import INDEX_DROPPED, Application, Removal
-from ccx.cli.commands import ask_remove_tools, ask_tools, cli
+from ccx.cli.commands import cli
+from ccx.cli.questions import ask_remove_tools, ask_tools
 from ccx.config import Settings, asset_root
 from ccx.containers.docker import Docker
 from ccx.context.graph.output import MARKER, claim_output

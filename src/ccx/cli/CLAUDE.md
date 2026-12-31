@@ -5,7 +5,9 @@ Parses commands, asks questions and prints. Decisions about a project, Docker ca
 
 ## Modules
 
-- `commands.py`: all Click commands, and the `ask_*` functions that `Application.open` gets as callbacks.
+- `commands.py`: all Click commands. They parse, call `Application` or another package, and print.
+- `questions.py`: the questions of `ccx open`. `Application.open` gets these `ask_*` functions as callbacks.
+- `agent_editor.py`: the table of `ccx agents`. `Draft` holds the changes until the user saves them.
 - `tui.py`: how questions look: `choose` (menu), `table` and `text`. It knows nothing about ccx, so do not
   import other ccx modules there.
 
@@ -25,8 +27,9 @@ Parses commands, asks questions and prints. Decisions about a project, Docker ca
 ## Questions
 
 - Ask through `tui.py`. A question must work as a menu and typed: `tui.available()` is false without a usable
-  terminal. Only `tui.table` has no typed form, so `ask_agents` uses `edit_typed` instead.
-- Ask only if `can_ask` is true. Otherwise pass `None` as the callback, and `Application` decides.
+  terminal. Only `tui.table` has no typed form, so `ask_agents` in `agent_editor.py` uses `edit_typed` instead.
+- In `open_project`, ask only if `can_ask` is true. Otherwise pass `None` as the callback, and `Application`
+  decides.
 - Leave out the default if Enter alone must not decide, such as for a deletion, a rebuild or permissions.
 - Esc raises `tui.Back`, a kind of `click.Abort`. Ctrl+C raises a plain `Abort`. Catch `Back` first if Esc
   should only go one step back.

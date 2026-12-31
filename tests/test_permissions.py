@@ -19,7 +19,8 @@ import yaml
 from click.testing import CliRunner
 
 from ccx.app.service import Application
-from ccx.cli.commands import ask_permissions, change_permissions, cli
+from ccx.cli.commands import cli
+from ccx.cli.questions import ask_permissions, change_permissions
 from ccx.config import LEVELS, Settings, asset_root
 from ccx.context.watch import is_running
 from ccx.errors import CcxError

@@ -10,8 +10,10 @@ import pytest
 from click.testing import CliRunner
 from filelock import FileLock
 
-from ccx.app.service import Application, ContextSize, OutputLimit
-from ccx.cli.commands import ask_context_size, ask_output_limit, cli, main
+from ccx.app.model_limits import ContextSize, OutputLimit, check_context_size
+from ccx.app.service import Application
+from ccx.cli.commands import cli, main
+from ccx.cli.questions import ask_context_size, ask_output_limit
 from ccx.config import Settings
 from ccx.context.watch import is_running
 from ccx.errors import CcxError
@@ -663,7 +665,7 @@ def test_context_size_mismatch_stores_the_choice(
 ) -> None:
     app = _size_app(settings, runner, "mismatch", stored=100, server=200)
     decide = Mock(return_value=chosen)
-    app.check_context_size(project, decide, ask=False)
+    check_context_size(app.docker, app.settings, project, decide, ask=False)
     decide.assert_called_once_with(ContextSize("org/m", 100, 200))
     assert _size_commands(app) == [["check", "org/m"], ["set", "org/m", str(chosen), "200"]]
 
@@ -674,7 +676,7 @@ def test_context_size_missing_asks_only_for_bifrost(
 ) -> None:
     app = _size_app(settings, runner, "missing")
     decide = Mock(return_value=300)
-    app.check_context_size(project, decide, ask=ask)
+    check_context_size(app.docker, app.settings, project, decide, ask=ask)
     assert decide.called is ask
     assert (["set", "org/m", "300"] in _size_commands(app)) is ask
 
@@ -685,7 +687,9 @@ def test_context_size_cancel_removes_only_new_containers(
 ) -> None:
     app = _size_app(settings, runner, "mismatch", stored=100, server=200)
     with pytest.raises(CcxError, match="Cancelled"):
-        app.check_context_size(project, lambda size: None, ask=False, was_running=was_running)
+        check_context_size(
+            app.docker, app.settings, project, lambda size: None, ask=False, was_running=was_running
+        )
     assert app.docker.remove.called is not was_running
     assert _size_commands(app) == [["check", "org/m"]]
 
@@ -699,7 +703,7 @@ def test_context_size_unattended_only_notifies(
     state: str,
 ) -> None:
     app = _size_app(settings, runner, state, stored=100, server=200)
-    app.check_context_size(project, None, ask=False)
+    check_context_size(app.docker, app.settings, project, None, ask=False)
     error = capsys.readouterr().err
     assert "100" in error and "200" in error
     assert _size_commands(app) == [["check", "org/m"]]
@@ -716,12 +720,14 @@ def test_context_sizes_of_agent_models(
     app = _size_app(settings, runner, "missing")
     settings.values["INFERENCE_MODEL"] = default
     others = ["org/m", "small", "small"]
-    app.check_context_size(project, None, ask=True, others=others)
+    check_context_size(app.docker, app.settings, project, None, ask=True, others=others)
     assert _size_commands(app) == [["check", "org/m"], ["check", "small"]]  # Each model once.
     warnings = capsys.readouterr().err.splitlines()
     assert ("OpenCode asks at startup" in warnings[0]) is bool(default)
     assert "small: the server reports no" in warnings[1] and "ccx open asks" in warnings[1]
-    app.check_context_size(project, lambda size: len(size.model), ask=True, others=others)
+    check_context_size(
+        app.docker, app.settings, project, lambda size: len(size.model), ask=True, others=others
+    )
     assert ["set", "small", "5"] in _size_commands(app)
 
 
@@ -730,10 +736,10 @@ def test_context_size_check_never_blocks_opening(
 ) -> None:
     app = _size_app(settings, runner, "ok")
     app.docker.exec.side_effect = CcxError("failed")
-    app.check_context_size(project, None, ask=True)
+    check_context_size(app.docker, app.settings, project, None, ask=True)
     settings.values["INFERENCE_MODEL"] = ""
     app.docker.exec.reset_mock()
-    app.check_context_size(project, None, ask=True)
+    check_context_size(app.docker, app.settings, project, None, ask=True)
     app.docker.exec.assert_not_called()
 
 
@@ -784,7 +790,7 @@ def test_output_limit_is_asked_after_the_context_size(
     second = Result(json.dumps({"state": "ok", "server": None, **OUTPUT}))
     app.docker.exec.side_effect = [first, Result(), second, Result()]
     output = Mock(return_value=700)
-    app.check_context_size(project, lambda size: 1000, output, ask=True)
+    check_context_size(app.docker, app.settings, project, lambda size: 1000, output, ask=True)
     output.assert_called_once_with(OutputLimit("org/m", 1000, 500))
     assert [command[0] for command in _size_commands(app)] == [
         "check",
@@ -801,7 +807,9 @@ def test_output_limit_not_asked(
 ) -> None:
     app = _size_app(settings, runner, "ok", **OUTPUT)
     output = Mock()
-    app.check_context_size(project, None, output if terminal else None, ask=ask)
+    check_context_size(
+        app.docker, app.settings, project, None, output if terminal else None, ask=ask
+    )
     output.assert_not_called()
     assert _size_commands(app) == [["check", "org/m"]]
 
@@ -809,7 +817,7 @@ def test_output_limit_not_asked(
 def test_output_limit_cancel(settings: Settings, runner: FakeRunner, project: Project) -> None:
     app = _size_app(settings, runner, "ok", **OUTPUT)
     with pytest.raises(CcxError, match="Cancelled"):
-        app.check_context_size(project, None, lambda limit: None, ask=True)
+        check_context_size(app.docker, app.settings, project, None, lambda limit: None, ask=True)
     app.docker.remove.assert_called_once_with(project)
     assert _size_commands(app) == [["check", "org/m"]]
 
@@ -843,7 +851,9 @@ def test_failed_save_does_not_block_opening(
         return next(results) if args[2] == "check" else Result()
 
     app.docker.exec.side_effect = execute
-    app.check_context_size(project, lambda size: 1000, lambda limit: 700, ask=True)
+    check_context_size(
+        app.docker, app.settings, project, lambda size: 1000, lambda limit: 700, ask=True
+    )
     assert "was not saved: disk full" in capsys.readouterr().err
     assert len(_size_commands(app)) == expected
     app.docker.remove.assert_not_called()
