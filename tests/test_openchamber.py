@@ -26,17 +26,17 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
-from ccx import openchamber
-from ccx.cli import cli
+from ccx.app.dependencies import check_build
+from ccx.app.service import Application
+from ccx.cli.commands import cli
 from ccx.config import Settings, asset_root, shipped_defaults
-from ccx.dependencies import check_build
-from ccx.docker import Docker
+from ccx.containers import openchamber
+from ccx.containers.docker import Docker
 from ccx.errors import CcxError
-from ccx.generated import managed_config
 from ccx.io import read_json, write_json
+from ccx.opencode.generated import managed_config
 from ccx.project import Project
 from ccx.runtime import openchamber as runtime
-from ccx.service import Application
 from tests.conftest import FakeRunner, StubAgent, configured
 from tests.test_opencode_permissions import script, shell, write
 from tests.test_service_network import GOOD, ScriptedRunner, app_for
@@ -312,7 +312,7 @@ def test_free_finds_a_listener(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_open_prints_the_address_and_returns(
     settings: Settings, project: Project, app: Application, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("ccx.cli.Application", lambda settings: app)
+    monkeypatch.setattr("ccx.cli.commands.Application", lambda settings: app)
     args = ["--home", str(settings.home), "open", str(project.path), "--tools", "none"]
     result = CliRunner().invoke(cli, [*args, "--ui", "openchamber"])
     assert result.exit_code == 0, result.output
@@ -336,7 +336,7 @@ def test_open_prints_the_address_and_returns(
 def test_no_interactive_does_not_start_the_gui(
     settings: Settings, project: Project, app: Application, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("ccx.cli.Application", lambda settings: app)
+    monkeypatch.setattr("ccx.cli.commands.Application", lambda settings: app)
     args = ["--home", str(settings.home), "open", str(project.path), "--tools", "none"]
     result = CliRunner().invoke(cli, [*args, "--ui", "openchamber", "--no-interactive"])
     assert result.exit_code == 0, result.output
@@ -359,11 +359,11 @@ def test_close_stops_the_watcher(
 ) -> None:
     gui = opened(app, project, "openchamber")
     watching = [True]
-    monkeypatch.setattr("ccx.service.is_running", lambda state: watching[0])
+    monkeypatch.setattr("ccx.app.service.is_running", lambda state: watching[0])
     with pytest.raises(CcxError, match="Stop the watcher"):
         app.close(replace(gui, ui="terminal"))
-    monkeypatch.setattr("ccx.service.stop_watcher", lambda state: watching.clear())
-    monkeypatch.setattr("ccx.service.is_running", lambda state: bool(watching))
+    monkeypatch.setattr("ccx.app.service.stop_watcher", lambda state: watching.clear())
+    monkeypatch.setattr("ccx.app.service.is_running", lambda state: bool(watching))
     app.close(gui)
 
 

@@ -40,8 +40,8 @@ def test_real_semantic_lifecycle_and_transfer(
     from milvus_lite.server import Server
     from pymilvus import Collection, CollectionSchema, DataType, FieldSchema, connections, utility
 
+    from ccx.context.mcp_client import result_text, session
     from ccx.errors import CcxError
-    from ccx.mcp_client import result_text, session
     from ccx.runtime import mcp_server, transfer
 
     node_modules = Path(os.environ["CCX_UPSTREAM_NODE_MODULES"])

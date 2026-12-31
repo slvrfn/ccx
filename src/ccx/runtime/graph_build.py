@@ -4,8 +4,8 @@ import argparse
 import os
 from pathlib import Path
 
-from ccx.graph.output import claim_output
-from ccx.graph.status import graph_status
+from ccx.context.graph.output import claim_output
+from ccx.context.graph.status import graph_status
 from ccx.io import read_json, safe_child
 from ccx.process import SubprocessRunner
 from ccx.runtime.state import lock, root

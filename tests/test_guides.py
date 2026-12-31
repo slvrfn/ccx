@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from ccx.cli import cli
+from ccx.cli.commands import cli
 from ccx.config import Settings
-from ccx.generated import write_project_files
+from ccx.opencode.generated import write_project_files
 from ccx.project import Project, ProjectStore
 
 GUIDES = Path(__file__).resolve().parents[1] / "docs/guides"

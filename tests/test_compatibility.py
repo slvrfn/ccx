@@ -7,14 +7,14 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
-from ccx.cli import cli
-from ccx.compatibility import notes, replaced_model
+from ccx.app.service import Application
+from ccx.cli.commands import cli
 from ccx.config import Settings
 from ccx.io import read_json
-from ccx.models import Catalog, Model
-from ccx.policy import HttpRule, Policy
+from ccx.network.models import Catalog, Model
+from ccx.network.policy import HttpRule, Policy
+from ccx.opencode.compatibility import notes, replaced_model
 from ccx.project import Project
-from ccx.service import Application
 from tests.test_overrides import write
 from tests.test_service_network import GOOD, ScriptedRunner, app_for
 from tests.test_updates import snapshot

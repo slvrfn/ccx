@@ -53,7 +53,7 @@ decided at the first open without Graphify and stays, also after `ccx clear-grap
 
 ccx's own source, including both adapters, is in every image. The tools and their packages are not.
 
-**Agents.** `agent_files.py` renders the user's agents for each project. Sections such as
+**Agents.** `opencode/agent_files.py` renders the user's agents for each project. Sections such as
 `{{ccx:graphify}}...{{ccx:end}}` keep the text about a tool in the prompt that it belongs to. A file in
 `projects/<slug>/agents/` replaces the shared one. The repository's own agent with the same name wins
 over both. ccx reads rules from the source files, so sections are not allowed in the header.
@@ -201,9 +201,9 @@ the agent that started it, and "Allow always" is saved for the project, not the 
 
 The managed settings are in `agent/managed/`, mounted read-only at `/etc/opencode`.
 
-- **Levels** (`permissions.py`) come from one table with a column per level, so no level can be
+- **Levels** (`opencode/permissions.py`) come from one table with a column per level, so no level can be
   looser than a stricter one.
-- **Roles** (`permissions.py`) deny first and then list exceptions. Because these rules load
+- **Roles** (`opencode/permissions.py`) deny first and then list exceptions. Because these rules load
   last, they would undo stricter rules of the repository or the agent. Each exception therefore
   gets the strictest of the level and those rules, and narrower rules inside it are repeated. Only
   the reading commands of the read-only shell do not take the level's questions; `mkdir`, which
@@ -211,7 +211,7 @@ The managed settings are in `agent/managed/`, mounted read-only at `/etc/opencod
   Where ccx cannot express what two patterns share, it chooses the stricter result.
   Rules for nested subagents depend on the agent's `mode`, because OpenCode's rules belong to an
   agent and not to its depth.
-- **Assignment** (`assignments.py`) lists the agents on the host, without running code from the
+- **Assignment** (`opencode/assignments.py`) lists the agents on the host, without running code from the
   repository, and suggests a role from the name and description. An agent's own rules can only make
   the suggestion stricter. ccx writes rules only for agents that exist: OpenCode would create the
   others. The shared agents therefore count only in a session that has them. They are read before
@@ -234,7 +234,7 @@ would not cover them. `full` keeps OpenCode's defaults.
 
 ### Repository config that does not work
 
-`overrides.py` asks whether the repository loosens ccx's rules. `compatibility.py` asks whether its
+`opencode/overrides.py` asks whether the repository loosens ccx's rules. `opencode/compatibility.py` asks whether its
 config works in the container. It only reads, and prints notes in `ccx open`:
 
 - **Providers:** OpenCode turns `enabled_providers` into a denial of all others, which would leave no
@@ -260,7 +260,7 @@ the rest of `agent/opencode/` into OpenCode's global config folder, which OpenCo
 repository. Do not put these agents in `/etc/opencode/agents`: OpenCode would then apply their own rules
 after the role limits.
 
-`conflicts.py` finds agents that both sides define, another default agent, and linked agent folders. A
+`opencode/conflicts.py` finds agents that both sides define, another default agent, and linked agent folders. A
 JSON entry without a prompt is not a conflict, because it only changes ccx's agent. The answer becomes an
 `agent_files.Setup`, which decides what is rendered, which agents get rules, and what OpenCode loads:
 
@@ -298,7 +298,7 @@ The prompt of `ultracode` contains scripts for the agent to adapt. The tests run
 runtime, which supports only a part of JavaScript. After an upgrade, check that `agent()` still has
 the options that the prompt uses.
 
-`overrides.py` finds looser rules before `ccx open` writes anything. It reads the repository's
+`opencode/overrides.py` finds looser rules before `ccx open` writes anything. It reads the repository's
 config in OpenCode's order and compares results, not text: for each pair of a ccx question and
 a looser repository rule it builds commands that both match, and evaluates them with and
 without the repository. It runs on the host, so the repository's plugins do not run before
@@ -337,13 +337,13 @@ that the files have in the image, `/opt/ccx/ccx/assets/egm`. They are read-only 
 
 Upstream's guard plugin registers the reviewers, removes inherited instructions and all tools but
 `read` and `glob` from them, and rejects a review if a required file was not read. ccx connects it as
-follows (`egm.py`, `generated.py`, `permissions.py`):
+follows (`opencode/egm.py`, `opencode/generated.py`, `opencode/permissions.py`):
 
 | What | Where | Why |
 | --- | --- | --- |
 | `skills`, `agents`, `commands` | `agent/opencode.json` | Upstream's `default_agent` is left out, so `CCX_START_AGENT` decides |
-| No catch-all rule for `egm` | `agents()` in `egm.py` | Upstream's first rule asks before everything. An agent's rules load after the level's, so `ls` would ask even in `open`. Upstream's narrower rules stay |
-| Sentences about what `egm` may write | `LIMITS` in `egm.py`, added to its prompt | Upstream does not know the role. Added only while `egm` is a `designer`. After a denied command, a model can conclude that it cannot write at all |
+| No catch-all rule for `egm` | `agents()` in `opencode/egm.py` | Upstream's first rule asks before everything. An agent's rules load after the level's, so `ls` would ask even in `open`. Upstream's narrower rules stay |
+| Sentences about what `egm` may write | `LIMITS` in `opencode/egm.py`, added to its prompt | Upstream does not know the role. Added only while `egm` is a `designer`. After a denied command, a model can conclude that it cannot write at all |
 | The guard | Managed `plugins` | A repository could turn off a plugin from `opencode.json`. Managed plugins also load last, so the guard can remove what ccx's and the user's plugins add |
 | Role `designer` for `egm` | Managed `agents` | Limits edits to Markdown and `.egm/`, because EGM lets the user save a design anywhere. Files that instruct agents (`GUIDES`) ask, because injected text in a document could make `egm` change them. `mkdir` is allowed, because models often create a folder first. The role does not deny starting agents: that would hide the tool, and the guard allows only its reviewers |
 | Reviewers may start, and read their bundle | Level rules, at every level | Otherwise `strict` asks, and with `enforce` its policies outrank the guard |
@@ -359,12 +359,12 @@ the older version or decide how to replace the adapter.
 
 ## GitLab merge requests
 
-`gitlab.py` finds the projects at `ccx open`: the remotes whose host is that of `GITLAB_URL`. The result is
+`network/gitlab.py` finds the projects at `ccx open`: the remotes whose host is that of `GITLAB_URL`. The result is
 part of the policy (`Policy.gitlab`), from which the gateway's route, its alias `gitlab-api`, and the
 container's environment follow. If there is no access, the container gets only the reason
 (`CCX_GITLAB_PROBLEM`), which `ccx-mr check` prints.
 
-**Gateway.** `render.py` writes an nginx `map` over `METHOD:URI` with one anchored pattern for each kind of
+**Gateway.** `network/render.py` writes an nginx `map` over `METHOD:URI` with one anchored pattern for each kind of
 request, and everything else gets 403:
 
 | Allowed, only for the repository's projects | For |
@@ -399,7 +399,7 @@ OpenCode starts subagents. That it does not learn the reviewer's opinion depends
 
 Each open writes `projects/<slug>/generated.json`: the ccx version, a digest of the
 installed package, and the shipped default settings. It holds no user values. On the next
-open, `updates.py` compares it with the installed ccx before anything is written, and
+open, `app/updates.py` compares it with the installed ccx before anything is written, and
 `ccx open` asks before it continues. The digest is needed because two builds can have the
 same version. Generated files without a readable record count as older.
 
@@ -582,7 +582,7 @@ whitespace, quotes, backslashes, `$`, `;`, or braces at load time.
 
 ### Model discovery
 
-`src/ccx/models.py` requests `<INFERENCE_API_BASE_URL>/models` on the host, after the
+`src/ccx/network/models.py` requests `<INFERENCE_API_BASE_URL>/models` on the host, after the
 policy is loaded and before any container change. The list goes into `opencode.json`.
 Only the default model goes into `runtime.env`, so a changed list does not recreate the
 stack, with one exception: the managed settings name the models of agents, and replace a repository's default model
@@ -630,7 +630,7 @@ warning and does not stop `ccx open`.
 
 ### Policy model
 
-`src/ccx/policy.py` loads the baseline, then `$CCX_HOME/policy.d/*.yaml`, then
+`src/ccx/network/policy.py` loads the baseline, then `$CCX_HOME/policy.d/*.yaml`, then
 `$CCX_HOME/projects/<slug>/policy.yaml`, then `$CCX_POLICY_DIR/*.yaml`. The baseline
 lists `pypi.org` and `files.pythonhosted.org`. Last, ccx adds the host and port of
 `INFERENCE_API_BASE_URL` with the source `settings`, unless it is an IP address or not a
@@ -646,7 +646,7 @@ Model traffic does not depend on these entries. ccx derives one
 gateway route for each from `INFERENCE_API_BASE_URL` (and the embedding
 equivalent, `EMBEDDING_API_BASE_URL`): `inference:8080` and `embedding:8081`.
 
-`src/ccx/render.py` turns the policy into `squid.conf` and `nginx.conf`. Squid
+`src/ccx/network/render.py` turns the policy into `squid.conf` and `nginx.conf`. Squid
 evaluates, in order: deny bare IP hosts, deny the hard deny list (`dst` on the
 resolved address: IPv4 private, loopback, link-local, CGNAT, `0.0.0.0/8`, and
 IPv6 `::1`, `fe80::/10`, `fc00::/7`), deny non-`CONNECT`, allow each listed host
@@ -722,7 +722,7 @@ directly into the target collection and drops it on failure.
 `SIDECAR_MODE=local` uses the shared platform. `SIDECAR_MODE=remote` routes the
 `milvus` alias to `MILVUS_REMOTE_ADDRESS` with TLS verification, and does not
 start the platform. The agent configuration is the same in both modes (tested).
-The remote `Provisioner` is an interface with a stub in `src/ccx/provision.py`. A
+The remote `Provisioner` is an interface with a stub in `src/ccx/network/provision.py`. A
 remote owner supplies a package with the
 entry point group `ccx.provisioners`, name `remote`. Until then, remote mode
 stops with a clear error.

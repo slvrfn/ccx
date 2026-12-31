@@ -33,6 +33,7 @@ PROJECT_PINS = (
     "CCX_GATEWAY_IMAGE",
 )
 TEMPLATE_RECORD = "templates.json"
+NOT_SHIPPED = ("__pycache__", "CLAUDE.md")  # In a checkout only; no part of a ccx build.
 LEVELS = ("strict", "standard", "open")  # Values of CCX_AGENT_PERMISSIONS, strictest first.
 
 
@@ -389,7 +390,7 @@ class Settings:
             package,
             self.home / "src" / "ccx",
             dirs_exist_ok=True,
-            ignore=shutil.ignore_patterns("__pycache__"),
+            ignore=shutil.ignore_patterns(*NOT_SHIPPED),
         )
         print(f"Copied {package} -> {self.home / 'src' / 'ccx'}")
 

@@ -10,20 +10,20 @@ import pytest
 from click.testing import CliRunner
 from filelock import FileLock
 
-from ccx.cli import ask_context_size, ask_output_limit, cli, main
+from ccx.app.service import Application, ContextSize, OutputLimit
+from ccx.cli.commands import ask_context_size, ask_output_limit, cli, main
 from ccx.config import Settings
+from ccx.context.watch import is_running
 from ccx.errors import CcxError
-from ccx.models import Catalog, Model
+from ccx.network.models import Catalog, Model
+from ccx.network.provision import Credentials
 from ccx.process import Result
 from ccx.project import Project, ProjectStore
-from ccx.provision import Credentials
-from ccx.service import Application, ContextSize, OutputLimit
-from ccx.watch import is_running
 from tests.conftest import FakeRunner, StubAgent, write_bundle
 
 
 def test_baseline(settings: Settings, project: Project, runner: FakeRunner) -> None:
-    from ccx.generated import write_project_files
+    from ccx.opencode.generated import write_project_files
 
     run = CliRunner()
     args = ["--home", str(settings.home)]
@@ -42,7 +42,7 @@ def test_baseline(settings: Settings, project: Project, runner: FakeRunner) -> N
         "claude_context": "ok",
     }
     with (
-        patch("ccx.service.is_running", return_value=True),
+        patch("ccx.app.service.is_running", return_value=True),
         pytest.raises(CcxError, match="watcher"),
     ):
         Application(settings, runner).open(project.path, tools="both")
@@ -67,7 +67,7 @@ def test_inspection(tmp_path: Path, project: Project, runner: FakeRunner) -> Non
         "CCX_POLICY_DIR": str(tmp_path / "extra rules"),
         "GRAPHIFY_COMMIT_OUTPUT": "false",
     }
-    with patch("ccx.cli.Application", side_effect=AssertionError):
+    with patch("ccx.cli.commands.Application", side_effect=AssertionError):
         result = run.invoke(cli, args, env=env)
     report = json.loads(result.stdout)
     assert report["home"] == str(home) and not home.exists() and not runner.calls
@@ -196,8 +196,8 @@ def host(
 ) -> Host:
     ProjectStore(settings.home).save(project)
     semantic = AsyncMock(return_value='{"found": "semantic answer"}')
-    monkeypatch.setattr("ccx.semantic.call", semantic)
-    monkeypatch.setattr("ccx.service.SubprocessRunner", lambda: runner)
+    monkeypatch.setattr("ccx.context.semantic.call", semantic)
+    monkeypatch.setattr("ccx.app.service.SubprocessRunner", lambda: runner)
     runner.response = Result(stdout="container answer")
     return Host(settings, project, runner, semantic)
 
@@ -416,7 +416,7 @@ def _invoke_open(
 
 
 @pytest.mark.parametrize("keep_alive", [False, True])
-@patch("ccx.cli.Application")
+@patch("ccx.cli.commands.Application")
 def test_open_releases_shared_agents_after_interactive(
     mock_app_class: Mock,
     settings: Settings,
@@ -441,7 +441,7 @@ def test_open_releases_shared_agents_after_interactive(
     assert made == (session[:-1] if keep_alive else session)
 
 
-@patch("ccx.cli.Application")
+@patch("ccx.cli.commands.Application")
 def test_open_reports_busy_watcher_on_exit(
     mock_app_class: Mock, settings: Settings, project: Project
 ) -> None:
@@ -461,7 +461,7 @@ def test_end_session_stops_watcher_before_containers(
     app = Application(settings, runner)
     steps: list[str] = []
     with (
-        patch("ccx.service.stop_watcher", side_effect=lambda _: steps.append("stop")),
+        patch("ccx.app.service.stop_watcher", side_effect=lambda _: steps.append("stop")),
         patch.object(app.docker, "remove", side_effect=lambda _: steps.append("remove")),
     ):
         assert app.end_session(project)
@@ -473,14 +473,14 @@ def test_end_session_keeps_containers_while_watcher_is_busy(
 ) -> None:
     app = Application(settings, runner)
     with (
-        patch("ccx.service.stop_watcher", side_effect=CcxError("busy")),
+        patch("ccx.app.service.stop_watcher", side_effect=CcxError("busy")),
         patch.object(app.docker, "remove") as remove,
     ):
         assert not app.end_session(project)
     remove.assert_not_called()
 
 
-@patch("ccx.cli.Application")
+@patch("ccx.cli.commands.Application")
 def test_open_no_interactive_skips_agent_sync(
     mock_app_class: Mock, settings: Settings, project: Project
 ) -> None:
@@ -586,9 +586,9 @@ def _open_with_change(
         return project
 
     with (
-        patch("ccx.cli.Application") as ctor,
-        patch("ccx.cli.has_terminal", return_value=terminal),
-        patch("ccx.cli.watch.start") as start,
+        patch("ccx.cli.commands.Application") as ctor,
+        patch("ccx.cli.commands.has_terminal", return_value=terminal),
+        patch("ccx.cli.commands.watch.start") as start,
     ):
         ctor.return_value.settings = settings
         ctor.return_value.open.side_effect = fake_open
@@ -760,9 +760,9 @@ def test_cli_context_size_callback_needs_a_terminal(
     settings: Settings, project: Project, args: list[str], terminal: bool
 ) -> None:
     with (
-        patch("ccx.cli.Application") as ctor,
-        patch("ccx.cli.has_terminal", return_value=terminal),
-        patch("ccx.cli.watch.start"),
+        patch("ccx.cli.commands.Application") as ctor,
+        patch("ccx.cli.commands.has_terminal", return_value=terminal),
+        patch("ccx.cli.commands.watch.start"),
     ):
         ctor.return_value.open.return_value = project
         ctor.return_value.choose_tools.return_value = "both"
@@ -858,7 +858,7 @@ def test_gateway_config_does_not_depend_on_agent_or_detection(
     for agent in (None, StubAgent()):
         for bifrost in (True, False):
             catalog = Catalog((Model("m"),), bifrost)
-            monkeypatch.setattr("ccx.models.fetch_models", lambda settings, c=catalog: c)
+            monkeypatch.setattr("ccx.network.models.fetch_models", lambda settings, c=catalog: c)
             app = Application(settings, runner, Mock())
             app.provisioner.provision.return_value = Credentials("ccx_x:secret", "ccx_x")
             app.docker.ensure = Mock()

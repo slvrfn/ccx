@@ -5,7 +5,7 @@ import json
 from typing import Any
 
 from ccx.config import Settings
-from ccx.mcp_client import call
+from ccx.context.mcp_client import call
 from ccx.project import Project
 
 

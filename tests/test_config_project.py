@@ -179,6 +179,7 @@ def test_init_idempotent_preserves_secret(settings: Settings) -> None:
     assert (settings.home / ".env").read_text() == content
     assert settings.check() == {"missing": [], "unknown_or_stale": []}
     assert (settings.home / "src/ccx/runtime/upstream.mjs").exists()
+    assert not [*settings.home.rglob("CLAUDE.md")]
 
 
 def test_init_leaves_project_pins_to_the_release(settings: Settings) -> None:

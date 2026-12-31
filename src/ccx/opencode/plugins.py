@@ -9,10 +9,10 @@ from typing import Any
 
 from filelock import FileLock, Timeout
 
+from ccx.context.watch import is_running
 from ccx.errors import CcxError
 from ccx.io import atomic_write, read_json, write_json
 from ccx.project import Project, ProjectStore
-from ccx.watch import is_running
 
 GUIDE = "Use a reviewed self-contained .js file. See docs/guides/team-setup.md for bundling."
 NEXT = "Exit OpenCode, stop any watcher and run ccx open . in the target project."

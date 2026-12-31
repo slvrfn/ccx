@@ -18,17 +18,19 @@ import pytest
 import yaml
 from click.testing import CliRunner
 
-from ccx import agent_files, assignments
-from ccx.agent_files import Setup
-from ccx.assignments import Agent, Proposal, detect_tests, inventory, propose, suggest
-from ccx.cli import ask_permissions, change_permissions, cli
+from ccx.app.service import Application
+from ccx.cli.commands import ask_permissions, change_permissions, cli
 from ccx.config import LEVELS, Settings, asset_root
+from ccx.context.watch import is_running
 from ccx.errors import CcxError
-from ccx.generated import managed_config, opencode_config
 from ccx.io import read_json, write_json
-from ccx.models import Catalog
-from ccx.overrides import RANK, Rule, decide, find, legacy_rules, matches
-from ccx.permissions import (
+from ccx.network.models import Catalog
+from ccx.opencode import agent_files, assignments
+from ccx.opencode.agent_files import Setup
+from ccx.opencode.assignments import Agent, Proposal, detect_tests, inventory, propose, suggest
+from ccx.opencode.generated import managed_config, opencode_config
+from ccx.opencode.overrides import RANK, Rule, decide, find, legacy_rules, matches
+from ccx.opencode.permissions import (
     BUILTIN_TEAM,
     DEFAULT_TESTS,
     ROLES,
@@ -39,10 +41,8 @@ from ccx.permissions import (
     load_roles,
     permission_rules,
 )
-from ccx.plugins import NEXT
+from ccx.opencode.plugins import NEXT
 from ccx.project import Project
-from ccx.service import Application
-from ccx.watch import is_running
 from tests.conftest import StubAgent, configured
 from tests.test_overrides import tool_policy, write
 from tests.test_service_network import GOOD, ScriptedRunner, app_for
@@ -891,7 +891,7 @@ def test_answers_survive_a_later_error(
 ) -> None:
     ask = Mock(side_effect=lambda proposal: replace(proposal, level="strict"))
     with monkeypatch.context() as patch:
-        patch.setattr("ccx.service.resolve_models", Mock(side_effect=CcxError("unreachable")))
+        patch.setattr("ccx.app.service.resolve_models", Mock(side_effect=CcxError("unreachable")))
         with pytest.raises(CcxError, match="unreachable"):
             open_project(app, project, on_permissions=ask)
     assert level_of(open_project(reopened(app), project, on_permissions=ask)) == "strict"
@@ -1194,7 +1194,9 @@ def test_model_when_the_endpoint_is_down(
     state = home / "projects" / project.slug
     assert run(home, "agents", "model", "explore", "listed-model", *where)[0] == 0
     stored = {"explore": "listed-model"}
-    monkeypatch.setattr("ccx.models.fetch_models", Mock(side_effect=CcxError("No connection.")))
+    monkeypatch.setattr(
+        "ccx.network.models.fetch_models", Mock(side_effect=CcxError("No connection."))
+    )
     for name in ("general", "explore"):  # A model that cannot be checked is not saved.
         code, output = run(home, "agents", "model", name, "a", *where)
         assert code == 1 and "No connection." in output and "nothing was changed" in output
@@ -1218,7 +1220,7 @@ def outage(monkeypatch: pytest.MonkeyPatch) -> Callable[[], Any]:
     """A context in which the model list cannot be loaded. INFERENCE_MODEL is a."""
     monkeypatch.setenv("INFERENCE_MODEL", "a")
     failure = Mock(side_effect=CcxError("No connection."))
-    return lambda: patch("ccx.models.fetch_models", failure)
+    return lambda: patch("ccx.network.models.fetch_models", failure)
 
 
 def test_an_outage_keeps_the_models(
@@ -1458,7 +1460,7 @@ def test_undecided_conflicts_stop_the_commands(
 def wizard(home: Path, project: Project, *lines: str) -> str:
     """The output of ccx agents for these answers. Without save or cancel, the input ends early."""
     args = ["--home", str(home), "agents", "--project", str(project.path)]
-    with patch("ccx.cli.has_terminal", return_value=True):
+    with patch("ccx.cli.commands.has_terminal", return_value=True):
         result = CliRunner().invoke(cli, args, input="".join(f"{line}\n" for line in lines))
     assert result.exit_code == 0, result.output
     return result.output
@@ -1534,7 +1536,9 @@ def test_wizard_without_a_model_list(
     listed_models[:] = ["a"]
     assignments.set_model(home, project.path, "explore", "a")
     state = home / "projects" / project.slug
-    monkeypatch.setattr("ccx.models.fetch_models", Mock(side_effect=CcxError("No connection.")))
+    monkeypatch.setattr(
+        "ccx.network.models.fetch_models", Mock(side_effect=CcxError("No connection."))
+    )
     output = wizard(home, project, "explore", "", "tester", "general", "tester", "save")
     assert "No connection. So you can change roles now" in output
     assert "1  a (now, not checked)" in output and "Model of general" not in output
@@ -1542,7 +1546,7 @@ def test_wizard_without_a_model_list(
     assert choices.models == {"explore": "a"} and choices.roles.keys() == {"explore", "general"}
     wizard(home, project, "explore", "session", "", "save")
     assert not assignments.load_choices(state).models
-    monkeypatch.setattr("ccx.models.fetch_models", lambda settings: Catalog())
+    monkeypatch.setattr("ccx.network.models.fetch_models", lambda settings: Catalog())
     assert "lists no chat models. So you" in wizard(home, project, "cancel")
 
 
@@ -1602,7 +1606,7 @@ def test_wizard_keeps_the_answers_if_it_cannot_save(
 ) -> None:
     listed_models[:] = ["a"]
     running = Mock(side_effect=[True, False])
-    monkeypatch.setattr("ccx.plugins.is_running", running)
+    monkeypatch.setattr("ccx.opencode.plugins.is_running", running)
     output = wizard(home, project, "explore", "a", "", "save", "save")
     assert "Not saved: Stop the watcher" in output and "explore uses a" in output
     assert assignments.load_choices(home / "projects" / project.slug).models == {"explore": "a"}
@@ -1654,7 +1658,7 @@ def test_commands_wait_for_the_watcher(
     home: Path, project: Project, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert not is_running(home)
-    monkeypatch.setattr("ccx.plugins.is_running", lambda state: True)
+    monkeypatch.setattr("ccx.opencode.plugins.is_running", lambda state: True)
     code, output = run(home, "agents", "tests", "x/*", "--project", str(project.path))
     assert code == 1 and "Stop the watcher" in output
 

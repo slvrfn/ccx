@@ -94,7 +94,7 @@ async function modelPage(path, accept) {
 /** The limits the server reports now, null for each it leaves out; undefined if unreachable. */
 export async function serverLimits(model) {
   try {
-    // As in src/ccx/models.py: Bifrost's own list, through its gateway route, or the generic one.
+    // As in src/ccx/network/models.py: Bifrost's own list, through its gateway route, or the generic one.
     const native = `/bifrost/v1/models?page_size=${PAGE_SIZE}`;
     const isBifrost = (body) => body.extra_fields !== null && typeof body.extra_fields === "object";
     let page = (await modelPage(native, isBifrost)) ?? (await modelPage("/v1/models", () => true));

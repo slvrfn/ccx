@@ -10,14 +10,14 @@ from unittest.mock import MagicMock, Mock
 import pytest
 
 from ccx.config import Settings
-from ccx.docker import Docker
+from ccx.containers.docker import Docker
+from ccx.context.graph.output import claim_output
+from ccx.context.transfer import Transfers, create_bundle, extract_bundle
 from ccx.errors import CcxError
-from ccx.graph.output import claim_output
 from ccx.io import write_json
 from ccx.process import Result
 from ccx.project import Project
 from ccx.runtime import transfer
-from ccx.transfer import Transfers, create_bundle, extract_bundle
 from tests.conftest import FakeRunner, write_bundle
 
 

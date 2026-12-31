@@ -8,12 +8,12 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from ccx import models
 from ccx.config import Settings
 from ccx.errors import CcxError
+from ccx.network import models
 
-# Imported before the autouse fixture replaces ccx.models.fetch_models.
-from ccx.models import Catalog, Model, fetch_models, resolve_models
+# Imported before the autouse fixture replaces ccx.network.models.fetch_models.
+from ccx.network.models import Catalog, Model, fetch_models, resolve_models
 
 KEY = "real-secret-key"
 

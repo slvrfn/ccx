@@ -9,14 +9,14 @@ import click
 import pytest
 from click.testing import CliRunner
 
-from ccx.agent_files import Setup
-from ccx.cli import ask_conflicts, cli
+from ccx.app.service import Application
+from ccx.cli.commands import ask_conflicts, cli
 from ccx.config import Settings
-from ccx.conflicts import RECORD, Choice, Conflicts, find, next_setup
 from ccx.errors import CcxError
 from ccx.io import read_json
+from ccx.opencode.agent_files import Setup
+from ccx.opencode.conflicts import RECORD, Choice, Conflicts, find, next_setup
 from ccx.project import Project
-from ccx.service import Application
 from tests.conftest import StubAgent
 from tests.test_overrides import write
 from tests.test_service_network import GOOD, ScriptedRunner, app_for

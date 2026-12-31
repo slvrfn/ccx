@@ -19,8 +19,9 @@ import yaml
 
 from ccx.errors import CcxError
 from ccx.io import read_json
-from ccx.models import Catalog
-from ccx.overrides import (
+from ccx.network.models import Catalog
+from ccx.network.policy import Policy
+from ccx.opencode.overrides import (
     AGENT_FOLDERS,
     CONFIG_NAMES,
     MAX_SIZE,
@@ -29,7 +30,6 @@ from ccx.overrides import (
     read_header,
     strip_comments,
 )
-from ccx.policy import Policy
 from ccx.project import Project
 
 NPM_REGISTRY = "registry.npmjs.org"

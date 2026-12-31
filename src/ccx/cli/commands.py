@@ -13,36 +13,11 @@ from typing import Any, cast
 import click
 from click.core import ParameterSource
 
-from ccx import (
-    __version__,
-    agent_files,
-    assignments,
-    dependencies,
-    gitlab,
-    openchamber,
-    plugins,
-    tui,
-    watch,
-)
-from ccx import policy as policies
+from ccx import __version__
 from ccx.agents import agent_names, get_agent
-from ccx.assignments import Desk, Proposal
-from ccx.config import LEVELS, Settings, resolve_home
-from ccx.conflicts import (
-    AGENT_CONFLICTS,
-    REPO_CONFIG,
-    AgentConflicts,
-    Choice,
-    Conflicts,
-    RepoConfig,
-)
-from ccx.errors import CcxError
-from ccx.generated import plugin as built_in_plugin
-from ccx.inspection import describe, inspect_config
-from ccx.overrides import Overrides, RepoPermissions, quote
-from ccx.permissions import check_pattern
-from ccx.project import GRAPH, SEMANTIC, TOOL_CHOICES, UI_CHOICES, Project, ProjectStore
-from ccx.service import (
+from ccx.app import dependencies
+from ccx.app.inspection import describe, inspect_config
+from ccx.app.service import (
     Application,
     ContextSize,
     EmbeddingDecision,
@@ -50,8 +25,29 @@ from ccx.service import (
     Removal,
     RemovalDecision,
 )
-from ccx.tui import Option
-from ccx.updates import Updates
+from ccx.app.updates import Updates
+from ccx.cli import tui
+from ccx.cli.tui import Option
+from ccx.config import LEVELS, Settings, resolve_home
+from ccx.containers import openchamber
+from ccx.context import watch
+from ccx.errors import CcxError
+from ccx.network import gitlab
+from ccx.network import policy as policies
+from ccx.opencode import agent_files, assignments, plugins
+from ccx.opencode.assignments import Desk, Proposal
+from ccx.opencode.conflicts import (
+    AGENT_CONFLICTS,
+    REPO_CONFIG,
+    AgentConflicts,
+    Choice,
+    Conflicts,
+    RepoConfig,
+)
+from ccx.opencode.generated import plugin as built_in_plugin
+from ccx.opencode.overrides import Overrides, RepoPermissions, quote
+from ccx.opencode.permissions import check_pattern
+from ccx.project import GRAPH, SEMANTIC, TOOL_CHOICES, UI_CHOICES, Project, ProjectStore
 
 
 def emit(value: Any) -> None:

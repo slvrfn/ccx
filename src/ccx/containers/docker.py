@@ -9,15 +9,15 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ccx.agent_files import RENDERED
 from ccx.config import Settings, asset_root
+from ccx.containers.openchamber import CONFIG_DIR, GUI_PORT, directory
 from ccx.errors import CcxError
 from ccx.io import read_json, write_json
-from ccx.openchamber import CONFIG_DIR, GUI_PORT, directory
-from ccx.policy import PROXY_ALIAS
+from ccx.network.policy import PROXY_ALIAS
+from ccx.network.render import proxy_directory
+from ccx.opencode.agent_files import RENDERED
 from ccx.process import Result, Runner
 from ccx.project import OPENCHAMBER, TERMINAL, TOOL_CHOICES, TOOL_PINS, Project
-from ccx.render import proxy_directory
 
 EGRESS_NETWORK = "ccx-egress"
 PLATFORM_NETWORK = "context-net"
@@ -97,7 +97,7 @@ class Docker:
                 return
             except CcxError:
                 pass
-        from ccx.dependencies import check_build
+        from ccx.app.dependencies import check_build
 
         check_build(self.settings, tools, ui)
         args = [

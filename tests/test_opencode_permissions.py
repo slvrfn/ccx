@@ -14,12 +14,12 @@ from typing import Any
 
 import pytest
 
-from ccx import assignments, egm
-from ccx.agent_files import RENDERED
 from ccx.config import LEVELS, Settings, asset_root, safe_home_root
-from ccx.generated import OPENCODE_CONFIG_DIR
 from ccx.io import read_json, write_json
-from ccx.policy import GATEWAY_PORTS
+from ccx.network.policy import GATEWAY_PORTS
+from ccx.opencode import assignments, egm
+from ccx.opencode.agent_files import RENDERED
+from ccx.opencode.generated import OPENCODE_CONFIG_DIR
 from ccx.project import TOOL_CHOICES, Project
 from tests.test_agent_files import ABSENT
 from tests.test_service_network import GOOD, ScriptedRunner, app_for

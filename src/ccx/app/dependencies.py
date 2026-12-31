@@ -5,9 +5,9 @@ from pathlib import Path
 from typing import Any
 
 from ccx import __version__
-from ccx.config import Settings, asset_root, inputs, shipped_defaults, template_changes
+from ccx.app.inspection import display, issue
+from ccx.config import NOT_SHIPPED, Settings, asset_root, inputs, shipped_defaults, template_changes
 from ccx.errors import CcxError
-from ccx.inspection import display, issue
 from ccx.project import OPENCHAMBER, TERMINAL, TOOL_CHOICES, TOOL_PINS
 
 PINS = ("GRAPHIFY_VERSION", "CLAUDE_CONTEXT_VERSION", "OPENCHAMBER_VERSION", "OPENCODE_IMAGE")
@@ -121,7 +121,7 @@ def status(home: Path) -> dict[str, Any]:
     root = assets.parent
     runtime = "compatible"
     for file in root.rglob("*"):
-        if "__pycache__" in file.parts or not file.is_file() or file.suffix == ".pyc":
+        if {*NOT_SHIPPED} & {*file.parts} or not file.is_file() or file.suffix == ".pyc":
             continue
         copy = home / "src/ccx" / file.relative_to(root)
         if not copy.is_file():

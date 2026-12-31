@@ -15,9 +15,9 @@ from anyio import to_thread
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.server import Settings as FastMCPSettings
 
+from ccx.context.mcp_client import result_text, session
 from ccx.errors import CcxError
 from ccx.io import write_json
-from ccx.mcp_client import result_text, session
 from ccx.runtime.state import (
     embedding_identity,
     embedding_record,

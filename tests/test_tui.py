@@ -15,15 +15,17 @@ from prompt_toolkit.data_structures import Size
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output.vt100 import Vt100_Output
 
-from ccx import assignments, cli, tui
+from ccx.app.service import ContextSize, OutputLimit, Removal
+from ccx.app.updates import Updates
+from ccx.cli import commands as cli
+from ccx.cli import tui
+from ccx.cli.tui import Back, Option
 from ccx.config import LEVELS
-from ccx.conflicts import Choice, Conflicts
 from ccx.errors import CcxError
-from ccx.overrides import Overrides
+from ccx.opencode import assignments
+from ccx.opencode.conflicts import Choice, Conflicts
+from ccx.opencode.overrides import Overrides
 from ccx.project import Project
-from ccx.service import ContextSize, OutputLimit, Removal
-from ccx.tui import Back, Option
-from ccx.updates import Updates
 
 AVAILABLE = tui.available  # Before the fixture in conftest.py replaces it.
 UP, DOWN, ENTER, ESC, CTRL_C = "\x1b[A", "\x1b[B", "\r", "\x1b", "\x03"
@@ -35,8 +37,8 @@ OPTIONS = [Option("one", "First"), Option("two", "Second"), Option("three")]
 
 @pytest.fixture(autouse=True)
 def menus(typed_questions: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("ccx.tui.available", lambda: True)
-    monkeypatch.setattr("ccx.tui.ESCAPE_SECONDS", 0.01)
+    monkeypatch.setattr("ccx.cli.tui.available", lambda: True)
+    monkeypatch.setattr("ccx.cli.tui.ESCAPE_SECONDS", 0.01)
 
 
 @contextmanager
@@ -63,7 +65,7 @@ def keys(*pressed: str, columns: int = 80, rows: int = 24) -> Iterator[io.String
             feed()
             return text(*args, **kwargs)
 
-        with patch("ccx.tui._pick", pick), patch("ccx.tui.text", field):
+        with patch("ccx.cli.tui._pick", pick), patch("ccx.cli.tui.text", field):
             yield written
         assert next(questions, None) is None, "a question was not asked"
 
@@ -199,7 +201,7 @@ def test_ctrl_d_cancels_an_empty_field() -> None:
 @pytest.mark.parametrize("menu", [True, False])
 def test_blank_help(monkeypatch: pytest.MonkeyPatch, menu: bool) -> None:
     # The name of an agent can come from a repository.
-    monkeypatch.setattr("ccx.tui.available", lambda: menu)
+    monkeypatch.setattr("ccx.cli.tui.available", lambda: menu)
     monkeypatch.setattr("click.prompt", Mock(return_value="ccx"))
     found = Conflicts(("x",), (), "orchestrator", " ")
     with keys(*([DOWN + ENTER] if menu else [])):
@@ -426,12 +428,14 @@ def test_agents_with_a_problem(
     reviewer = at(settings, project, "code-reviewer")
     assert "First choose which to use" in agents(reviewer + ENTER, ESC)
 
-    monkeypatch.setattr("ccx.plugins.is_running", Mock(side_effect=[True, False]))
+    monkeypatch.setattr("ccx.opencode.plugins.is_running", Mock(side_effect=[True, False]))
     output = agents("m", "large" + ENTER, "s", "s")
     assert "Not saved: Stop the watcher" in output and "Saved:" in output
     assert set(saved(settings, project).models.values()) == {"large"}
 
-    monkeypatch.setattr("ccx.models.fetch_models", Mock(side_effect=CcxError("No connection.")))
+    monkeypatch.setattr(
+        "ccx.network.models.fetch_models", Mock(side_effect=CcxError("No connection."))
+    )
     explore = at(settings, project, "explore")
     assert "you cannot choose a model now" in agents(explore + "m", ESC)
 

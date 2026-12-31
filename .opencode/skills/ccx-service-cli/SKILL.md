@@ -4,9 +4,9 @@ description: Load when working with ccx's CLI commands or Application orchestrat
 ---
 # ccx-service-cli skill
 
-Guidance for working with ccx's CLI layer (`cli.py`) and orchestration layer (`service.py`).
+Guidance for working with ccx's CLI layer (`src/ccx/cli/`) and orchestration layer (`src/ccx/app/`).
 
-## CLI commands (`src/ccx/cli.py`)
+## CLI commands (`src/ccx/cli/commands.py`)
 
 | Command | Purpose | Key options |
 |---|---|---|
@@ -38,17 +38,17 @@ Guidance for working with ccx's CLI layer (`cli.py`) and orchestration layer (`s
 
 Hidden: `_watch-run TARGET --interval SECONDS --token TOKEN` (internal watcher launcher).
 
-## `Application` (`src/ccx/service.py`)
+## `Application` (`src/ccx/app/service.py`)
 
 - `initialize(force, update)` — installs home files, reloads settings, rewrites docker/semantic settings. `update` replaces old templates the user did not edit; `force` replaces all.
 - `require_running(project)` — raises `CcxError` if container not running.
 - `choose_tools(path, option, ask)` — the project's context tools: `--tools`, then the stored record, then the question; otherwise an error.
 - `choose_ui(previous, option, agent)` — `--ui`, then the stored record, then `CCX_UI`; only OpenCode has a GUI. `start_ui` starts it in the container, `verify_gui` checks its access. ccx never sees the end of a GUI session, so shared agents and containers stay until `close`.
 - `removal` / `delete_data` / `clear` — what removed tools leave behind, and its deletion after the new containers run. A failure prints the retry command. `clear_removed` is the version for commands: it takes `operation.lock` and reads the choice again. `clear` builds the cleanup image before it deletes, and keeps `index-dropped.json` until it is done; `refresh` then rebuilds fully.
-- `open(path, tools, rebuild, prepare_only, agent)` — starts Milvus and provisions only with claude-context; validates graph dir ownership, asks `on_update` if an older ccx generated the project (before any write; without a callback it raises), asks what to use if the repository's OpenCode config conflicts with ccx's (`on_conflicts`, `check_conflicts`; without a callback it uses both and prints a note), confirms the level, agent roles and test files (`on_permissions`; without a callback it uses suggestions and prints a note), asks about looser repository rules and MCP servers that pass as ccx's or switch one off (`on_repo_permissions`), saves a new project (an existing one only after `ensure`, so the record matches the running containers), loads the policy, resolves the inference models (`models.py`; may update `self.settings`), leaves out agent models that are not listed, or without a list uses them unchecked (`assignments.available`), writes generated agent files and `runtime.env`, prints notes about repository config that cannot work (`compatibility.report`), `platform_up` (local mode), provisions Milvus access, renders proxy/gateway configs, `ensure`, then `refresh` unless `prepare_only`.
+- `open(path, tools, rebuild, prepare_only, agent)` — starts Milvus and provisions only with claude-context; validates graph dir ownership, asks `on_update` if an older ccx generated the project (before any write; without a callback it raises), asks what to use if the repository's OpenCode config conflicts with ccx's (`on_conflicts`, `check_conflicts`; without a callback it uses both and prints a note), confirms the level, agent roles and test files (`on_permissions`; without a callback it uses suggestions and prints a note), asks about looser repository rules and MCP servers that pass as ccx's or switch one off (`on_repo_permissions`), saves a new project (an existing one only after `ensure`, so the record matches the running containers), loads the policy, resolves the inference models (`network/models.py`; may update `self.settings`), leaves out agent models that are not listed, or without a list uses them unchecked (`assignments.available`), writes generated agent files and `runtime.env`, prints notes about repository config that cannot work (`compatibility.report`), `platform_up` (local mode), provisions Milvus access, renders proxy/gateway configs, `ensure`, then `refresh` unless `prepare_only`.
 - `_use(settings, changes)` — replaces the settings of `Application`, `docker` and `semantic` together, so that all three have the project's level and the choice for `--agent-scripts`. Reloading settings without it would reuse a container with other rules. `open` later adds the resolved model to `Application.settings` only.
 - `release_shared_agents` — called by the CLI after an interactive session, so that the next unattended open has no shared agents and no rules for them.
-- `refresh_on_open(project, decide)` — called by `open` unless `prepare_only`: runs the embedding check, then refreshes. On a mismatch `decide(reason)` returns `rebuild`, `skip`, or `cancel`; without a callback it raises. Prompts stay in `cli.py`.
+- `refresh_on_open(project, decide)` — called by `open` unless `prepare_only`: runs the embedding check, then refreshes. On a mismatch `decide(reason)` returns `rebuild`, `skip`, or `cancel`; without a callback it raises. Prompts stay in `cli/commands.py`.
 - `end_session(project)` — called by the CLI after a normal interactive exit without `--keep-alive`: stops the watcher, then `docker.remove`; returns `False` and keeps the containers if the watcher is still indexing after 10 s.
 - `close(project)` — refuses while a watcher runs, but stops it for a GUI project; `docker.remove` plus rendered proxy files. It keeps their directories: Docker Desktop does not find a mounted directory again if it was recreated.
 - `verify(project)` / `denied(project)` — isolation report; denied hosts from the proxy log.
@@ -58,7 +58,7 @@ Hidden: `_watch-run TARGET --interval SECONDS --token TOKEN` (internal watcher l
 ## Synchronization & locks
 
 - `open` and `refresh` hold the per-project `operation.lock` (30s timeout for `open`, `INDEX_TIMEOUT_SECONDS` for refresh); plugin changes take it without waiting.
-- Inside container, all MCP calls, graph builds, clears, and transfers hold the same per-project HOME lock (`state.py:lock()`).
+- Inside container, all MCP calls, graph builds, clears, and transfers hold the same per-project HOME lock (`runtime/state.py:lock()`).
 - Serializes separate CLI and agent MCP processes; not a distributed lock across hostile containers/users.
 - Watcher uses separate `watch.lock` to prevent duplicates; stop-file token avoids killing reused PIDs. The watcher exits by itself when `Docker.gone` confirms its container is stopped or missing.
 
@@ -72,7 +72,7 @@ Hidden: `_watch-run TARGET --interval SECONDS --token TOKEN` (internal watcher l
 
 ## Review checklist for CLI/service changes
 
-- [ ] New command registered in `cli.py` and added to the list in `test_cli_help_all_required_commands`; commands that need the container also to the `Host` tests.
+- [ ] New command registered in `cli/commands.py` and added to the list in `test_cli_help_all_required_commands`; commands that need the container also to the `Host` tests.
 - [ ] Questions of `open` and `agents` use `tui.choose` or `tui.text`, and work both as a menu and typed. Leave out the default if Enter must not decide. Esc raises `tui.Back`, a kind of `click.Abort`.
 - [ ] Destructive ops use `click.confirm` unless `--yes`.
 - [ ] `project.require(SEMANTIC)` or `project.require(GRAPH)` called before an operation that needs a tool, and `require_running` before container-dependent ones.

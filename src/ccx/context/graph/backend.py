@@ -2,9 +2,9 @@
 
 from typing import Any
 
-from ccx.docker import Docker
-from ccx.graph.serve import serve_config
-from ccx.graph.status import graph_status
+from ccx.containers.docker import Docker
+from ccx.context.graph.serve import serve_config
+from ccx.context.graph.status import graph_status
 from ccx.io import safe_child
 from ccx.project import Project
 

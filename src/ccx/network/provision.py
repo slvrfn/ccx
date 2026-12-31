@@ -19,8 +19,8 @@ from urllib.request import Request, urlopen
 from ccx.config import Settings
 from ccx.errors import CcxError
 from ccx.io import atomic_write, read_json
+from ccx.network.render import MilvusRoute
 from ccx.project import Project, ProjectStore
-from ccx.render import MilvusRoute
 
 DEFAULT_ROOT_PASSWORD = "Milvus"  # Milvus default; replaced on first provisioning.
 PRIVILEGE_GROUPS = ("DatabaseAdmin", "CollectionAdmin")

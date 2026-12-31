@@ -6,14 +6,14 @@ import pytest
 from click.testing import CliRunner
 
 from ccx.agents import AgentContext
-from ccx.cli import cli
+from ccx.app.service import Application
+from ccx.cli.commands import cli
 from ccx.config import Settings
 from ccx.errors import CcxError
+from ccx.network.provision import Credentials
 from ccx.process import Result
 from ccx.project import Project, ProjectStore
-from ccx.provision import Credentials
 from ccx.runtime import netcheck
-from ccx.service import Application
 from tests.conftest import FakeRunner, StubAgent, configured
 
 
@@ -235,7 +235,7 @@ def test_cli_verify_exit_code(
 ) -> None:
     ProjectStore(settings.home).save(project)
     runner = ScriptedRunner({**GOOD, "proxy_listed": listed})
-    monkeypatch.setattr("ccx.service.SubprocessRunner", lambda: runner)
+    monkeypatch.setattr("ccx.app.service.SubprocessRunner", lambda: runner)
     result = CliRunner().invoke(cli, ["--home", str(settings.home), "verify", project.slug])
     assert result.exit_code == code
     assert json.loads(result.stdout)["ok"] is (code == 0)

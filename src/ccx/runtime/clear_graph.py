@@ -2,7 +2,7 @@
 
 import os
 
-from ccx.graph.output import delete_output
+from ccx.context.graph.output import delete_output
 from ccx.io import safe_child
 from ccx.runtime.state import lock, root
 

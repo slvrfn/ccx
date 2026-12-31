@@ -7,11 +7,15 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
-from ccx.agent_files import RENDERED
 from ccx.config import Settings, asset_root
-from ccx.docker import REMOVAL_POLL_SECONDS, Docker
+from ccx.containers.docker import REMOVAL_POLL_SECONDS, Docker
+from ccx.context.graph.backend import Graphify
+from ccx.context.semantic import ClaudeContext
 from ccx.errors import CcxError
-from ccx.generated import (
+from ccx.io import write_json
+from ccx.network.models import Catalog, Model
+from ccx.opencode.agent_files import RENDERED
+from ccx.opencode.generated import (
     DUMMY_KEY,
     guidance,
     managed_config,
@@ -19,13 +23,9 @@ from ccx.generated import (
     unlink_shared_agents,
     write_project_files,
 )
-from ccx.graph.backend import Graphify
-from ccx.io import write_json
-from ccx.models import Catalog, Model
-from ccx.permissions import permission_rules
+from ccx.opencode.permissions import permission_rules
 from ccx.process import Result
 from ccx.project import Project
-from ccx.semantic import ClaudeContext
 from tests.conftest import FakeRunner, StubAgent, configured
 
 
@@ -683,7 +683,7 @@ def test_remove_polls_until_container_is_gone(
     """docker rm can return while the container still shows in ps; remove()
     re-checks until the daemon confirms it is gone."""
     sleeps: list[float] = []
-    monkeypatch.setattr("ccx.docker.time.sleep", sleeps.append)
+    monkeypatch.setattr("ccx.containers.docker.time.sleep", sleeps.append)
     runner = RemovalRunner(project, ["abc123\n", "abc123\n", ""])
     Docker(settings, runner).remove(project)
     assert [c[1] for c in runner.calls] == ["ps", "rm", "ps", "ps", "network", "network"]
@@ -700,8 +700,8 @@ def test_remove_raises_when_removal_times_out(
     def fake_sleep(seconds: float) -> None:
         clock[0] += seconds
 
-    monkeypatch.setattr("ccx.docker.time.sleep", fake_sleep)
-    monkeypatch.setattr("ccx.docker.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("ccx.containers.docker.time.sleep", fake_sleep)
+    monkeypatch.setattr("ccx.containers.docker.time.monotonic", lambda: clock[0])
     runner = RemovalRunner(project, ["abc123\n"])
     with pytest.raises(CcxError, match="Containers still present.*abc123"):
         Docker(settings, runner).remove(project)

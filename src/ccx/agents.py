@@ -5,12 +5,12 @@ from importlib.metadata import entry_points
 from pathlib import Path
 from typing import Any, Protocol, cast
 
-from ccx.agent_files import Setup
 from ccx.config import Settings
 from ccx.errors import CcxError
-from ccx.models import Catalog
-from ccx.permissions import BUILTIN_TEAM, Team
-from ccx.policy import Policy
+from ccx.network.models import Catalog
+from ccx.network.policy import Policy
+from ccx.opencode.agent_files import Setup
+from ccx.opencode.permissions import BUILTIN_TEAM, Team
 from ccx.project import Project
 
 
@@ -39,7 +39,7 @@ class Agent(Protocol):
 
 class OpenCode:
     def configure(self, context: AgentContext) -> None:
-        from ccx.generated import write_opencode_files
+        from ccx.opencode.generated import write_opencode_files
 
         write_opencode_files(context)
 

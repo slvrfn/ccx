@@ -14,8 +14,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from ccx.context.graph.output import IDENTITY, MARKER, require_owned
+from ccx.context.transfer import create_bundle, extract_bundle
 from ccx.errors import CcxError
-from ccx.graph.output import IDENTITY, MARKER, require_owned
 from ccx.io import read_json, safe_child, write_json
 from ccx.project import collection_name
 from ccx.runtime.state import (
@@ -29,7 +30,6 @@ from ccx.runtime.state import (
     similarity_detail,
     state_dir,
 )
-from ccx.transfer import create_bundle, extract_bundle
 
 
 def graph_directory() -> Path | None:

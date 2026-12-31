@@ -4,9 +4,9 @@ from unittest.mock import patch
 import pytest
 from click.testing import CliRunner
 
-from ccx.cli import cli
+from ccx.app.dependencies import check_build
+from ccx.cli.commands import cli
 from ccx.config import Settings
-from ccx.dependencies import check_build
 from ccx.errors import CcxError
 
 
@@ -14,7 +14,7 @@ def test_local(settings: Settings) -> None:
     home = settings.home
     run = CliRunner()
     args = ["--home", str(home), "deps", "status", "--json"]
-    with patch("ccx.cli.Application", side_effect=AssertionError):
+    with patch("ccx.cli.commands.Application", side_effect=AssertionError):
         assert run.invoke(cli, args).exit_code == 0
         assert run.invoke(cli, args + ["--check"]).exit_code == 1
     assert not home.exists()
@@ -43,7 +43,7 @@ def test_local(settings: Settings) -> None:
         with patch.dict("os.environ", env), pytest.raises(CcxError, match=key):
             check_build(Settings.load(home), "both")
     (home / "Dockerfile").write_text("# custom")
-    (home / "src/ccx/cli.py").write_text("# old")
+    (home / "src/ccx/cli/commands.py").write_text("# old")
     result = run.invoke(cli, args + ["--check"], env={"GRAPHIFY_VERSION": "99.99.99"})
     assert result.exit_code == 0 and result.stdout.count("different/review") >= 3
     result = run.invoke(

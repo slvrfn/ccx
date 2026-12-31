@@ -11,35 +11,35 @@ from typing import Any, Literal, cast
 
 from filelock import FileLock, Timeout
 
-from ccx import (
-    agent_files,
-    assignments,
-    compatibility,
-    conflicts,
-    gitlab,
-    openchamber,
-    overrides,
-    updates,
-)
-from ccx import policy as policies
-from ccx.agent_files import Setup
 from ccx.agents import Agent, OpenCode
-from ccx.assignments import Proposal
+from ccx.app import updates
+from ccx.app.dependencies import check_dockerfile
 from ccx.config import Settings
-from ccx.conflicts import AgentConflicts, Choice, Conflicts, RepoConfig
-from ccx.dependencies import check_dockerfile
-from ccx.docker import Docker
+from ccx.containers import openchamber
+from ccx.containers.docker import Docker
+from ccx.context.graph.backend import Graphify
+from ccx.context.graph.output import delete_output, require_owned
+from ccx.context.semantic import ClaudeContext
+from ccx.context.transfer import Transfers
+from ccx.context.watch import is_running
+from ccx.context.watch import stop as stop_watcher
 from ccx.errors import CcxError
-from ccx.generated import (
+from ccx.io import read_json, safe_child, write_json
+from ccx.network import gitlab
+from ccx.network import policy as policies
+from ccx.network.models import resolve_models
+from ccx.network.provision import Provisioner, get_provisioner, milvus_route
+from ccx.network.render import remove_proxy_files, write_proxy_files, write_relay_files
+from ccx.opencode import agent_files, assignments, compatibility, conflicts, overrides
+from ccx.opencode.agent_files import Setup
+from ccx.opencode.assignments import Proposal
+from ccx.opencode.conflicts import AgentConflicts, Choice, Conflicts, RepoConfig
+from ccx.opencode.generated import (
     unlink_shared_agents,
     write_project_files,
 )
-from ccx.graph.backend import Graphify
-from ccx.graph.output import delete_output, require_owned
-from ccx.io import read_json, safe_child, write_json
-from ccx.models import resolve_models
-from ccx.overrides import Overrides, RepoPermissions
-from ccx.permissions import BUILTIN_TEAM, permission_rules
+from ccx.opencode.overrides import Overrides, RepoPermissions
+from ccx.opencode.permissions import BUILTIN_TEAM, permission_rules
 from ccx.process import Runner, SubprocessRunner
 from ccx.project import (
     GRAPH,
@@ -50,12 +50,6 @@ from ccx.project import (
     Project,
     ProjectStore,
 )
-from ccx.provision import Provisioner, get_provisioner, milvus_route
-from ccx.render import remove_proxy_files, write_proxy_files, write_relay_files
-from ccx.semantic import ClaudeContext
-from ccx.transfer import Transfers
-from ccx.watch import is_running
-from ccx.watch import stop as stop_watcher
 
 EmbeddingDecision = Literal["rebuild", "skip", "cancel"]
 RemovalDecision = Literal["keep", "delete", "cancel"]

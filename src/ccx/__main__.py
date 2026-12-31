@@ -1,3 +1,3 @@
-from ccx.cli import main
+from ccx.cli.commands import main
 
 main()

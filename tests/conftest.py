@@ -16,11 +16,11 @@ sys.path.insert(0, _SRC_ROOT)
 
 from ccx.agents import AgentContext  # noqa: E402
 from ccx.config import Settings, asset_root  # noqa: E402
+from ccx.context.transfer import create_bundle  # noqa: E402
 from ccx.io import write_json  # noqa: E402
-from ccx.models import Catalog, Model  # noqa: E402
+from ccx.network.models import Catalog, Model  # noqa: E402
 from ccx.process import Result  # noqa: E402
 from ccx.project import Project  # noqa: E402
-from ccx.transfer import create_bundle  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -72,7 +72,7 @@ def listed_models(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     # they change this list instead. test_models.py imports the real function.
     models = ["listed-model"]
     monkeypatch.setattr(
-        "ccx.models.fetch_models", lambda settings: Catalog(tuple(map(Model, models)))
+        "ccx.network.models.fetch_models", lambda settings: Catalog(tuple(map(Model, models)))
     )
     return models
 
@@ -80,7 +80,7 @@ def listed_models(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 @pytest.fixture(autouse=True)
 def typed_questions(monkeypatch: pytest.MonkeyPatch) -> None:
     # Tests type their answers, also with pytest -s in a real terminal. test_tui.py uses menus.
-    monkeypatch.setattr("ccx.tui.available", lambda: False)
+    monkeypatch.setattr("ccx.cli.tui.available", lambda: False)
 
 
 class StubAgent:

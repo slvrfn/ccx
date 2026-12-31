@@ -1805,22 +1805,16 @@ boundaries so upstream upgrades do not spread changes across the CLI.
 
 ```text
 src/ccx/
-  cli.py                    Command parsing and presentation
-  service.py                Project and multi-backend workflows
   config.py, project.py     Configuration and project identity
-  process.py, docker.py     Process and Docker adapters
-  agents.py, generated.py   Agent adapters and generated configuration
-  policy.py, render.py      Egress policy and proxy/gateway configuration
-  provision.py              Per-project Milvus credentials
-  plugins.py                OpenCode plugin snapshots and rendering
-  openchamber.py            Optional GUI: its policy, password and port
-  inspection.py             Read-only configuration report
-  dependencies.py           Read-only dependency report
-  semantic.py               Claude Context host adapter
-  graph/                    Graphify adapter and output ownership
+  process.py, io.py         Running commands, reading and writing files
+  agents.py                 Agent adapter protocol and the OpenCode adapter
+  cli/                      Command parsing and presentation; how questions look
+  app/                      Project and multi-backend workflows; configuration, dependency and update reports
+  opencode/                 Generated OpenCode configuration, permissions, agents, plugins, repository config
+  network/                  Egress policy, proxy/gateway configuration, models, GitLab, Milvus credentials
+  containers/               Docker adapter; host side of the optional GUI
+  context/                  Claude Context and Graphify host adapters, watcher, archives
   runtime/                  Container MCP, indexing, graph, and transfer entry points
-  watch.py                  Native observer, queue, debounce, graceful stop
-  transfer.py               Archive creation and safe validation/extraction
   assets/                   Docker/Compose, proxy, policy, and agent templates; dependency locks
 tests/                      Unit, contract, native watcher, and optional integration tests
 scripts/                    Installation, maintenance, and validation commands

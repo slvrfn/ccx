@@ -6,29 +6,29 @@ from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from ccx import agent_files, compatibility, egm
-from ccx.agent_files import Setup
 from ccx.agents import Agent, AgentContext, OpenCode
 from ccx.config import Settings, safe_home_root
+from ccx.containers.openchamber import PLUGIN as GUI_PLUGIN
 from ccx.errors import CcxError
-from ccx.gitlab import Access
 from ccx.io import atomic_write, read_json, write_json
-from ccx.models import Catalog, Model
-from ccx.openchamber import PLUGIN as GUI_PLUGIN
-from ccx.overrides import (
+from ccx.network.gitlab import Access
+from ccx.network.models import Catalog, Model
+from ccx.network.policy import GATEWAY_PORTS, GITLAB_ALIAS, PROXY_ALIAS, PROXY_PORT, Policy
+from ccx.opencode import agent_files, compatibility, egm
+from ccx.opencode.agent_files import Setup
+from ccx.opencode.overrides import (
     legacy_rules,
     links_into,
     policies,
     poses_as,
 )
-from ccx.permissions import (
+from ccx.opencode.permissions import (
     BUILTIN_TEAM,
     Team,
     native,
     permission_rules,
     protected_policies,
 )
-from ccx.policy import GATEWAY_PORTS, GITLAB_ALIAS, PROXY_ALIAS, PROXY_PORT, Policy
 from ccx.project import CONTEXT_TOOLS, GRAPH, SEMANTIC, TOOL_CHOICES, Project
 from ccx.runtime.merge_request import SCRATCH
 
@@ -370,7 +370,7 @@ def write_project_files(
 
 
 def write_opencode_files(context: AgentContext) -> None:
-    from ccx.plugins import render
+    from ccx.opencode.plugins import render
 
     render(context.state.parent)
     project = context.project

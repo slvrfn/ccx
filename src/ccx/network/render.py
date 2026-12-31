@@ -11,11 +11,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ccx.config import HEADER_SAFE, Settings, asset_root
+from ccx.containers.openchamber import GUI_PORT
 from ccx.errors import CcxError
-from ccx.gitlab import Access
 from ccx.io import atomic_write
-from ccx.openchamber import GUI_PORT
-from ccx.policy import (
+from ccx.network.gitlab import Access
+from ccx.network.policy import (
     GATEWAY_PORTS,
     GITLAB_ALIAS,
     HARD_DENY,

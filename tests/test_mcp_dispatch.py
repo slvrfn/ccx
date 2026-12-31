@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from ccx.mcp_client import result_text, session
+from ccx.context.mcp_client import result_text, session
 from ccx.runtime import mcp_server
 
 

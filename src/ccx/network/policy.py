@@ -19,7 +19,7 @@ import yaml
 
 from ccx.config import Settings, asset_root
 from ccx.errors import CcxError
-from ccx.gitlab import Access
+from ccx.network.gitlab import Access
 
 HARD_DENY = (
     "10.0.0.0/8",

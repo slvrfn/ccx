@@ -14,7 +14,7 @@ from ccx.errors import CcxError
 from ccx.project import Project
 
 if TYPE_CHECKING:  # The container imports this module too, and does not have what Docker needs.
-    from ccx.docker import Docker
+    from ccx.containers.docker import Docker
 
 MAX_UNPACKED = 10 * 1024**3
 MAX_FILES = 100_000

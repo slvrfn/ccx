@@ -23,8 +23,8 @@ from pathlib import Path
 from ccx.config import asset_root
 from ccx.errors import CcxError
 from ccx.io import atomic_write
-from ccx.overrides import PLAIN_NAME, quote, shared_layer
-from ccx.plugins import NEXT, editing
+from ccx.opencode.overrides import PLAIN_NAME, quote, shared_layer
+from ccx.opencode.plugins import NEXT, editing
 from ccx.project import GRAPH, SEMANTIC, TOOL_CHOICES, Project, ProjectStore
 
 RENDERED = "rendered-agents"  # In the project's state; mounted read-only at its host path.

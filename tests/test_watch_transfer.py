@@ -9,13 +9,13 @@ from pathlib import Path
 import pytest
 from filelock import FileLock
 
+from ccx.context.graph.output import claim_output, require_owned
+from ccx.context.graph.status import graph_status
+from ccx.context.transfer import extract_bundle
+from ccx.context.watch import Debouncer, is_running, relevant, run_loop, stop
 from ccx.errors import CcxError
-from ccx.graph.output import claim_output, require_owned
-from ccx.graph.status import graph_status
 from ccx.io import write_json
 from ccx.project import Project
-from ccx.transfer import extract_bundle
-from ccx.watch import Debouncer, is_running, relevant, run_loop, stop
 from tests.conftest import write_bundle
 
 
@@ -131,7 +131,7 @@ def test_idle_watcher_exits_when_container_is_gone(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr("ccx.watch.LIVENESS_SECONDS", 0.05)
+    monkeypatch.setattr("ccx.context.watch.LIVENESS_SECONDS", 0.05)
     state = tmp_path / "watch-state"
     missing = threading.Event()
     checked = threading.Event()

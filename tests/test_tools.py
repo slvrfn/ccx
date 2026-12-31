@@ -14,17 +14,17 @@ import pytest
 from click.testing import CliRunner
 from filelock import FileLock
 
-from ccx.cli import ask_remove_tools, ask_tools, cli
+from ccx.app.service import INDEX_DROPPED, Application, Removal
+from ccx.cli.commands import ask_remove_tools, ask_tools, cli
 from ccx.config import Settings, asset_root
-from ccx.docker import Docker
+from ccx.containers.docker import Docker
+from ccx.context.graph.output import MARKER, claim_output
 from ccx.errors import CcxError
-from ccx.graph.output import MARKER, claim_output
 from ccx.io import read_json, write_json
-from ccx.policy import GATEWAY_PORTS
+from ccx.network.policy import GATEWAY_PORTS
+from ccx.network.provision import Credentials
 from ccx.project import TOOL_CHOICES, Project, ProjectStore
-from ccx.provision import Credentials
 from ccx.runtime import forget_index
-from ccx.service import INDEX_DROPPED, Application, Removal
 from tests.conftest import FakeRunner, configured
 from tests.test_agent_files import ABSENT
 from tests.test_service_network import GOOD, FakeProvisioner, ScriptedRunner, app_for
@@ -149,7 +149,7 @@ def test_embedding_settings_are_needed_only_by_claude_context(
     app = app_for(changed, ScriptedRunner(GOOD))
     with (
         patch.object(Application, "initialize"),
-        patch("ccx.service.updates.pending", return_value=None),
+        patch("ccx.app.service.updates.pending", return_value=None),
     ):
         if tools in WITHOUT_SEMANTIC:
             open_with(app, project, tools)
@@ -229,8 +229,8 @@ def test_command_line(
     settings.initialize()
     args = ["--home", str(settings.home), "open", str(project.path), "--prepare-only", *options]
     with (
-        patch("ccx.cli.has_terminal", return_value=terminal),
-        patch("ccx.service.SubprocessRunner", return_value=ScriptedRunner(GOOD)),
+        patch("ccx.cli.commands.has_terminal", return_value=terminal),
+        patch("ccx.app.service.SubprocessRunner", return_value=ScriptedRunner(GOOD)),
         patch.object(Application, "open", return_value=project) as start,
     ):
         result = CliRunner().invoke(cli, args, input=answer)
@@ -352,7 +352,7 @@ def test_a_failed_open_keeps_the_tools_of_the_running_containers(
     assert isinstance(app.provisioner, DroppingProvisioner) and not app.provisioner.dropped
     # The old containers can still write, so the command goes through them and their lock.
     runner = ScriptedRunner(GOOD)
-    monkeypatch.setattr("ccx.service.SubprocessRunner", lambda: runner)
+    monkeypatch.setattr("ccx.app.service.SubprocessRunner", lambda: runner)
     args = ["--home", str(app.settings.home), "clear-graph", project.slug, "--yes"]
     assert CliRunner().invoke(cli, args).exit_code == 0
     assert "ccx.runtime.clear_graph" in runner.calls[-1] and graph.exists()
@@ -391,7 +391,7 @@ def test_clearing_waits_for_an_open_that_adds_the_tool(
     open_with(app, project, "none", on_remove_tools=lambda removal: "keep")
     outdated = app.store.resolve(project.slug)
     real = FileLock
-    monkeypatch.setattr("ccx.service.FileLock", lambda path, timeout: real(path, timeout=0))
+    monkeypatch.setattr("ccx.app.service.FileLock", lambda path, timeout: real(path, timeout=0))
     with real(state / "operation.lock"), pytest.raises(CcxError, match="Another ccx command"):
         app.clear_removed(outdated, "graphify")
     open_with(app, project, "graphify")
@@ -526,8 +526,8 @@ def test_data_of_a_removed_tool_can_be_cleared_later(
     _, graph = with_data(app, project)
     open_with(app, project, "none", on_remove_tools=lambda removal: "keep")
     runner = ScriptedRunner(GOOD)
-    monkeypatch.setattr("ccx.service.SubprocessRunner", lambda: runner)
-    monkeypatch.setattr("ccx.service.get_provisioner", lambda settings: app.provisioner)
+    monkeypatch.setattr("ccx.app.service.SubprocessRunner", lambda: runner)
+    monkeypatch.setattr("ccx.app.service.get_provisioner", lambda settings: app.provisioner)
 
     def run(command: str, answer: str = "") -> Any:
         args = ["--home", str(app.settings.home), command, project.slug]
@@ -549,7 +549,7 @@ def test_clear_index_without_an_index_starts_nothing(
 ) -> None:
     open_with(app, project, "none")
     runner = ScriptedRunner(GOOD)
-    monkeypatch.setattr("ccx.service.SubprocessRunner", lambda: runner)
+    monkeypatch.setattr("ccx.app.service.SubprocessRunner", lambda: runner)
     args = ["--home", str(app.settings.home), "clear-index", project.slug, "--yes"]
     assert "no semantic index" in CliRunner().invoke(cli, args).output
     assert runner.calls == []
@@ -579,7 +579,7 @@ def test_commands_explain_how_to_add_a_tool(
     words = command.replace("TARGET", project.slug).split()
     words = [str(tmp_path / word) if word.endswith(".zip") else word for word in words]
     runner = ScriptedRunner(GOOD)
-    with patch("ccx.service.SubprocessRunner", return_value=runner):
+    with patch("ccx.app.service.SubprocessRunner", return_value=runner):
         result = CliRunner().invoke(cli, ["--home", str(settings.home), *words])
     assert result.exit_code == 1, result.output
     assert f"--tools {wanted}." in result.stderr

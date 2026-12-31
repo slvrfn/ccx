@@ -8,9 +8,9 @@ Guidance for reviewing changes to `ccx` (`code-context-cli`). Use this alongside
 
 ## Module-boundary discipline
 
-- `src/ccx/graph/` must never import Claude Context/semantic modules (documented contract: "No Claude Context dependency is allowed in this package").
-- `src/ccx/semantic.py` and `src/ccx/graph/backend.py` are independent adapters. Neither may import the other.
-- External commands go through `src/ccx/process.py` (`SubprocessRunner`); never `shell=True`. The one exception is the detached watcher in `watch.py`.
+- `src/ccx/context/graph/` must never import Claude Context/semantic modules (documented contract: "No Claude Context dependency is allowed in this package").
+- `src/ccx/context/semantic.py` and `src/ccx/context/graph/backend.py` are independent adapters. Neither may import the other.
+- External commands go through `src/ccx/process.py` (`SubprocessRunner`); never `shell=True`. The one exception is the detached watcher in `context/watch.py`.
 - Persisted state uses atomic replace (`src/ccx/io.py:atomic_write` / `write_json`).
 - Output paths use `safe_child` (traversal/root/`.git`/`.opencode`/symlink guards).
 - Graph directories use `.ccx-generated.json` ownership marker (`require_owned`/`claim_output`).
@@ -26,7 +26,7 @@ Guidance for reviewing changes to `ccx` (`code-context-cli`). Use this alongside
 
 ## OpenCode permissions
 
-- Level rules go in the table in `permissions.py`, with effects that never get stricter from `strict` to `open`.
+- Level rules go in the table in `opencode/permissions.py`, with effects that never get stricter from `strict` to `open`.
 - Limits that a repository must not change belong in the managed settings, not in `opencode.json`. Role rules load last, so they must repeat stricter rules of the agent and the repository.
 - Write managed rules only for agents that exist, and only with checked names and patterns: OpenCode replaces `{env:}` and `{file:}` there.
 - `assets/egm/` changes only through `scripts/update-egm.sh`. Its guard plugin stays in the managed settings, and its reviewers get no managed rules.
@@ -38,7 +38,7 @@ Guidance for reviewing changes to `ccx` (`code-context-cli`). Use this alongside
 - The agent container joins only `ccx-<slug>-int`; no `context-net`, public DNS, or `host.docker.internal`.
 - Real keys and the Milvus credential stay in the gateway config and `credentials.json` (0600). `runtime.env` holds placeholders only.
 - The agent never mounts the state root, `proxy/`, or logs. Containers keep `--read-only`, `--cap-drop=ALL`, and `no-new-privileges`.
-- The GitLab token stays in the gateway, too. Its route passes only requests on the allowlist (`gitlab_requests()` in `render.py`), for the repository's own projects. A new one needs near misses in `test_allowlist`.
+- The GitLab token stays in the gateway, too. Its route passes only requests on the allowlist (`gitlab_requests()` in `network/render.py`), for the repository's own projects. A new one needs near misses in `test_allowlist`.
 - The hard deny list always precedes allow rules. The baseline policy gets no team hosts; the inference host comes from `INFERENCE_API_BASE_URL`.
 - Anything new that shapes the running stack must feed `Docker.stack_hash`, or reopen will reuse stale containers.
 
@@ -53,7 +53,7 @@ Guidance for reviewing changes to `ccx` (`code-context-cli`). Use this alongside
 
 - FastMCP tools in `runtime/mcp_server.py` delegate sync work to AnyIO worker thread (`to_thread.run_sync`, `abandon_on_cancel=False`).
 - Never call `asyncio.run()` inside a running event loop.
-- Host-side `semantic.py` uses `asyncio.run(call(...))` (no running loop there — correct).
+- Host-side `context/semantic.py` uses `asyncio.run(call(...))` (no running loop there — correct).
 
 ## Test conventions
 

@@ -4,11 +4,11 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ccx import conflicts
-from ccx.assignments import LEVEL, level_for
-from ccx.compatibility import config_files
 from ccx.config import LEVELS, Settings, asset_root, inputs, shipped_defaults, valid_directory
 from ccx.errors import CcxError
+from ccx.opencode import conflicts
+from ccx.opencode.assignments import LEVEL, level_for
+from ccx.opencode.compatibility import config_files
 from ccx.project import UI_CHOICES, ProjectStore
 
 

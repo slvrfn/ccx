@@ -18,16 +18,16 @@ from typing import Any
 
 import pytest
 
-from ccx import gitlab, policy, render
+from ccx.app.service import Application
 from ccx.config import Settings
+from ccx.context.watch import relevant
 from ccx.errors import CcxError
-from ccx.generated import DUMMY_KEY, write_project_files
-from ccx.gitlab import Access
+from ccx.network import gitlab, policy, render
+from ccx.network.gitlab import Access
+from ccx.opencode.generated import DUMMY_KEY, write_project_files
 from ccx.process import SubprocessRunner
 from ccx.project import Project
 from ccx.runtime import merge_request, netcheck
-from ccx.service import Application
-from ccx.watch import relevant
 from tests.conftest import configured
 from tests.fixtures import fake_gitlab
 from tests.test_service_network import GOOD, ScriptedRunner, app_for

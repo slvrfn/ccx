@@ -5,11 +5,11 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from ccx import agent_files, assignments
-from ccx.agent_files import Setup, render
-from ccx.cli import cli
+from ccx.cli.commands import cli
 from ccx.config import Settings, asset_root
 from ccx.errors import CcxError
+from ccx.opencode import agent_files, assignments
+from ccx.opencode.agent_files import Setup, render
 from ccx.project import TOOL_CHOICES, Project, ProjectStore
 
 ABSENT = {

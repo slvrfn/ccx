@@ -11,14 +11,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from ccx import agent_files
-from ccx.agent_files import Setup
-from ccx.compatibility import default_agent
 from ccx.config import inputs
 from ccx.errors import CcxError
 from ccx.io import read_json
-from ccx.overrides import load, quote
-from ccx.permissions import AGENT_ROLES
+from ccx.opencode import agent_files
+from ccx.opencode.agent_files import Setup
+from ccx.opencode.compatibility import default_agent
+from ccx.opencode.overrides import load, quote
+from ccx.opencode.permissions import AGENT_ROLES
 from ccx.project import Project, ProjectStore
 
 RepoConfig = Literal["both", "ccx", "repository"]

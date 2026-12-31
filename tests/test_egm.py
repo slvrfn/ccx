@@ -5,15 +5,15 @@ from pathlib import Path
 
 import pytest
 
-from ccx import egm
-from ccx.agent_files import Setup
-from ccx.assignments import inventory, propose, set_role
 from ccx.config import LEVELS, Settings, asset_root
-from ccx.generated import managed_config, opencode_config, write_project_files
+from ccx.context.watch import relevant
 from ccx.io import read_json, write_json
-from ccx.permissions import AGENT_ROLES, ROLES
+from ccx.opencode import egm
+from ccx.opencode.agent_files import Setup
+from ccx.opencode.assignments import inventory, propose, set_role
+from ccx.opencode.generated import managed_config, opencode_config, write_project_files
+from ccx.opencode.permissions import AGENT_ROLES, ROLES
 from ccx.project import Project
-from ccx.watch import relevant
 from tests.conftest import StubAgent, configured
 from tests.test_permissions import outcomes
 

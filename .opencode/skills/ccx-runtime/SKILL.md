@@ -32,7 +32,7 @@ Guidance for working with ccx's container-side runtime in `src/ccx/runtime/`. Th
 - `src/ccx/runtime/openchamber.py` — `run` (started with `docker exec -d`) holds a lock, starts `opencode serve` and OpenChamber, and ends both when one ends; a second `run` only reloads OpenCode's config. `wait` returns when both answer, or prints the log's end. Add no option that lets OpenChamber start or configure OpenCode.
 - `src/ccx/runtime/merge_request.py` — `ccx-mr check|fetch|comment` for the agent `mr-reviewer`. It has no token: requests go to `gitlab-api` on the gateway, which refuses what is not on its allowlist. `fetch` writes only objects and `refs/ccx/mr/*`; `comment` checks the draft and the MR's last commit before `glab` posts. Must not import `ccx.config`, because images without context tools lack `dotenv`.
 - `src/ccx/runtime/context-sizes/` — OpenCode plugin: `sizes.mjs` (store and comparison, also run by `ccx open`), `server.mjs` (applies limits), `tui.mjs` (dialogs, `/limits`), `rpc.mjs`.
-- `src/ccx/mcp_client.py` — stdio MCP session with `result_text`, `session()`, `call()`; timeout and `ExceptionGroup`/timeout wrapping.
+- `src/ccx/context/mcp_client.py` — stdio MCP session with `result_text`, `session()`, `call()`; timeout and `ExceptionGroup`/timeout wrapping.
 
 ## Key behaviors
 

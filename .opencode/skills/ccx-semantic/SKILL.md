@@ -8,7 +8,7 @@ Guidance for working with ccx's Claude Context integration. Semantic search is f
 
 ## Modules
 
-- `src/ccx/semantic.py` — `ClaudeContext` host adapter:
+- `src/ccx/context/semantic.py` — `ClaudeContext` host adapter:
   - `build(project, full=False)` — invokes `index_codebase` MCP tool inside the container (`docker exec python -m ccx.runtime.mcp_server`).
   - `search(project, query)` — `search_code` MCP tool, limit 20.
   - `status(project)` — `get_indexing_status` MCP tool.
@@ -22,7 +22,7 @@ Guidance for working with ccx's Claude Context integration. Semantic search is f
   - All FastMCP tools delegate to AnyIO worker thread (`to_thread.run_sync`, `abandon_on_cancel=False`); never `asyncio.run()` inside the event-loop thread.
 - `src/ccx/runtime/state.py` — `root()`, `state_dir()`, `lock()` (per-project HOME lock), `validate_path()`, `embedding_identity()`, `probe_vector()`, `same_embedding()`, `embedding_change()`, `validate_embedding()`, `snapshot_status()`.
 - `src/ccx/runtime/upstream.mjs` / `incremental.mjs` — pinned JS seam for Claude Context internals (no periodic sync timer).
-- `src/ccx/mcp_client.py` — stdio MCP session transport with timeout and error wrapping.
+- `src/ccx/context/mcp_client.py` — stdio MCP session transport with timeout and error wrapping.
 
 ## Key behaviors
 

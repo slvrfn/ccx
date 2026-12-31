@@ -9,12 +9,13 @@ from unittest.mock import Mock, patch
 import pytest
 from click.testing import CliRunner
 
-from ccx.cli import ask_repo_permissions, cli
+from ccx.app.service import Application
+from ccx.cli.commands import ask_repo_permissions, cli
 from ccx.config import LEVELS, Settings
 from ccx.errors import CcxError
-from ccx.generated import managed_config
 from ccx.io import read_json
-from ccx.overrides import (
+from ccx.opencode.generated import managed_config
+from ccx.opencode.overrides import (
     RANK,
     RECORD,
     Overrides,
@@ -30,9 +31,8 @@ from ccx.overrides import (
     poses_as,
     shared_samples,
 )
-from ccx.permissions import permission_rules, protected_policies
+from ccx.opencode.permissions import permission_rules, protected_policies
 from ccx.project import CONTEXT_TOOLS, TOOL_CHOICES, Project
-from ccx.service import Application
 from tests.conftest import StubAgent, configured
 from tests.test_service_network import GOOD, ScriptedRunner, app_for
 from tests.test_updates import snapshot

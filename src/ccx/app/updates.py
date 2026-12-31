@@ -4,8 +4,9 @@ import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
-from ccx import __version__, agent_files
+from ccx import __version__
 from ccx.config import (
+    NOT_SHIPPED,
     PROJECT_PINS,
     Settings,
     asset_root,
@@ -15,6 +16,7 @@ from ccx.config import (
 )
 from ccx.errors import CcxError
 from ccx.io import read_json, write_json
+from ccx.opencode import agent_files
 from ccx.project import Project
 
 RECORD = "generated.json"
@@ -47,7 +49,7 @@ def fingerprint() -> str:
     root = asset_root().parent
     digest = hashlib.sha256()
     for path in sorted(root.rglob("*")):
-        if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc":
+        if path.is_file() and not {*NOT_SHIPPED} & {*path.parts} and path.suffix != ".pyc":
             digest.update(f"{path.relative_to(root)}\0".encode())
             digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()

@@ -4,10 +4,10 @@ from unittest.mock import patch
 import pytest
 from filelock import FileLock
 
-from ccx import plugins
 from ccx.config import Settings
 from ccx.errors import CcxError
-from ccx.generated import plugin, write_project_files
+from ccx.opencode import plugins
+from ccx.opencode.generated import plugin, write_project_files
 from ccx.project import Project, ProjectStore
 from tests.conftest import StubAgent
 
@@ -82,7 +82,7 @@ def test_refuse(settings: Settings, project: Project, tmp_path: Path) -> None:
     with FileLock(state / "operation.lock"), pytest.raises(CcxError, match="progress"):
         plugins.modify(home, project.path, src)
     with (
-        patch("ccx.plugins.is_running", return_value=True),
+        patch("ccx.opencode.plugins.is_running", return_value=True),
         pytest.raises(CcxError, match="watcher"),
     ):
         plugins.modify(home, project.path, src)

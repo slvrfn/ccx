@@ -21,7 +21,7 @@ import certifi
 
 from ccx.config import Settings
 from ccx.errors import CcxError
-from ccx.policy import bifrost_models_path, endpoint_parts
+from ccx.network.policy import bifrost_models_path, endpoint_parts
 
 TIMEOUT_SECONDS = 10.0
 MAX_BYTES = 4 * 1024 * 1024

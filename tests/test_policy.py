@@ -12,12 +12,11 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
-from ccx import policy, provision
-from ccx.cli import cli
+from ccx.cli.commands import cli
 from ccx.config import Settings, asset_root
 from ccx.errors import CcxError
-from ccx.project import Project, ProjectStore
-from ccx.render import (
+from ccx.network import policy, provision
+from ccx.network.render import (
     MilvusRoute,
     log_daemon,
     nginx_config,
@@ -25,6 +24,7 @@ from ccx.render import (
     squid_config,
     write_proxy_files,
 )
+from ccx.project import Project, ProjectStore
 from tests.conftest import configured
 
 ROUTE = MilvusRoute("milvus-upstream:19530", False, "ccx_db_1:pw-1234", "ccx_db_1")

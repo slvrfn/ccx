@@ -5,15 +5,16 @@ from unittest.mock import Mock, patch
 import pytest
 from click.testing import CliRunner
 
-from ccx import agents, policy
+from ccx import agents
 from ccx.agents import AgentContext, OpenCode
-from ccx.cli import cli
+from ccx.cli.commands import cli
 from ccx.config import Settings
-from ccx.docker import Docker
-from ccx.generated import write_project_files
-from ccx.graph.backend import Graphify
+from ccx.containers.docker import Docker
+from ccx.context.graph.backend import Graphify
+from ccx.context.semantic import ClaudeContext
+from ccx.network import policy
+from ccx.opencode.generated import write_project_files
 from ccx.project import Project
-from ccx.semantic import ClaudeContext
 from tests.conftest import FakeRunner, StubAgent
 
 
@@ -49,7 +50,7 @@ def test_adapter_sees_egress_policy(settings: Settings, project: Project, tmp_pa
 
 @pytest.mark.parametrize("flags", [[], ["--agent", "opencode"]])
 def test_cli_agent_launch(flags: list[str], settings: Settings, project: Project) -> None:
-    with patch("ccx.cli.Application") as ctor:
+    with patch("ccx.cli.commands.Application") as ctor:
         app = ctor.return_value
         app.settings = settings
         app.open.return_value = project
@@ -65,7 +66,7 @@ def test_cli_agent_launch(flags: list[str], settings: Settings, project: Project
 
 @pytest.mark.parametrize("name", ["pi", "unknown"])
 def test_cli_rejects_unknown_agent(name: str, project: Project) -> None:
-    with patch("ccx.cli.Application") as ctor:
+    with patch("ccx.cli.commands.Application") as ctor:
         result = CliRunner().invoke(cli, ["open", str(project.path), "--agent", name])
         assert result.exit_code == 2 and "--agent" in result.output
         ctor.return_value.open.assert_not_called()

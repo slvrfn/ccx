@@ -15,12 +15,13 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
-from ccx import agent_files, conflicts, egm, models
-from ccx.agent_files import Setup
 from ccx.config import LEVELS, Settings, inputs
 from ccx.errors import CcxError
 from ccx.io import read_json, write_json
-from ccx.overrides import (
+from ccx.network import models
+from ccx.opencode import agent_files, conflicts, egm
+from ccx.opencode.agent_files import Setup
+from ccx.opencode.overrides import (
     PLAIN_NAME,
     Rule,
     covers,
@@ -30,7 +31,7 @@ from ccx.overrides import (
     quote,
     shared_layer,
 )
-from ccx.permissions import (
+from ccx.opencode.permissions import (
     AGENT_ROLES,
     BUILTIN_MODES,
     DEFAULT_TESTS,
@@ -40,7 +41,7 @@ from ccx.permissions import (
     check_pattern,
     load_roles,
 )
-from ccx.plugins import NEXT, editing
+from ccx.opencode.plugins import NEXT, editing
 from ccx.process import SubprocessRunner
 from ccx.project import Project, ProjectStore
 

@@ -12,10 +12,10 @@ from urllib.error import HTTPError, URLError
 import pytest
 from mcp.types import CallToolResult, TextContent
 
+from ccx.context.graph.output import claim_output
+from ccx.context.mcp_client import result_text
 from ccx.errors import CcxError
-from ccx.graph.output import claim_output
 from ccx.io import write_json
-from ccx.mcp_client import result_text
 from ccx.process import Result, SubprocessRunner
 from ccx.runtime import graph_build, mcp_server, state
 

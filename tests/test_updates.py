@@ -7,14 +7,15 @@ from unittest.mock import Mock, patch
 import pytest
 from click.testing import CliRunner
 
-from ccx import agent_files
-from ccx.cli import cli
+from ccx.app import updates
+from ccx.app.service import Application
+from ccx.app.updates import RECORD, Updates, pending
+from ccx.cli.commands import cli
 from ccx.config import Settings, templates
 from ccx.errors import CcxError
 from ccx.io import read_json, write_json
+from ccx.opencode import agent_files
 from ccx.project import Project
-from ccx.service import Application
-from ccx.updates import RECORD, Updates, pending
 from tests.test_service_network import GOOD, ScriptedRunner, app_for
 
 
@@ -72,7 +73,7 @@ def test_new_and_current_projects_are_not_asked(app: Application, project: Proje
 def test_failed_first_open_is_not_an_older_project(settings: Settings, project: Project) -> None:
     app = app_for(settings, ScriptedRunner(GOOD))
     with (
-        patch("ccx.service.resolve_models", side_effect=CcxError("no endpoint")),
+        patch("ccx.app.service.resolve_models", side_effect=CcxError("no endpoint")),
         pytest.raises(CcxError, match="no endpoint"),
     ):
         open_project(app, project)
@@ -245,8 +246,8 @@ def test_cli_asks_only_in_a_terminal(
         return project
 
     with (
-        patch("ccx.cli.Application") as application,
-        patch("ccx.cli.has_terminal", return_value=terminal),
+        patch("ccx.cli.commands.Application") as application,
+        patch("ccx.cli.commands.has_terminal", return_value=terminal),
     ):
         application.return_value.open.side_effect = fake_open
         application.return_value.choose_tools.return_value = "none"
@@ -256,3 +257,15 @@ def test_cli_asks_only_in_a_terminal(
     assert run.exit_code == 0, run.output
     assert result == [expected]
     assert ("A: 1 -> 2" in run.output) == (expected is not None)
+
+
+def test_repository_guidance_is_no_part_of_a_build(tmp_path: Path) -> None:
+    root = tmp_path / "ccx"
+    (root / "cli").mkdir(parents=True)
+    (root / "cli/commands.py").write_text("code")
+    with patch("ccx.app.updates.asset_root", return_value=root / "assets"):
+        before = updates.fingerprint()
+        (root / "cli/CLAUDE.md").write_text("guidance")
+        assert updates.fingerprint() == before
+        (root / "cli/commands.py").write_text("changed")
+        assert updates.fingerprint() != before
